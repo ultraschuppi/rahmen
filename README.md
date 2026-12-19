@@ -1,1 +1,76 @@
 # rahmen
+
+Ein Programm für den Samsung **EM32DX** (32″ Farb-E-Paper, E Ink Spectra 6), das auf einem
+Raspberry Pi im Heimnetz läuft. Es
+
+- stellt dem Rahmen zu festen Zeiten ein neues Bild bereit (Werktag und Wochenende getrennt,
+  Feiertage je Bundesland und Urlaub wie Wochenende) und sagt ihm, wann er wieder aufwachen soll;
+- rechnet jedes Foto passend für die sechs Tintenfarben um (Ausschnitt oder ganzes Bild,
+  Farbanpassung, Rasterung) und dreht es für hochkant oder quer hängende Rahmen;
+- bringt eine Web-App fürs Handy mit: was gerade am Rahmen hängt, das Programm der nächsten
+  Tage (anderes Bild, festhalten, selbst wählen), Anlässe wie Geburtstage, Bilder hochladen,
+  Ausschnitt wählen, Zeitplan, Ausrichtung und Akkustand.
+
+Auf dem Rahmen läuft die App aus [tesserae.em32dx](https://github.com/partridgeworks/tesserae.em32dx)
+(MIT, Carl Partridge). `rahmen` spricht dieselbe Geräte-Schnittstelle wie Tesserae, die App läuft
+also unverändert. Es ist eine einzige Programmdatei ohne Abhängigkeiten.
+
+## Auf dem Raspberry Pi installieren
+
+Die fertige Datei für den Pi 2 (ARMv7) heißt `rahmen-armv7`. Sie läuft auch auf Pi 3/4/5 mit
+32- oder 64-Bit-System.
+
+```sh
+scp rahmen-armv7 deploy/install.sh deploy/rahmen.service pi@<pi-adresse>:~
+ssh pi@<pi-adresse>
+mv rahmen-armv7 rahmen && sudo sh install.sh ./rahmen
+```
+
+Danach im Browser `http://<pi-adresse>:8765` öffnen. Für ein Update dasselbe noch einmal.
+Bilder und Einstellungen liegen in `/var/lib/rahmen`. Für eine angeschlossene Festplatte
+`RAHMEN_DATA=/mnt/platte/rahmen` in `/etc/default/rahmen` eintragen.
+
+**Gib dem Pi im Router eine feste IP-Adresse.** Der Rahmen merkt sich die Adresse, unter der er
+seine App installiert hat. Ändert sie sich, verliert er seine Verbindung.
+
+## Den Rahmen einrichten (einmalig)
+
+Das ist der aufwendige Teil, weil Samsung die App signiert haben will. Die Schritte im Detail
+stehen im Repository von tesserae.em32dx. Kurz gefasst:
+
+1. Auf dem PC **Tizen Studio** mit *Samsung Certificate Extension* (2.0.73 oder neuer) und
+   *TV Extensions* installieren. Ein kostenloses Samsung-Konto genügt.
+2. Am Rahmen den **Entwicklermodus** einschalten, mit der IP des PCs. Dann
+   `sdb connect <rahmen-ip>:26101` und `sdb shell 0 getduid` für die DUID des Rahmens.
+3. Im **Certificate Manager** ein Samsung-TV-Zertifikat auf **Partner**-Stufe für diese DUID
+   anlegen (braucht beim Fertigstellen Internet; den Assistenten nicht abbrechen).
+4. tesserae.em32dx klonen, in `app/config.json` eintragen:
+   `"serverUrl": "http://<pi-adresse>:8765"` und `"installUrl": "http://<pi-adresse>:8765/install"`.
+   Dann das Paket mit deinem Zertifikat bauen (`.wgt`).
+5. In der Web-App unter **Zeitplan › Rahmen › .wgt hochladen** das Paket hochladen.
+6. Am Rahmen in der E-Paper-App als Inhaltsquelle **Benutzerdefiniert** wählen und
+   `http://<pi-adresse>:8765/install` eintragen.
+7. Der Rahmen startet neu, installiert die App und meldet sich. In der Web-App erscheint
+   „Ein Rahmen meldet sich“ → **Verbinden**.
+8. Unter **Zeitplan › Rahmen** das **Testbild** einschalten und prüfen, ob der Pfeil an der Wand
+   nach oben zeigt. Sonst die Ausrichtung umstellen.
+
+## Selbst bauen
+
+```sh
+cargo build --release                      # für diesen Rechner
+cargo zigbuild --release --target armv7-unknown-linux-musleabihf   # für den Pi (statisch)
+cargo test
+TESSERAE_APP=/pfad/zu/tesserae.em32dx/app node tests/panel_compat.js http://localhost:8765
+```
+
+`tests/panel_compat.js` lässt die echte Logik der Rahmen-App gegen einen laufenden Server laufen
+(Verbinden, Bild holen, 304 beim nächsten Aufwachen, Schlafdauer).
+
+## Noch nicht drin
+
+- Info-Kacheln auf dem Bild (Wetter, Termine aus iCal-Kalendern, Akkustand, Textzeile der Anlässe)
+- zwei Bilder auf einem Rahmen
+- Anmeldung: im Heimnetz ist die App offen. Gelöschtes landet 30 Tage im Papierkorb.
+- HTTPS (nötig, damit Android die App installiert und „Teilen“ anbietet), z. B. über Tailscale
+- Google-Fotos-Auswahl

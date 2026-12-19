@@ -1,0 +1,574 @@
+'use strict';
+// Bilderrahmen web app: plain JavaScript, no build step. Served by the rahmen binary.
+
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const view = $('#view');
+
+async function api(path, opts = {}) {
+  const o = { ...opts, headers: { ...(opts.headers || {}) } };
+  if (o.json !== undefined) { o.body = JSON.stringify(o.json); o.headers['content-type'] = 'application/json'; delete o.json; }
+  const r = await fetch(path, o);
+  const ct = r.headers.get('content-type') || '';
+  const data = ct.includes('json') ? await r.json() : null;
+  if (!r.ok) throw new Error((data && data.error) || `Fehler ${r.status}`);
+  return data;
+}
+
+let toastTimer;
+function toast(msg, ms = 3200) {
+  const t = $('#toast');
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, ms);
+}
+function fail(e) { toast(e.message || String(e), 5000); }
+
+function sheet(html, onOpen) {
+  const s = $('#sheet'), card = $('.sheet-card', s);
+  card.innerHTML = html; s.hidden = false;
+  s.onclick = (e) => { if (e.target === s) closeSheet(); };
+  onOpen && onOpen(card);
+  return card;
+}
+function closeSheet() { $('#sheet').hidden = true; $('.sheet-card').innerHTML = ''; }
+
+const fmtTime = (ts) => new Date(ts * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+const fmtDay = (ts) => {
+  const d = new Date(ts * 1000), today = new Date();
+  const diff = Math.round((new Date(d.toDateString()) - new Date(today.toDateString())) / 86400000);
+  if (diff === 0) return 'heute';
+  if (diff === 1) return 'morgen';
+  if (diff === -1) return 'gestern';
+  return d.toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'numeric' });
+};
+const when = (ts) => `${fmtDay(ts)} ${fmtTime(ts)}`;
+function ago(ts) {
+  const s = Date.now() / 1000 - ts;
+  if (s < 90) return 'gerade eben';
+  if (s < 3600) return `vor ${Math.round(s / 60)} Min.`;
+  if (s < 86400) return `vor ${Math.round(s / 3600)} Std.`;
+  return `vor ${Math.round(s / 86400)} Tagen`;
+}
+
+function batteryIcon(pct) {
+  const w = Math.max(1, Math.round(12 * (pct ?? 0) / 100));
+  const fill = pct == null ? '#bbb' : pct < 20 ? '#B21318' : '#1E6B2E';
+  return `<svg width="20" height="12" viewBox="0 0 20 12" aria-hidden="true"><rect x=".5" y=".5" width="16" height="11" rx="2" fill="none" stroke="#1B1D1F"/><rect x="2.5" y="2.5" width="${w}" height="7" fill="${fill}"/><rect x="17.5" y="4" width="2" height="4" rx="1" fill="#1B1D1F"/></svg>`;
+}
+
+// -- upload (button, and the hidden input shared by all screens) ------------------
+const uploadInput = $('#upload');
+function pickFiles() { uploadInput.value = ''; uploadInput.click(); }
+uploadInput.addEventListener('change', async () => {
+  const files = [...uploadInput.files];
+  if (!files.length) return;
+  const by = localStorage.getItem('rahmen.who') || '';
+  let added = 0, errors = [];
+  toast(`Lade ${files.length} ${files.length === 1 ? 'Bild' : 'Bilder'} hoch …`, 60000);
+  // a few at a time: phones send big photos and the Pi is small
+  for (let i = 0; i < files.length; i += 4) {
+    const fd = new FormData();
+    if (by) fd.append('by', by);
+    files.slice(i, i + 4).forEach((f) => fd.append('photos', f, f.name));
+    try {
+      const r = await api('/api/photos', { method: 'POST', body: fd });
+      added += r.added.length; errors = errors.concat(r.errors);
+    } catch (e) { errors.push(e.message); }
+    toast(`${Math.min(i + 4, files.length)} von ${files.length} hochgeladen …`, 60000);
+  }
+  toast(errors.length ? `${added} hinzugefügt, ${errors.length} nicht: ${errors[0]}` : `${added} ${added === 1 ? 'Bild' : 'Bilder'} hinzugefügt`, 5000);
+  route();
+});
+
+// -- router -----------------------------------------------------------------------
+const routes = {};
+let current = '';
+async function route() {
+  const hash = location.hash.replace(/^#\/?/, '') || 'jetzt';
+  const [pathPart, query] = hash.split('?');
+  const [name, arg] = pathPart.split('/');
+  const params = new URLSearchParams(query || '');
+  const tab = { bild: 'bilder', rahmen: 'zeitplan', protokoll: 'zeitplan' }[name] || name;
+  $$('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
+  const fn = routes[name] || routes.jetzt;
+  const key = hash;
+  if (key !== current) window.scrollTo(0, 0);
+  current = key;
+  try { await fn(arg, params); } catch (e) { view.innerHTML = `<div class="warn">${esc(e.message)}</div>`; }
+}
+window.addEventListener('hashchange', route);
+document.addEventListener('visibilitychange', () => { if (!document.hidden && /jetzt|programm|^$/.test(location.hash.replace('#/', ''))) route(); });
+
+// -- Jetzt ------------------------------------------------------------------------
+routes.jetzt = async () => {
+  const s = await api('/api/state');
+  const portrait = s.portrait;
+  const panel = s.panel;
+  const today = new Date().toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long' });
+  const batt = panel && panel.battery != null
+    ? `<span class="pill">${batteryIcon(panel.battery)} ${Math.round(panel.battery)} %</span>` : '';
+
+  const cur = s.current;
+  const curImg = s.test_pattern ? '<img src="/test-pattern" alt="Testbild">'
+    : cur && cur.preview ? `<img src="${cur.preview}" alt="Aktuelles Bild auf dem Rahmen">`
+    : cur && cur.photo ? `<img src="${cur.photo.thumb}" alt="">`
+    : `<div class="empty">${s.photos.pool ? 'Wird vorbereitet …' : 'Noch keine Bilder. Füge welche hinzu.'}</div>`;
+  const shownSince = cur ? (cur.served ? `seit ${cur.time} · ${esc(cur.day)}` : `ab ${cur.time} · ${esc(cur.day)}`) : '';
+
+  let pending = '';
+  for (const d of s.pending) {
+    pending += `<div class="warn stack"><div><b>Ein Rahmen meldet sich</b><br><span class="small">${esc(d.device_id)} · ${esc(d.mac || '')} · ${ago(d.last_seen)}</span></div>
+      <div class="row"><button class="primary" data-approve="${esc(d.device_id)}">Verbinden</button></div></div>`;
+  }
+  let setup = '';
+  if (!panel && !s.pending.length) {
+    setup = `<a class="card tight" href="#/rahmen" style="text-decoration:none;color:inherit">
+      <div class="spread"><div><b>Noch kein Rahmen verbunden</b><div class="small muted">So richtest du ihn ein</div></div><span aria-hidden="true">›</span></div></a>`;
+  }
+
+  const next = s.next;
+  let nextCard = '';
+  if (next) {
+    const img = next.photo ? `<img class="thumb ${portrait ? 'tall' : ''}" src="${next.preview || next.photo.thumb}" alt="">` : '<div class="thumb"></div>';
+    const what = next.occasion ? `🎉 ${esc(next.occasion.name)}` : next.pinned ? 'von Hand gewählt' : 'aus dem Mix';
+    nextCard = `<section class="card tight"><div class="row">${img}
+      <div class="grow stack" style="gap:8px">
+        <div class="small muted">Als Nächstes · ${esc(next.day)} ${next.time}</div>
+        <div><b>${next.photo ? esc(next.photo.filename) : 'kein Bild'}</b> <span class="muted small">· ${what}</span></div>
+        <div class="row wrap">
+          <button data-reroll="${next.key}">Anderes Bild</button>
+          <a class="btn dark" href="#/programm">Wählen …</a>
+        </div>
+      </div></div></section>`;
+  }
+
+  let panelLine = '';
+  if (panel) {
+    const d = panel.device;
+    panelLine = `<p class="hint">Der Rahmen schläft zwischen den Wechseln. Zuletzt gemeldet ${d.last_seen ? ago(d.last_seen) : 'noch nie'}${d.next_wake ? `, wacht ${when(d.next_wake)} wieder auf` : ''}. Änderungen erscheinen dann. Sofort geht es nur mit der Taste am Rahmen.</p>`;
+  }
+
+  view.innerHTML = `
+    <div class="spread"><div><div class="small muted">${esc(today)}</div><h1>Bilderrahmen</h1></div>${batt}</div>
+    ${pending}
+    ${s.paused ? '<div class="warn">Der Wechsel ist pausiert. Das Bild bleibt, bis du ihn im Zeitplan wieder einschaltest.</div>' : ''}
+    ${s.test_pattern ? '<div class="warn">Der Rahmen bekommt gerade das Testbild. Ausschalten unter Zeitplan › Rahmen.</div>' : ''}
+    <section class="card" style="align-items:center">
+      <div class="spread" style="align-self:stretch"><b class="small">Jetzt auf dem Rahmen</b><span class="small muted">${shownSince}</span></div>
+      <div class="frame ${portrait ? 'portrait' : 'landscape'}">${curImg}</div>
+      <p class="small muted" style="text-align:center">So etwa sieht er aus: gerechnet mit den echten Tintenfarben.</p>
+    </section>
+    ${nextCard}
+    ${setup}
+    <div class="row">
+      <button class="primary big" id="add">＋ Bilder hinzufügen</button>
+      <a class="btn big" href="#/programm">Programm ansehen</a>
+    </div>
+    ${panelLine}`;
+  $('#add').onclick = pickFiles;
+  $$('[data-reroll]').forEach((b) => b.onclick = async () => {
+    b.disabled = true;
+    try { await api(`/api/slots/${b.dataset.reroll}/reroll`, { method: 'POST' }); route(); } catch (e) { fail(e); b.disabled = false; }
+  });
+  $$('[data-approve]').forEach((b) => b.onclick = async () => {
+    try { await api(`/api/panels/${b.dataset.approve}/approve`, { method: 'POST' }); toast('Verbunden. Beim nächsten Melden holt er sein Bild.'); route(); } catch (e) { fail(e); }
+  });
+};
+
+// -- Programm ---------------------------------------------------------------------
+routes.programm = async () => {
+  const [p, occ] = await Promise.all([api('/api/programme?days=7'), api('/api/occasions')]);
+  const kinds = { weekend: 'Wochenende', holiday: 'Feiertag', vacation: 'Urlaub' };
+  let html = `<div class="spread"><h1>Programm</h1></div>
+    <p class="small muted">Die nächsten 7 Tage. <b>↻</b> wählt ein anderes Bild, <b>📌</b> hält eins fest. Antippen, um selbst zu wählen.</p>`;
+  if (p.paused) html += '<div class="warn">Pausiert: Der Rahmen behält sein Bild.</div>';
+  if (!p.days.length) html += '<div class="hint">Keine Termine. Lege im Zeitplan Uhrzeiten an.</div>';
+  for (const d of p.days) {
+    const badge = d.kind !== 'weekday' ? `<span class="badge ${d.kind === 'weekend' ? '' : 'blue'}">${esc(d.label || kinds[d.kind])}</span>` : '';
+    html += `<section class="day"><div class="row"><h2>${esc(d.day)}</h2>${badge}</div>`;
+    for (const s of d.slots) {
+      const ph = s.photo;
+      const sub = s.occasion ? `🎉 ${esc(s.occasion.name)}` : s.pinned ? 'festgehalten' : 'Mix';
+      html += `<div class="slot ${s.pinned ? 'pinned' : ''} ${s.served ? 'served' : ''}" data-slot="${s.key}">
+        <span class="time">${s.time}</span>
+        ${ph ? `<img class="thumb" src="${ph.thumb}" alt="">` : '<div class="thumb"></div>'}
+        <div class="grow"><div class="small" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${ph ? esc(ph.filename) : 'kein Bild'}</div><div class="small muted">${sub}</div></div>
+        ${s.served ? '<span class="small muted">am Rahmen</span>' : `<div class="actions">
+          <button class="icon" data-act="reroll" aria-label="Anderes Bild">↻</button>
+          <button class="icon ${s.pinned ? 'on' : ''}" data-act="${s.pinned ? 'unpin' : 'pin'}" aria-label="${s.pinned ? 'Loslassen' : 'Festhalten'}">📌</button></div>`}
+      </div>`;
+    }
+    html += '</section>';
+  }
+  html += `<section class="stack"><div class="spread"><h2>Anlässe</h2></div>`;
+  if (!occ.occasions.length) html += '<p class="small muted">Geburtstage und Jahrestage: An dem Tag kommt morgens das gewählte Bild.</p>';
+  for (const o of occ.occasions) {
+    html += `<div class="slot" data-occ="${o.id}">
+      ${o.photo ? `<img class="thumb" src="${o.photo.thumb}" alt="">` : '<div class="thumb"></div>'}
+      <div class="grow"><b>${esc(o.name)}</b><div class="small muted">${o.day}.${o.month}.${o.year ? o.year : ' · jedes Jahr'}${o.enabled ? '' : ' · aus'}</div></div>
+      <span aria-hidden="true" class="muted">›</span></div>`;
+  }
+  html += '</section><button class="primary fab" id="newocc">＋ Anlass</button>';
+  view.innerHTML = html;
+
+  $$('[data-slot]').forEach((row) => {
+    const key = row.dataset.slot;
+    row.onclick = async (e) => {
+      const btn = e.target.closest('[data-act]');
+      if (btn) {
+        e.stopPropagation(); btn.disabled = true;
+        try { await api(`/api/slots/${key}/${btn.dataset.act}`, { method: 'POST' }); route(); } catch (err) { fail(err); btn.disabled = false; }
+        return;
+      }
+      if (row.classList.contains('served')) return;
+      const photo = await pickPhoto('Bild für ' + key.replace('T', ' um ').slice(5));
+      if (photo == null) return;
+      try { await api(`/api/slots/${key}/pin`, { method: 'POST', json: { photo_id: photo } }); toast('Festgehalten'); route(); } catch (err) { fail(err); }
+    };
+  });
+  $$('[data-occ]').forEach((row) => row.onclick = () => occasionSheet(occ.occasions.find((o) => o.id == row.dataset.occ)));
+  $('#newocc').onclick = () => occasionSheet(null);
+};
+
+/** A sheet with the photo grid; resolves to the picked photo id, or null. */
+function pickPhoto(title) {
+  return new Promise(async (resolve) => {
+    const { photos } = await api('/api/photos?view=all');
+    let done = false;
+    const card = sheet(`<div class="spread"><h2>${esc(title)}</h2><button id="cl">Abbrechen</button></div>
+      ${photos.length ? '' : '<p class="muted">Noch keine Bilder.</p>'}
+      <div class="grid">${photos.map((p) => `<button class="cell ${p.enabled ? '' : 'off'}" data-id="${p.id}"><img loading="lazy" src="${p.thumb}" alt="${esc(p.filename)}"></button>`).join('')}</div>`);
+    const finish = (v) => { if (done) return; done = true; closeSheet(); resolve(v); };
+    $('#cl', card).onclick = () => finish(null);
+    $$('[data-id]', card).forEach((b) => b.onclick = () => finish(Number(b.dataset.id)));
+    $('#sheet').onclick = (e) => { if (e.target.id === 'sheet') finish(null); };
+  });
+}
+
+function occasionSheet(o, isNew = !o) {
+  const now = new Date();
+  o = o || { name: '', month: now.getMonth() + 1, day: now.getDate(), year: null, photo_id: null, photo: null, text: '', enabled: true };
+  const y = o.year || now.getFullYear();
+  const dateVal = `${y}-${String(o.month).padStart(2, '0')}-${String(o.day).padStart(2, '0')}`;
+  const card = sheet(`
+    <div class="spread"><h2>${isNew ? 'Neuer Anlass' : 'Anlass'}</h2><button id="cl">Schließen</button></div>
+    <label class="field">Name<input type="text" id="o-name" value="${esc(o.name)}" placeholder="z. B. Geburtstag Mia"></label>
+    <label class="field">Datum<input type="date" id="o-date" value="${dateVal}"></label>
+    <label class="switch"><span>Jedes Jahr</span><input type="checkbox" id="o-yearly" ${o.year ? '' : 'checked'}></label>
+    <div class="row">${o.photo ? `<img class="thumb" src="${o.photo.thumb}" alt="">` : '<div class="thumb"></div>'}<button id="o-pick">${o.photo_id ? 'Anderes Bild' : 'Bild wählen'}</button></div>
+    <label class="field">Textzeile (optional)<input type="text" id="o-text" maxlength="80" value="${esc(o.text)}" placeholder="Alles Gute, Mia!"></label>
+    <p class="small muted">An dem Tag zeigt der Rahmen beim ersten Wechsel dieses Bild. Die Textzeile wird schon gespeichert; aufs Bild kommt sie mit den Info-Kacheln im nächsten Schritt.</p>
+    <label class="switch"><span>Aktiv</span><input type="checkbox" id="o-on" ${o.enabled ? 'checked' : ''}></label>
+    <div class="row">${isNew ? '' : '<button class="danger" id="o-del">Löschen</button>'}<button class="primary grow" id="o-save">Speichern</button></div>`);
+  const read = () => {
+    const [yy, mm, dd] = $('#o-date', card).value.split('-').map(Number);
+    return { ...o, name: $('#o-name', card).value.trim(), month: mm, day: dd, year: $('#o-yearly', card).checked ? null : yy,
+      text: $('#o-text', card).value, enabled: $('#o-on', card).checked };
+  };
+  $('#cl', card).onclick = closeSheet;
+  $('#o-pick', card).onclick = async () => {
+    const cur = read();
+    const id = await pickPhoto('Bild für den Anlass');
+    if (id != null) { cur.photo_id = id; cur.photo = { thumb: `/photos/${id}/thumb` }; }
+    occasionSheet(cur, isNew);
+  };
+  $('#o-save', card).onclick = async () => {
+    const b = read();
+    const body = { name: b.name, month: b.month, day: b.day, year: b.year, photo_id: b.photo_id, text: b.text, enabled: b.enabled };
+    try {
+      await api(isNew ? '/api/occasions' : `/api/occasions/${o.id}`, { method: isNew ? 'POST' : 'PUT', json: body });
+      closeSheet(); toast('Gespeichert'); route();
+    } catch (e) { fail(e); }
+  };
+  const del = $('#o-del', card);
+  if (del) del.onclick = async () => {
+    if (!confirm('Anlass löschen?')) return;
+    try { await api(`/api/occasions/${o.id}`, { method: 'DELETE' }); closeSheet(); route(); } catch (e) { fail(e); }
+  };
+}
+
+// -- Bilder -----------------------------------------------------------------------
+routes.bilder = async (_arg, params) => {
+  const v = params.get('view') || 'all';
+  if (params.get('added')) {
+    const n = Number(params.get('added')), e = Number(params.get('errors') || 0);
+    toast(e ? `${n} hinzugefügt, ${e} ging nicht` : `${n} ${n === 1 ? 'Bild' : 'Bilder'} hinzugefügt`);
+    history.replaceState(null, '', '#/bilder');
+  }
+  const { photos } = await api('/api/photos?view=' + v);
+  const chips = [['all', 'Alle'], ['favorites', 'Favoriten'], ['off', 'Pausiert'], ['trash', 'Papierkorb']]
+    .map(([k, l]) => `<a class="btn chip ${k === v ? 'on' : ''}" href="#/bilder?view=${k}">${l}</a>`).join('');
+  const empty = {
+    all: 'Noch keine Bilder. Lade welche hoch, oder teile sie aus Google Fotos an den Rahmen.',
+    favorites: 'Keine Favoriten. Favoriten kommen dreimal so oft dran.',
+    off: 'Nichts pausiert.', trash: 'Der Papierkorb ist leer. Gelöschtes bleibt hier 30 Tage.',
+  }[v];
+  view.innerHTML = `
+    <div class="spread"><h1>Bilder</h1><button class="primary" id="add">＋ Hinzufügen</button></div>
+    <div class="chips">${chips}</div>
+    ${photos.length ? `<p class="small muted">${photos.length} ${photos.length === 1 ? 'Bild' : 'Bilder'}</p>` : `<p class="hint">${empty}</p>`}
+    <div class="grid">${photos.map((p) => `<a href="#/bild/${p.id}" class="${p.enabled ? '' : 'off'} ${p.favorite ? 'fav' : ''}"><img loading="lazy" src="${p.thumb}" alt="${esc(p.filename)}"></a>`).join('')}</div>`;
+  $('#add').onclick = pickFiles;
+};
+
+// -- Bild (Ausschnitt-Editor) -------------------------------------------------------
+routes.bild = async (id, params) => {
+  const p = await api('/api/photos/' + id);
+  const st = await api('/api/settings');
+  let portrait = params.get('o') ? params.get('o') === 'portrait' : st.settings.display.mount.startsWith('portrait');
+  const key = () => (portrait ? 'portrait' : 'landscape');
+  const auto = () => p['auto_' + key()];
+  let fit = p['fit_' + key()];
+  let crop = { ...auto().crop };
+  let dirty = false;
+
+  const render = () => {
+    const effective = fit === 'auto' ? auto().fit : fit;
+    view.innerHTML = `
+      <div class="spread"><a href="#/bilder" class="btn">‹ Bilder</a>
+        <div class="row">
+          <button class="icon ${p.favorite ? 'on' : ''}" id="fav" aria-label="Favorit">★</button>
+        </div></div>
+      <div class="chips">
+        <button class="chip ${portrait ? 'on' : ''}" data-o="portrait">Hochkant</button>
+        <button class="chip ${portrait ? '' : 'on'}" data-o="landscape">Quer</button>
+        <span class="small muted" style="align-self:center">${portrait === st.settings.display.mount.startsWith('portrait') ? 'so hängt dein Rahmen' : 'falls du ihn mal drehst'}</span>
+      </div>
+      <div class="editor ${effective === 'whole' ? 'whole' : ''}" id="ed"><img id="edimg" src="/photos/${p.id}/image" alt=""><div class="box" id="box"></div></div>
+      <div class="chips">
+        <button class="chip ${fit === 'auto' ? 'on' : ''}" data-fit="auto">Automatisch</button>
+        <button class="chip ${fit === 'crop' ? 'on' : ''}" data-fit="crop">Ausschnitt</button>
+        <button class="chip ${fit === 'whole' ? 'on' : ''}" data-fit="whole">Ganzes Bild</button>
+      </div>
+      <p class="small muted">${fit === 'auto' ? `Automatisch: ${auto().fit === 'crop' ? 'füllt den Rahmen mit diesem Ausschnitt' : 'zeigt das ganze Bild mit Rand, weil sonst zu viel fehlen würde'}.` : fit === 'crop' ? 'Rahmen verschieben, mit dem Regler größer oder kleiner.' : 'Das ganze Bild, mit weißem Rand. Dort kommen später die Infos hin.'}</p>
+      ${effective === 'crop' ? `<label class="field">Größe des Ausschnitts<input type="range" id="zoom" min="20" max="100" value="${Math.round(Math.max(crop.w, crop.h) * 100)}"></label>` : ''}
+      <div class="row"><button class="grow" id="preview">Vorschau auf dem Rahmen</button><button class="primary grow" id="save" ${dirty ? '' : 'disabled'}>Speichern</button></div>
+      <div id="pv"></div>
+      <section class="card tight stack">
+        <label class="switch"><span>Im Wechsel</span><input type="checkbox" id="en" ${p.enabled ? 'checked' : ''}></label>
+        <div class="row wrap">
+          <button id="next">Als Nächstes zeigen</button>
+          ${p.deleted_at ? '<button id="restore">Wiederherstellen</button>' : '<button class="danger" id="del">In den Papierkorb</button>'}
+        </div>
+        <p class="small muted">${esc(p.filename)} · ${p.width}×${p.height}${p.taken_at ? ' · aufgenommen ' + new Date(p.taken_at).toLocaleDateString('de-DE') : ''}${p.added_by ? ' · von ' + esc(p.added_by) : ''} · ${p.show_count}× gezeigt</p>
+      </section>`;
+    wire();
+  };
+
+  const place = () => {
+    const img = $('#edimg'), box = $('#box');
+    if (!img || !box || !img.clientWidth) return;
+    const W = img.clientWidth, H = img.clientHeight;
+    Object.assign(box.style, { left: crop.x * W + 'px', top: crop.y * H + 'px', width: crop.w * W + 'px', height: crop.h * H + 'px' });
+  };
+  // keep the frame's aspect: w/h in shares = aspect * (photo h / photo w)
+  const ratio = () => auto().aspect * (p.height / p.width);
+  const setSize = (s) => {
+    const cx = crop.x + crop.w / 2, cy = crop.y + crop.h / 2;
+    let w, h;
+    if (ratio() >= 1) { w = s; h = s / ratio(); } else { h = s; w = s * ratio(); }
+    if (w > 1) { h /= w; w = 1; }
+    if (h > 1) { w /= h; h = 1; }
+    crop = { w, h, x: Math.min(Math.max(cx - w / 2, 0), 1 - w), y: Math.min(Math.max(cy - h / 2, 0), 1 - h) };
+  };
+  const markDirty = () => { dirty = true; const s = $('#save'); if (s) s.disabled = false; };
+
+  function wire() {
+    const img = $('#edimg');
+    img.complete ? place() : img.addEventListener('load', place);
+    const ed = $('#ed');
+    let drag = null;
+    ed.addEventListener('pointerdown', (e) => {
+      if (fit === 'whole' || (fit === 'auto' && auto().fit === 'whole')) return;
+      ed.setPointerCapture(e.pointerId);
+      drag = { x: e.clientX, y: e.clientY, c: { ...crop } };
+    });
+    ed.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const W = img.clientWidth, H = img.clientHeight;
+      crop.x = Math.min(Math.max(drag.c.x + (e.clientX - drag.x) / W, 0), 1 - crop.w);
+      crop.y = Math.min(Math.max(drag.c.y + (e.clientY - drag.y) / H, 0), 1 - crop.h);
+      place();
+      if (fit === 'auto') { fit = 'crop'; $$('[data-fit]').forEach((b) => b.classList.toggle('on', b.dataset.fit === 'crop')); }
+      markDirty();
+    });
+    const end = () => { drag = null; };
+    ed.addEventListener('pointerup', end); ed.addEventListener('pointercancel', end);
+    const zoom = $('#zoom');
+    if (zoom) zoom.oninput = () => { setSize(zoom.value / 100); place(); if (fit === 'auto') fit = 'crop'; markDirty(); };
+    $$('[data-fit]').forEach((b) => b.onclick = () => { fit = b.dataset.fit; markDirty(); render(); });
+    $$('[data-o]').forEach((b) => b.onclick = () => {
+      if (dirty && !confirm('Änderungen verwerfen?')) return;
+      portrait = b.dataset.o === 'portrait'; fit = p['fit_' + key()]; crop = { ...auto().crop }; dirty = false; render();
+    });
+    $('#save').onclick = async () => {
+      const body = { ['fit_' + key()]: fit, ['crop_' + key()]: fit === 'crop' ? crop : null };
+      try { Object.assign(p, await api('/api/photos/' + p.id, { method: 'PATCH', json: body })); dirty = false; toast('Gespeichert'); render(); } catch (e) { fail(e); }
+    };
+    $('#preview').onclick = async () => {
+      if (dirty) await $('#save').onclick();
+      $('#pv').innerHTML = '<div class="row small muted"><span class="spinner"></span> Wird berechnet (auf dem Pi ein paar Sekunden) …</div>';
+      const url = `/photos/${p.id}/preview?orientation=${key()}&t=${Date.now()}`;
+      const im = new Image();
+      im.onload = () => { $('#pv').innerHTML = ''; const f = document.createElement('div'); f.className = 'frame ' + key(); f.appendChild(im); $('#pv').appendChild(f); };
+      im.onerror = () => { $('#pv').innerHTML = '<p class="warn">Vorschau ging nicht.</p>'; };
+      im.src = url;
+    };
+    $('#fav').onclick = async () => { Object.assign(p, await api('/api/photos/' + p.id, { method: 'PATCH', json: { favorite: !p.favorite } })); render(); };
+    $('#en').onchange = async (e) => { Object.assign(p, await api('/api/photos/' + p.id, { method: 'PATCH', json: { enabled: e.target.checked } })); toast(p.enabled ? 'Wieder im Wechsel' : 'Pausiert'); };
+    $('#next').onclick = async () => {
+      try { const r = await api(`/api/photos/${p.id}/next`, { method: 'POST' }); toast(`Kommt ${r.day.toLowerCase()} um ${r.time}`); } catch (e) { fail(e); }
+    };
+    const del = $('#del');
+    if (del) del.onclick = async () => { await api('/api/photos/' + p.id, { method: 'DELETE' }); toast('Im Papierkorb (30 Tage)'); location.hash = '#/bilder'; };
+    const res = $('#restore');
+    if (res) res.onclick = async () => { await api(`/api/photos/${p.id}/restore`, { method: 'POST' }); toast('Wiederhergestellt'); routes.bild(id, params); };
+  }
+  window.onresize = place;
+  render();
+};
+
+// -- Zeitplan ---------------------------------------------------------------------
+routes.zeitplan = async () => {
+  const data = await api('/api/settings');
+  const s = data.settings;
+  let dirty = false;
+
+  const slotRows = (which) => s.schedule[which].map((sl, i) => `
+    <div class="row"><input type="time" value="${sl.time}" data-w="${which}" data-i="${i}">
+      <span class="grow"></span><button class="icon" data-del="${which}" data-i="${i}" aria-label="Entfernen">✕</button></div>`).join('');
+
+  const est = () => {
+    const per = s.schedule.weekday.length * 5 + s.schedule.weekend.length * 2;
+    const pd = per / 7 * 1.15 + 0.5;
+    return { per, weeks: 90 / pd / 7 };
+  };
+
+  const render = () => {
+    const e = est();
+    view.innerHTML = `
+      <div class="spread"><h1>Zeitplan</h1><button class="primary" id="save" ${dirty ? '' : 'disabled'}>Speichern</button></div>
+      <section class="card tight">
+        <div class="spread"><b>${e.per} Wechsel pro Woche</b><span class="muted">≈ ${e.weeks.toFixed(e.weeks < 10 ? 1 : 0)} Wochen Akku</span></div>
+        <div class="bar"><span style="width:${Math.min(100, e.weeks / 8 * 100)}%"></span></div>
+        <p class="small muted">Jedes Aufwachen kostet gut 1 % Akku, egal wie viel sich ändert.</p>
+      </section>
+      <section class="card"><h2>Werktags</h2>${slotRows('weekday')}<button data-add="weekday">＋ Uhrzeit</button></section>
+      <section class="card"><h2>Wochenende</h2>${slotRows('weekend')}<button data-add="weekend">＋ Uhrzeit</button></section>
+      <section class="card">
+        <label class="switch"><span>Feiertage wie Wochenende</span><input type="checkbox" id="hol" ${s.schedule.holidays_as_weekend ? 'checked' : ''}></label>
+        <label class="field">Bundesland<select id="state">${data.states.map((x) => `<option value="${x.id}" ${x.id === s.schedule.state ? 'selected' : ''}>${x.label}</option>`).join('')}</select></label>
+      </section>
+      <section class="card"><h2>Urlaub</h2><p class="small muted">Tage im Urlaub laufen wie Wochenende.</p>
+        ${s.schedule.vacations.map((v, i) => `<div class="row"><input type="date" value="${v.from}" data-vf="${i}"><span>–</span><input type="date" value="${v.to}" data-vt="${i}"><button class="icon" data-vdel="${i}" aria-label="Entfernen">✕</button></div>`).join('')}
+        <button id="vadd">＋ Zeitraum</button></section>
+      <section class="card">
+        <label class="switch"><span>Wechsel pausieren<br><span class="small muted">Das aktuelle Bild bleibt. Der Rahmen wacht nur einmal am Tag kurz auf.</span></span><input type="checkbox" id="pause" ${s.schedule.paused ? 'checked' : ''}></label>
+      </section>
+      <section class="card tight list">
+        <a href="#/rahmen" class="spread" style="text-decoration:none;color:inherit"><span>Rahmen, Ausrichtung & App</span><span class="muted">›</span></a>
+        <a href="#/protokoll" class="spread" style="text-decoration:none;color:inherit"><span>Protokoll</span><span class="muted">›</span></a>
+      </section>
+      <section class="card tight stack">
+        <label class="field">Wer bist du? (steht bei deinen Bildern)<input type="text" id="who" value="${esc(localStorage.getItem('rahmen.who') || '')}" placeholder="z. B. Anna"></label>
+      </section>`;
+    const touch = () => { dirty = true; $('#save').disabled = false; };
+    $$('input[type=time]').forEach((i) => i.onchange = () => { s.schedule[i.dataset.w][i.dataset.i].time = i.value; touch(); });
+    $$('[data-del]').forEach((b) => b.onclick = () => { s.schedule[b.dataset.del].splice(b.dataset.i, 1); dirty = true; render(); });
+    $$('[data-add]').forEach((b) => b.onclick = () => {
+      const list = s.schedule[b.dataset.add];
+      const last = list.length ? list[list.length - 1].time : '07:00';
+      const h = Math.min(22, Number(last.split(':')[0]) + 4);
+      list.push({ time: `${String(h).padStart(2, '0')}:00`, info: false }); dirty = true; render();
+    });
+    $('#hol').onchange = (e) => { s.schedule.holidays_as_weekend = e.target.checked; touch(); };
+    $('#state').onchange = (e) => { s.schedule.state = e.target.value; touch(); };
+    $('#pause').onchange = (e) => { s.schedule.paused = e.target.checked; touch(); };
+    $$('[data-vf]').forEach((i) => i.onchange = () => { s.schedule.vacations[i.dataset.vf].from = i.value; touch(); });
+    $$('[data-vt]').forEach((i) => i.onchange = () => { s.schedule.vacations[i.dataset.vt].to = i.value; touch(); });
+    $$('[data-vdel]').forEach((b) => b.onclick = () => { s.schedule.vacations.splice(b.dataset.vdel, 1); dirty = true; render(); });
+    $('#vadd').onclick = () => { const t = new Date().toISOString().slice(0, 10); s.schedule.vacations.push({ from: t, to: t, name: '' }); dirty = true; render(); };
+    $('#who').onchange = (e) => { localStorage.setItem('rahmen.who', e.target.value.trim()); toast('Gemerkt'); };
+    $('#save').onclick = async () => {
+      try { await api('/api/settings', { method: 'PUT', json: s }); dirty = false; toast('Gespeichert. Gilt ab dem nächsten Aufwachen.'); render(); } catch (e) { fail(e); }
+    };
+  };
+  render();
+};
+
+// -- Rahmen -----------------------------------------------------------------------
+routes.rahmen = async () => {
+  const [st, data] = await Promise.all([api('/api/state'), api('/api/settings')]);
+  const s = data.settings;
+  const panel = st.panel;
+  let html = `<div class="spread"><a href="#/zeitplan" class="btn">‹ Zeitplan</a></div><h1>Rahmen</h1>`;
+  for (const d of st.pending) {
+    html += `<div class="warn stack"><div><b>Ein Rahmen meldet sich</b><br><span class="small">${esc(d.device_id)} · ${esc(d.mac || '')}</span></div><button class="primary" data-approve="${esc(d.device_id)}">Verbinden</button></div>`;
+  }
+  if (panel) {
+    const d = panel.device;
+    html += `<section class="card"><div class="spread"><h2>${esc(d.name || d.device_id)}</h2>${panel.battery != null ? `<span class="pill">${batteryIcon(panel.battery)} ${Math.round(panel.battery)} %${panel.charging ? ' · lädt' : ''}</span>` : ''}</div>
+      <div class="small muted">Zuletzt gemeldet ${d.last_seen ? ago(d.last_seen) : '–'}${d.next_wake ? ` · nächstes Aufwachen ${when(d.next_wake)}` : ''}<br>${esc(d.ip || '')} · App ${esc(d.fw_version || '?')} · ${esc(d.mac || '')}</div>
+      <div class="row"><button id="rename">Umbenennen</button><button class="danger" data-forget="${esc(d.device_id)}">Entfernen</button></div></section>`;
+  }
+  html += `<section class="card"><h2>Ausrichtung</h2>
+      <label class="field">So hängt der Rahmen<select id="mount">${data.mounts.map((m) => `<option value="${m.id}" ${m.id === s.display.mount ? 'selected' : ''}>${m.label}</option>`).join('')}</select></label>
+      <label class="switch"><span>Testbild senden<br><span class="small muted">Der Pfeil muss an der Wand nach oben zeigen.</span></span><input type="checkbox" id="test" ${s.display.test_pattern ? 'checked' : ''}></label>
+      ${s.display.test_pattern ? `<div class="frame ${s.display.mount.startsWith('portrait') ? 'portrait' : 'landscape'}"><img src="/test-pattern?t=${Date.now()}" alt="Testbild"></div>` : ''}
+    </section>
+    <section class="card"><h2>Darstellung</h2>
+      <label class="field">Rand um ganze Bilder<select id="bg"><option value="white" ${s.display.background === 'white' ? 'selected' : ''}>Weiß</option><option value="black" ${s.display.background === 'black' ? 'selected' : ''}>Schwarz</option></select></label>
+      <label class="field">Automatisch zuschneiden, solange höchstens <b id="limv">${Math.round(s.display.auto_crop_limit * 100)} %</b> fehlen<input type="range" id="lim" min="0" max="60" value="${Math.round(s.display.auto_crop_limit * 100)}"></label>
+      <details><summary class="small">Farben feinstellen</summary><div class="stack" style="margin-top:10px">
+        ${[['saturation', 'Sättigung', 0.5, 2.5], ['contrast', 'Kontrast', 0.5, 2], ['exposure', 'Helligkeit', 0.6, 1.6], ['scurve', 'S-Kurve', 0, 1], ['sharpen', 'Schärfe', 0, 2]]
+          .map(([k, l, a, b]) => `<label class="field">${l} <b data-tv="${k}">${s.tone[k].toFixed(2)}</b><input type="range" data-tone="${k}" min="${a}" max="${b}" step="0.05" value="${s.tone[k]}"></label>`).join('')}
+        <label class="switch"><span>Rastern (Dithering)</span><input type="checkbox" id="dither" ${s.tone.dither !== 'none' ? 'checked' : ''}></label>
+      </div></details>
+      <button class="primary" id="save" disabled>Speichern</button>
+    </section>
+    <section class="card"><h2>Rahmen-App</h2>
+      ${st.package ? `<p>Bereit: <b>${esc(st.package.package_id)}</b> Version ${esc(st.package.version)}</p>` : '<p class="muted">Noch keine App hochgeladen.</p>'}
+      ${st.server_url ? `<p class="small">Im Rahmen unter <i>Inhaltsquelle › Benutzerdefiniert</i> eintragen:<br><code>${esc(st.server_url)}/install</code></p>` : ''}
+      <p class="small muted">Diese Adresse darf sich später nicht mehr ändern, sonst verliert der Rahmen seine Verbindung. Am besten bekommt der Server im Router eine feste IP.</p>
+      <label class="btn">.wgt hochladen<input type="file" id="wgt" accept=".wgt" hidden></label>
+    </section>
+    ${st.server_url ? `<p class="small muted">Diese App: <code>${esc(st.server_url)}</code></p>` : ''}`;
+  view.innerHTML = html;
+
+  const save = $('#save');
+  const touch = () => { save.disabled = false; };
+  $('#mount').onchange = (e) => { s.display.mount = e.target.value; touch(); };
+  $('#bg').onchange = (e) => { s.display.background = e.target.value; touch(); };
+  $('#lim').oninput = (e) => { s.display.auto_crop_limit = e.target.value / 100; $('#limv').textContent = e.target.value + ' %'; touch(); };
+  $$('[data-tone]').forEach((r) => r.oninput = () => { s.tone[r.dataset.tone] = Number(r.value); $(`[data-tv=${r.dataset.tone}]`).textContent = Number(r.value).toFixed(2); touch(); });
+  $('#dither').onchange = (e) => { s.tone.dither = e.target.checked ? 'floyd' : 'none'; touch(); };
+  $('#test').onchange = async (e) => { s.display.test_pattern = e.target.checked; await api('/api/settings', { method: 'PUT', json: s }); routes.rahmen(); };
+  save.onclick = async () => { try { await api('/api/settings', { method: 'PUT', json: s }); toast('Gespeichert. Die Bilder werden neu berechnet.'); routes.rahmen(); } catch (e) { fail(e); } };
+  $$('[data-approve]').forEach((b) => b.onclick = async () => { await api(`/api/panels/${b.dataset.approve}/approve`, { method: 'POST' }); toast('Verbunden'); routes.rahmen(); });
+  $$('[data-forget]').forEach((b) => b.onclick = async () => {
+    if (!confirm('Rahmen entfernen? Er muss sich danach neu verbinden.')) return;
+    await api(`/api/panels/${b.dataset.forget}/forget`, { method: 'POST' }); routes.rahmen();
+  });
+  const rn = $('#rename');
+  if (rn) rn.onclick = async () => {
+    const name = prompt('Name des Rahmens', panel.device.name || '');
+    if (name == null) return;
+    await api(`/api/panels/${panel.device.device_id}/rename`, { method: 'POST', json: { name } }); routes.rahmen();
+  };
+  $('#wgt').onchange = async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    const fd = new FormData(); fd.append('wgt', f, f.name);
+    try { const r = await api('/api/package', { method: 'POST', body: fd }); toast(`App ${r.version} bereit. Der Rahmen holt sie beim nächsten Aufwachen.`); routes.rahmen(); } catch (err) { fail(err); }
+  };
+};
+
+// -- Protokoll --------------------------------------------------------------------
+routes.protokoll = async () => {
+  const { events } = await api('/api/log');
+  view.innerHTML = `<div class="spread"><a href="#/zeitplan" class="btn">‹ Zeitplan</a></div><h1>Protokoll</h1>
+    <section class="card tight list small">${events.map((e) => `<div><span class="muted">${when(e.at)}</span>${e.level !== 'info' ? ` <span class="badge">${esc(e.level)}</span>` : ''}<br>${esc(e.msg)}</div>`).join('') || '<div class="muted">Leer.</div>'}</section>`;
+};
+
+if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('/sw.js').catch(() => {});
+route();

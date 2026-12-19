@@ -1,0 +1,608 @@
+//! JSON API for the web app (the PWA on the phones).
+
+use axum::extract::{Multipart, Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::Json;
+use chrono::{Datelike, NaiveDate};
+use rand::Rng;
+use rusqlite::params;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::db::{now, Crop, Occasion, Photo};
+use crate::library::{self, Added};
+use crate::render;
+use crate::sched::{Sched, SlotAt};
+use crate::settings::{Settings, MOUNTS, STATES};
+use crate::Shared;
+
+pub struct ApiError(StatusCode, String);
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({ "error": self.1 }))).into_response()
+    }
+}
+impl<E: std::fmt::Display> From<E> for ApiError {
+    fn from(e: E) -> Self {
+        ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+    }
+}
+fn bad(msg: &str) -> ApiError {
+    ApiError(StatusCode::BAD_REQUEST, msg.into())
+}
+fn not_found() -> ApiError {
+    ApiError(StatusCode::NOT_FOUND, "nicht gefunden".into())
+}
+type R = Result<Response, ApiError>;
+
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, ApiError> {
+    tokio::task::spawn_blocking(f).await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+}
+
+fn photo_json(p: &Photo) -> Value {
+    let mut v = serde_json::to_value(p).unwrap_or_default();
+    v["thumb"] = json!(format!("/photos/{}/thumb?v={}", p.id, p.rev));
+    v
+}
+
+const WEEKDAYS: [&str; 7] = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
+
+fn day_label(sc: &Sched, date: &str) -> String {
+    let Ok(d) = NaiveDate::parse_from_str(date, "%Y-%m-%d") else { return date.into() };
+    let today = sc.date_of(now());
+    match (d - today).num_days() {
+        0 => "Heute".into(),
+        1 => "Morgen".into(),
+        -1 => "Gestern".into(),
+        _ => format!("{} {}.{}.", WEEKDAYS[d.weekday().num_days_from_monday() as usize], d.day(), d.month()),
+    }
+}
+
+fn slot_json(sc: &Sched, st: &Shared, slot: &SlotAt, photo: Option<&Photo>) -> Value {
+    let row = sc.db.slot(&slot.key);
+    let occ = row.as_ref().and_then(|r| r.occasion_id).and_then(|id| sc.db.occasions().into_iter().find(|o| o.id == id));
+    let preview = photo.and_then(|p| {
+        let key = sc.render_key(p);
+        st.paths.renders.join(format!("{key}.sim.jpg")).exists().then(|| format!("/renders/{key}.sim.jpg"))
+    });
+    json!({
+        "key": slot.key, "ts": slot.ts, "time": slot.time, "date": slot.date, "info": slot.info,
+        "day": day_label(sc, &slot.date),
+        "photo": photo.map(photo_json),
+        "pinned": row.as_ref().is_some_and(|r| r.pinned),
+        "served": row.as_ref().is_some_and(|r| r.served_at.is_some()),
+        "occasion": occ.map(|o| json!({"id": o.id, "name": o.name, "text": o.text})),
+        "preview": preview,
+    })
+}
+
+/// Rough battery life: each wake costs ~1.15 %, plus ~0.5 %/day asleep (measured by tesserae.em32dx).
+fn battery_estimate(s: &Settings) -> Value {
+    let per_week = s.schedule.weekday.len() * 5 + s.schedule.weekend.len() * 2;
+    let per_day = per_week as f64 / 7.0 * 1.15 + 0.5;
+    json!({ "wakes_per_week": per_week, "pct_per_day": per_day, "weeks": 90.0 / per_day / 7.0 })
+}
+
+fn local_ip() -> Option<String> {
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("192.0.2.1:9").ok()?; // no packet is sent; this only picks the outgoing interface
+    Some(s.local_addr().ok()?.ip().to_string())
+}
+
+pub async fn state(State(st): State<Shared>) -> R {
+    let st2 = st.clone();
+    let v = blocking(move || {
+        let sc = Sched::new(&st2.db);
+        let t = now();
+        let cur = sc.frame_slot(t).map(|s| {
+            let p = sc.photo_for(&s, true);
+            slot_json(&sc, &st2, &s, p.as_ref())
+        });
+        let next = sc.next_slot(t).map(|s| {
+            let p = sc.photo_for(&s, true);
+            slot_json(&sc, &st2, &s, p.as_ref())
+        });
+        let devices = st2.db.devices();
+        let panel = devices.iter().find(|d| d.approved).map(|d| {
+            let tel: Option<(Option<f64>, Option<i64>, i64)> = st2
+                .db
+                .conn()
+                .query_row(
+                    "SELECT battery_pct, charging, at FROM telemetry WHERE device_id=? ORDER BY at DESC LIMIT 1",
+                    [&d.device_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .ok();
+            json!({
+                "device": d,
+                "battery": tel.and_then(|t| t.0), "charging": tel.and_then(|t| t.1).map(|c| c != 0),
+                "reported_at": tel.map(|t| t.2),
+            })
+        });
+        let pending: Vec<_> = devices.iter().filter(|d| !d.approved && d.last_seen.unwrap_or(0) > t - 2 * 86400).collect();
+        let count = |w: &str| -> i64 {
+            st2.db.conn().query_row(&format!("SELECT COUNT(*) FROM photos WHERE {w}"), [], |r| r.get(0)).unwrap_or(0)
+        };
+        let pkg = library::package(&st2.paths);
+        let port = st2.port;
+        json!({
+            "now": t,
+            "current": cur, "next": next,
+            "panel": panel, "pending": pending,
+            "photos": { "pool": count("enabled=1 AND deleted_at IS NULL"), "all": count("deleted_at IS NULL"), "trash": count("deleted_at IS NOT NULL") },
+            "paused": sc.s.schedule.paused,
+            "portrait": sc.s.display.portrait(),
+            "test_pattern": sc.s.display.test_pattern,
+            "battery_estimate": battery_estimate(&sc.s),
+            "package": pkg.map(|p| json!({"version": p.version, "package_id": p.package_id, "size": p.size})),
+            "server_url": local_ip().map(|ip| format!("http://{ip}:{port}")),
+        })
+    })
+    .await?;
+    Ok(Json(v).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct DaysQ {
+    days: Option<i64>,
+}
+
+pub async fn programme(State(st): State<Shared>, Query(q): Query<DaysQ>) -> R {
+    let days = q.days.unwrap_or(7).clamp(1, 31);
+    let st2 = st.clone();
+    let v = blocking(move || {
+        let sc = Sched::new(&st2.db);
+        let mut out: Vec<Value> = vec![];
+        for (slot, p) in sc.programme(days) {
+            let sj = slot_json(&sc, &st2, &slot, p.as_ref());
+            if out.last().is_none_or(|d| d["date"] != json!(slot.date)) {
+                let d = NaiveDate::parse_from_str(&slot.date, "%Y-%m-%d").unwrap();
+                let info = sc.day_info(d);
+                out.push(json!({ "date": slot.date, "day": day_label(&sc, &slot.date), "kind": info.kind, "label": info.label, "slots": [] }));
+            }
+            out.last_mut().unwrap()["slots"].as_array_mut().unwrap().push(sj);
+        }
+        json!({ "days": out, "paused": sc.s.schedule.paused })
+    })
+    .await?;
+    Ok(Json(v).into_response())
+}
+
+#[derive(Deserialize, Default)]
+pub struct PinBody {
+    photo_id: Option<i64>,
+}
+
+pub async fn slot_action(State(st): State<Shared>, Path((key, action)): Path<(String, String)>, body: Option<Json<PinBody>>) -> R {
+    let st2 = st.clone();
+    let body = body.map(|b| b.0).unwrap_or_default();
+    blocking(move || -> Result<(), ApiError> {
+        let sc = Sched::new(&st2.db);
+        let slot = sc.slot_by_key(&key).ok_or_else(not_found)?;
+        if st2.db.slot(&key).is_some_and(|r| r.served_at.is_some()) {
+            return Err(bad("Dieses Bild hängt schon am Rahmen."));
+        }
+        match action.as_str() {
+            "reroll" => {
+                sc.reroll(&slot);
+            }
+            "pin" => {
+                let id = body.photo_id.or_else(|| sc.photo_for(&slot, true).map(|p| p.id)).ok_or_else(|| bad("kein Bild"))?;
+                st2.db.photo(id).filter(|p| p.deleted_at.is_none()).ok_or_else(not_found)?;
+                sc.pin(&slot, id);
+            }
+            "unpin" => sc.unpin(&slot),
+            _ => return Err(not_found()),
+        }
+        let _ = sc.photo_for(&slot, true).map(|p| sc.ensure_render(&st2.paths, &p));
+        Ok(())
+    })
+    .await??;
+    Ok(Json(json!({"ok": true})).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct PhotosQ {
+    view: Option<String>,
+}
+
+pub async fn photos(State(st): State<Shared>, Query(q): Query<PhotosQ>) -> R {
+    let w = match q.view.as_deref().unwrap_or("all") {
+        "favorites" => "favorite=1 AND deleted_at IS NULL",
+        "off" => "enabled=0 AND deleted_at IS NULL",
+        "trash" => "deleted_at IS NOT NULL",
+        _ => "deleted_at IS NULL",
+    };
+    let list: Vec<Value> = st.db.photos(w).iter().map(photo_json).collect();
+    Ok(Json(json!({ "photos": list })).into_response())
+}
+
+pub async fn photo(State(st): State<Shared>, Path(id): Path<i64>) -> R {
+    let p = st.db.photo(id).ok_or_else(not_found)?;
+    let s = st.db.settings();
+    let mut v = photo_json(&p);
+    // what "auto" means for this photo in each orientation
+    for (name, portrait) in [("portrait", true), ("landscape", false)] {
+        let mut d = s.display.clone();
+        d.mount = if portrait { "portrait_ccw".into() } else { "landscape".into() };
+        let (tw, th) = d.logical_size();
+        let fit = render::effective_fit(p.fit_for(portrait), p.crop_for(portrait), p.width as u32, p.height as u32, &d);
+        let crop = render::fix_aspect(
+            p.crop_for(portrait).unwrap_or_else(|| render::centre_crop(p.width as u32, p.height as u32, tw, th)),
+            p.width as u32,
+            p.height as u32,
+            tw,
+            th,
+        );
+        v[format!("auto_{name}")] = json!({ "fit": fit, "crop": crop, "aspect": tw as f32 / th as f32 });
+    }
+    Ok(Json(v).into_response())
+}
+
+pub async fn upload(State(st): State<Shared>, mut mp: Multipart) -> R {
+    let (added, errors) = receive(&st, &mut mp).await?;
+    Ok(Json(json!({ "added": added, "errors": errors })).into_response())
+}
+
+/// Reads every file from a multipart form and adds it. Returns (ids added, error messages).
+async fn receive(st: &Shared, mp: &mut Multipart) -> Result<(Vec<i64>, Vec<String>), ApiError> {
+    let mut added = vec![];
+    let mut errors = vec![];
+    let mut by: Option<String> = None;
+    while let Some(field) = mp.next_field().await.map_err(|e| bad(&e.to_string()))? {
+        if field.name() == Some("by") {
+            by = field.text().await.ok().filter(|s| !s.is_empty());
+            continue;
+        }
+        let name = field.file_name().unwrap_or("bild").to_string();
+        if field.content_type().is_some_and(|c| !c.starts_with("image/") && c != "application/octet-stream") {
+            continue;
+        }
+        let bytes = field.bytes().await.map_err(|e| bad(&e.to_string()))?;
+        if bytes.is_empty() {
+            continue;
+        }
+        let st2 = st.clone();
+        let by2 = by.clone();
+        match blocking(move || library::add_bytes(&st2.db, &st2.paths, &bytes, &name, "upload", by2.as_deref())).await? {
+            Ok(Added::New(id)) | Ok(Added::Existing(id)) => added.push(id),
+            Err(e) => errors.push(e.to_string()),
+        }
+    }
+    Ok((added, errors))
+}
+
+/// Android share target: "Teilen → Bilderrahmen" in Google Fotos posts here.
+pub async fn share(State(st): State<Shared>, mut mp: Multipart) -> Result<Redirect, ApiError> {
+    let (added, errors) = receive(&st, &mut mp).await?;
+    Ok(Redirect::to(&format!("/#/bilder?added={}&errors={}", added.len(), errors.len())))
+}
+
+#[derive(Deserialize)]
+pub struct PhotoPatch {
+    enabled: Option<bool>,
+    favorite: Option<bool>,
+    #[serde(default, with = "double_option")]
+    crop_portrait: Option<Option<Crop>>,
+    #[serde(default, with = "double_option")]
+    crop_landscape: Option<Option<Crop>>,
+    fit_portrait: Option<String>,
+    fit_landscape: Option<String>,
+}
+
+mod double_option {
+    use serde::{Deserialize, Deserializer};
+    pub fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(d: D) -> Result<Option<Option<T>>, D::Error> {
+        Ok(Some(Option::deserialize(d)?))
+    }
+}
+
+pub async fn photo_patch(State(st): State<Shared>, Path(id): Path<i64>, Json(b): Json<PhotoPatch>) -> R {
+    let p = st.db.photo(id).ok_or_else(not_found)?;
+    {
+        let c = st.db.conn();
+        if let Some(v) = b.enabled {
+            c.execute("UPDATE photos SET enabled=? WHERE id=?", params![v as i64, id])?;
+        }
+        if let Some(v) = b.favorite {
+            c.execute("UPDATE photos SET favorite=? WHERE id=?", params![v as i64, id])?;
+        }
+        let mut changed = false;
+        for (col, v) in [("crop_portrait", &b.crop_portrait), ("crop_landscape", &b.crop_landscape)] {
+            if let Some(v) = v {
+                let s = v.map(|c| serde_json::to_string(&c).unwrap());
+                c.execute(&format!("UPDATE photos SET {col}=? WHERE id=?"), params![s, id])?;
+                changed = true;
+            }
+        }
+        for (col, v) in [("fit_portrait", &b.fit_portrait), ("fit_landscape", &b.fit_landscape)] {
+            if let Some(v) = v {
+                if !["auto", "crop", "whole"].contains(&v.as_str()) {
+                    return Err(bad("fit"));
+                }
+                c.execute(&format!("UPDATE photos SET {col}=? WHERE id=?"), params![v, id])?;
+                changed = true;
+            }
+        }
+        if changed {
+            c.execute("UPDATE photos SET rev=rev+1 WHERE id=?", [id])?;
+        }
+    }
+    let _ = p;
+    photo(State(st), Path(id)).await
+}
+
+pub async fn photo_delete(State(st): State<Shared>, Path(id): Path<i64>) -> R {
+    st.db.conn().execute("UPDATE photos SET deleted_at=? WHERE id=?", params![now(), id])?;
+    Ok(Json(json!({"ok": true})).into_response())
+}
+
+pub async fn photo_restore(State(st): State<Shared>, Path(id): Path<i64>) -> R {
+    st.db.conn().execute("UPDATE photos SET deleted_at=NULL WHERE id=?", [id])?;
+    Ok(Json(json!({"ok": true})).into_response())
+}
+
+/// "Als Nächstes zeigen": pins the photo into the next slot.
+pub async fn photo_next(State(st): State<Shared>, Path(id): Path<i64>) -> R {
+    let st2 = st.clone();
+    let v = blocking(move || -> Result<Value, ApiError> {
+        let sc = Sched::new(&st2.db);
+        st2.db.photo(id).filter(|p| p.deleted_at.is_none()).ok_or_else(not_found)?;
+        let slot = sc.next_slot(now()).ok_or_else(|| bad("kein nächster Termin"))?;
+        sc.pin(&slot, id);
+        if let Some(p) = st2.db.photo(id) {
+            let _ = sc.ensure_render(&st2.paths, &p);
+        }
+        Ok(json!({ "slot": slot.key, "day": day_label(&sc, &slot.date), "time": slot.time }))
+    })
+    .await??;
+    Ok(Json(v).into_response())
+}
+
+pub async fn thumb(State(st): State<Shared>, Path(id): Path<i64>) -> Response {
+    let path = st.paths.thumb(id);
+    if !path.exists() {
+        if let Some(p) = st.db.photo(id) {
+            let st2 = st.clone();
+            let _ = blocking(move || render::thumbnail(&st2.paths.original(&p), 480).map(|b| std::fs::write(st2.paths.thumb(p.id), b))).await;
+        }
+    }
+    match std::fs::read(&path) {
+        Ok(b) => ([("content-type", "image/jpeg"), ("cache-control", "max-age=86400")], b).into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// The photo for the crop editor: upright, at most 1600 px.
+pub async fn photo_image(State(st): State<Shared>, Path(id): Path<i64>) -> Response {
+    let Some(p) = st.db.photo(id) else { return StatusCode::NOT_FOUND.into_response() };
+    let path = st.paths.thumbs.join(format!("{id}.edit.jpg"));
+    if !path.exists() {
+        let st2 = st.clone();
+        let path2 = path.clone();
+        let _ = blocking(move || render::thumbnail(&st2.paths.original(&p), 1600).map(|b| std::fs::write(path2, b))).await;
+    }
+    match std::fs::read(&path) {
+        Ok(b) => ([("content-type", "image/jpeg"), ("cache-control", "max-age=86400")], b).into_response(),
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct PreviewQ {
+    orientation: Option<String>,
+}
+
+/// How the photo will look on the panel (dithered, in the measured ink colours).
+pub async fn photo_preview(State(st): State<Shared>, Path(id): Path<i64>, Query(q): Query<PreviewQ>) -> Response {
+    let st2 = st.clone();
+    let res = blocking(move || -> anyhow::Result<Vec<u8>> {
+        let sc = Sched::new(&st2.db);
+        let p = st2.db.photo(id).ok_or_else(|| anyhow::anyhow!("not found"))?;
+        let want_portrait = match q.orientation.as_deref() {
+            Some("portrait") => true,
+            Some("landscape") => false,
+            _ => sc.s.display.portrait(),
+        };
+        if want_portrait == sc.s.display.portrait() {
+            let key = sc.ensure_render(&st2.paths, &p)?;
+            return Ok(std::fs::read(st2.paths.renders.join(format!("{key}.sim.jpg")))?);
+        }
+        let mut d = sc.s.display.clone();
+        d.mount = if want_portrait { "portrait_ccw".into() } else { "landscape".into() };
+        Ok(render::render_photo(&st2.paths.original(&p), p.crop_for(want_portrait), p.fit_for(want_portrait), &d, &sc.s.tone)?.sim_jpeg)
+    })
+    .await;
+    match res {
+        Ok(Ok(b)) => ([("content-type", "image/jpeg"), ("cache-control", "no-store")], b).into_response(),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+pub async fn test_pattern_preview(State(st): State<Shared>) -> Response {
+    let st2 = st.clone();
+    let res = blocking(move || -> anyhow::Result<Vec<u8>> {
+        let sc = Sched::new(&st2.db);
+        let key = sc.ensure_test_pattern(&st2.paths)?;
+        Ok(std::fs::read(st2.paths.renders.join(format!("{key}.sim.jpg")))?)
+    })
+    .await;
+    match res {
+        Ok(Ok(b)) => ([("content-type", "image/jpeg"), ("cache-control", "no-store")], b).into_response(),
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+// -- settings ----------------------------------------------------------------
+
+pub async fn settings_get(State(st): State<Shared>) -> R {
+    let s = st.db.settings();
+    let mounts: Vec<Value> = MOUNTS.iter().map(|(k, v)| json!({"id": k, "label": v})).collect();
+    let states: Vec<Value> = STATES.iter().map(|(k, v)| json!({"id": k, "label": v})).collect();
+    Ok(Json(json!({ "settings": s, "mounts": mounts, "states": states, "battery_estimate": battery_estimate(&s) })).into_response())
+}
+
+pub async fn settings_put(State(st): State<Shared>, Json(s): Json<Settings>) -> R {
+    if s.schedule.timezone.parse::<chrono_tz::Tz>().is_err() {
+        return Err(bad("unbekannte Zeitzone"));
+    }
+    if !MOUNTS.iter().any(|(k, _)| *k == s.display.mount) {
+        return Err(bad("unbekannte Ausrichtung"));
+    }
+    if s.schedule.weekday.is_empty() && s.schedule.weekend.is_empty() {
+        return Err(bad("Mindestens eine Uhrzeit, bitte."));
+    }
+    let old = st.db.settings();
+    st.db.save_settings(&s)?;
+    if old.schedule != s.schedule {
+        // drop chosen-but-not-pinned future slots: their times may not exist any more
+        st.db.conn().execute("DELETE FROM slots WHERE served_at IS NULL AND pinned=0 AND slot_ts > ?", [now()])?;
+        st.db.event("info", "Zeitplan geändert", None);
+    }
+    if old.display != s.display || old.tone != s.tone {
+        st.db.event("info", "Darstellung geändert, Bilder werden neu vorbereitet", None);
+    }
+    settings_get(State(st)).await
+}
+
+// -- occasions -----------------------------------------------------------------
+
+pub async fn occasions(State(st): State<Shared>) -> R {
+    let list: Vec<Value> = st
+        .db
+        .occasions()
+        .into_iter()
+        .map(|o| {
+            let p = o.photo_id.and_then(|id| st.db.photo(id));
+            let mut v = serde_json::to_value(&o).unwrap();
+            v["photo"] = p.as_ref().map(photo_json).unwrap_or(Value::Null);
+            v
+        })
+        .collect();
+    Ok(Json(json!({ "occasions": list })).into_response())
+}
+
+fn forget_occasion_slots(st: &Shared, o: &Occasion) {
+    let md = format!("{:02}-{:02}", o.month, o.day);
+    let _ = st.db.conn().execute(
+        "DELETE FROM slots WHERE served_at IS NULL AND slot_ts > ? AND (occasion_id=? OR (pinned=0 AND substr(slot_key,6,5)=?))",
+        params![now(), o.id, md],
+    );
+}
+
+pub async fn occasion_save(State(st): State<Shared>, id: Option<Path<i64>>, Json(mut o): Json<Occasion>) -> R {
+    if o.name.trim().is_empty() || NaiveDate::from_ymd_opt(o.year.unwrap_or(2024), o.month, o.day).is_none() {
+        return Err(bad("Name und ein gültiges Datum, bitte."));
+    }
+    o.text = o.text.chars().take(80).collect();
+    {
+        let c = st.db.conn();
+        match id {
+            Some(Path(id)) => {
+                c.execute(
+                    "UPDATE occasions SET name=?, month=?, day=?, year=?, photo_id=?, text=?, enabled=? WHERE id=?",
+                    params![o.name, o.month, o.day, o.year, o.photo_id, o.text, o.enabled as i64, id],
+                )?;
+                o.id = id;
+            }
+            None => {
+                c.execute(
+                    "INSERT INTO occasions(name, month, day, year, photo_id, text, enabled) VALUES(?,?,?,?,?,?,?)",
+                    params![o.name, o.month, o.day, o.year, o.photo_id, o.text, o.enabled as i64],
+                )?;
+                o.id = c.last_insert_rowid();
+            }
+        }
+    }
+    forget_occasion_slots(&st, &o);
+    occasions(State(st)).await
+}
+
+pub async fn occasion_delete(State(st): State<Shared>, Path(id): Path<i64>) -> R {
+    if let Some(o) = st.db.occasions().into_iter().find(|o| o.id == id) {
+        forget_occasion_slots(&st, &o);
+    }
+    st.db.conn().execute("DELETE FROM occasions WHERE id=?", [id])?;
+    occasions(State(st)).await
+}
+
+// -- panels, package, log --------------------------------------------------------
+
+#[derive(Deserialize, Default)]
+pub struct PanelBody {
+    name: Option<String>,
+}
+
+pub async fn panel_action(State(st): State<Shared>, Path((id, action)): Path<(String, String)>, body: Option<Json<PanelBody>>) -> R {
+    let d = st.db.device(&id).ok_or_else(not_found)?;
+    match action.as_str() {
+        "approve" => {
+            st.db.conn().execute("UPDATE devices SET approved=1 WHERE device_id=?", [&id])?;
+            st.db.event("info", &format!("Rahmen {id} freigegeben"), Some(&id));
+        }
+        "forget" => {
+            st.db.conn().execute("DELETE FROM devices WHERE device_id=?", [&id])?;
+            st.db.event("info", &format!("Rahmen {id} entfernt"), Some(&id));
+        }
+        "rename" => {
+            let name: String = body.and_then(|b| b.0.name).unwrap_or_default().chars().take(40).collect();
+            st.db.conn().execute("UPDATE devices SET name=? WHERE device_id=?", params![name, id])?;
+        }
+        _ => return Err(not_found()),
+    }
+    let _ = d;
+    Ok(Json(json!({"ok": true})).into_response())
+}
+
+/// A six-digit code for pairing by code (valid 10 minutes).
+pub async fn pairing_code(State(st): State<Shared>) -> R {
+    let code = format!("{:06}", rand::rng().random_range(0..1_000_000));
+    st.db.set_kv("pairing_code", &json!({"code": code, "until": now() + 600}).to_string())?;
+    Ok(Json(json!({ "code": code, "valid_s": 600 })).into_response())
+}
+
+pub async fn package_upload(State(st): State<Shared>, mut mp: Multipart) -> R {
+    while let Some(field) = mp.next_field().await.map_err(|e| bad(&e.to_string()))? {
+        let bytes = field.bytes().await.map_err(|e| bad(&e.to_string()))?;
+        if bytes.len() < 100 {
+            continue;
+        }
+        let tmp = st.paths.install.join("upload.part");
+        std::fs::write(&tmp, &bytes)?;
+        // check it before replacing the old one
+        let probe = st.paths.data.join("probe");
+        let _ = std::fs::remove_dir_all(&probe);
+        std::fs::create_dir_all(&probe)?;
+        std::fs::rename(&tmp, probe.join("p.wgt"))?;
+        let pk = library::package(&crate::library::Paths { install: probe.clone(), ..st.paths.clone() });
+        let Some(pk) = pk else {
+            let _ = std::fs::remove_dir_all(&probe);
+            return Err(bad("Das ist kein Tizen-Paket (.wgt mit config.xml)."));
+        };
+        for e in std::fs::read_dir(&st.paths.install)?.flatten() {
+            if e.path().extension().is_some_and(|x| x == "wgt") {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+        std::fs::rename(probe.join("p.wgt"), st.paths.install.join(format!("{}.wgt", pk.package_id)))?;
+        let _ = std::fs::remove_dir_all(&probe);
+        st.db.event("info", &format!("Rahmen-App {} Version {} bereitgestellt", pk.package_id, pk.version), None);
+        return Ok(Json(json!({"version": pk.version, "package_id": pk.package_id})).into_response());
+    }
+    Err(bad("keine Datei"))
+}
+
+pub async fn log(State(st): State<Shared>) -> R {
+    Ok(Json(json!({ "events": st.db.events(300) })).into_response())
+}
+
+pub async fn battery_history(State(st): State<Shared>) -> R {
+    let rows: Vec<(i64, f64)> = {
+        let c = st.db.conn();
+        let mut s = c.prepare("SELECT at, battery_pct FROM telemetry WHERE battery_pct IS NOT NULL AND at > ? ORDER BY at")?;
+        let it = s.query_map([now() - 60 * 86400], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        it.flatten().collect()
+    };
+    Ok(Json(json!({ "points": rows })).into_response())
+}

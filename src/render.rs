@@ -1,0 +1,407 @@
+//! Turn a photo into a frame for the panel.
+//!
+//! open (EXIF-upright) → crop or fit to the logical size → tone for the dark Spectra 6 inks
+//! → Floyd–Steinberg dither against the MEASURED ink colours → indices 0..5
+//! → rotate into the panel's native 2560×1440 buffer → 4-bit indexed PNG with the PURE colours.
+//! The panel app paints that PNG pixel for pixel.
+
+use anyhow::{Context, Result};
+use image::imageops::{self, FilterType};
+use image::{DynamicImage, GrayImage, ImageDecoder, ImageReader, Luma, Rgb, RgbImage};
+use std::io::Cursor;
+use std::path::Path;
+
+use crate::db::Crop;
+use crate::settings::{Display, Tone, PURE};
+
+pub const NATIVE_W: u32 = 2560;
+pub const NATIVE_H: u32 = 1440;
+
+/// Opens a photo upright (EXIF orientation applied), flattened onto white.
+pub fn open_photo(path: &Path) -> Result<RgbImage> {
+    let mut dec = ImageReader::open(path)?.with_guessed_format()?.into_decoder().context("unknown image format")?;
+    let orientation = dec.orientation().ok();
+    let mut img = DynamicImage::from_decoder(dec)?;
+    if let Some(o) = orientation {
+        img.apply_orientation(o);
+    }
+    Ok(match img {
+        DynamicImage::ImageRgb8(i) => i,
+        other if other.color().has_alpha() => {
+            let rgba = other.to_rgba8();
+            let mut out = RgbImage::new(rgba.width(), rgba.height());
+            for (o, p) in out.pixels_mut().zip(rgba.pixels()) {
+                let a = p[3] as u32;
+                for c in 0..3 {
+                    o[c] = ((p[c] as u32 * a + 255 * (255 - a)) / 255) as u8;
+                }
+            }
+            out
+        }
+        other => other.to_rgb8(),
+    })
+}
+
+/// Share of the photo lost when it is cropped to fill tw × th.
+pub fn crop_loss(w: u32, h: u32, tw: u32, th: u32) -> f32 {
+    let a = w as f32 / h as f32;
+    let t = tw as f32 / th as f32;
+    1.0 - if a > t { t / a } else { a / t }
+}
+
+/// The largest centred rectangle of aspect tw:th, as a crop.
+pub fn centre_crop(w: u32, h: u32, tw: u32, th: u32) -> Crop {
+    let a = w as f32 / h as f32;
+    let t = tw as f32 / th as f32;
+    if a > t {
+        let cw = t / a;
+        Crop { x: (1.0 - cw) / 2.0, y: 0.0, w: cw, h: 1.0 }
+    } else {
+        let ch = a / t;
+        Crop { x: 0.0, y: (1.0 - ch) / 2.0, w: 1.0, h: ch }
+    }
+}
+
+/// Which way a photo is shown: "crop" (fills the frame) or "whole" (with a margin).
+pub fn effective_fit(fit: &str, crop: Option<Crop>, w: u32, h: u32, d: &Display) -> &'static str {
+    let (tw, th) = d.logical_size();
+    match fit {
+        "crop" => "crop",
+        "whole" => "whole",
+        _ if crop.is_some() => "crop",
+        _ if crop_loss(w, h, tw, th) <= d.auto_crop_limit => "crop",
+        _ => "whole",
+    }
+}
+
+fn resize(img: &RgbImage, w: u32, h: u32) -> RgbImage {
+    // A cheap first step for big photos keeps a Pi 2 at a few seconds per frame.
+    if img.width() > w * 3 && img.height() > h * 3 {
+        let mid = imageops::resize(img, w * 2, h * 2, FilterType::Triangle);
+        return imageops::resize(&mid, w, h, FilterType::Lanczos3);
+    }
+    imageops::resize(img, w, h, FilterType::Lanczos3)
+}
+
+pub fn compose(img: &RgbImage, tw: u32, th: u32, fit: &str, crop: Option<Crop>, background: [u8; 3]) -> RgbImage {
+    let (w, h) = img.dimensions();
+    if fit == "crop" {
+        let c = fix_aspect(crop.unwrap_or_else(|| centre_crop(w, h, tw, th)), w, h, tw, th);
+        let x = (c.x * w as f32).round() as u32;
+        let y = (c.y * h as f32).round() as u32;
+        let cw = ((c.w * w as f32).round() as u32).clamp(1, w - x.min(w - 1));
+        let ch = ((c.h * h as f32).round() as u32).clamp(1, h - y.min(h - 1));
+        let part = imageops::crop_imm(img, x.min(w - 1), y.min(h - 1), cw, ch).to_image();
+        return resize(&part, tw, th);
+    }
+    let s = f32::min(tw as f32 / w as f32, th as f32 / h as f32);
+    let sw = ((w as f32 * s).round() as u32).clamp(1, tw);
+    let sh = ((h as f32 * s).round() as u32).clamp(1, th);
+    let mut canvas = RgbImage::from_pixel(tw, th, Rgb(background));
+    imageops::replace(&mut canvas, &resize(img, sw, sh), ((tw - sw) / 2) as i64, ((th - sh) / 2) as i64);
+    canvas
+}
+
+/// Clamp a crop into the photo and give it exactly the frame's aspect, around its centre.
+pub fn fix_aspect(c: Crop, w: u32, h: u32, tw: u32, th: u32) -> Crop {
+    let t = (tw as f32 / th as f32) / (w as f32 / h as f32); // wanted c.w / c.h in shares
+    let (mut cw, mut ch) = (c.w.clamp(0.02, 1.0), c.h.clamp(0.02, 1.0));
+    if cw / ch > t { cw = ch * t } else { ch = cw / t }
+    if cw > 1.0 { ch /= cw; cw = 1.0 }
+    if ch > 1.0 { cw /= ch; ch = 1.0 }
+    let cx = c.x + c.w / 2.0;
+    let cy = c.y + c.h / 2.0;
+    Crop {
+        x: (cx - cw / 2.0).clamp(0.0, 1.0 - cw),
+        y: (cy - ch / 2.0).clamp(0.0, 1.0 - ch),
+        w: cw,
+        h: ch,
+    }
+}
+
+fn luma(p: &Rgb<u8>) -> f32 {
+    0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32
+}
+
+pub fn apply_tone(img: &mut RgbImage, t: &Tone) {
+    // One lookup table per channel for the point operations, built from the image's statistics.
+    let n = (img.width() * img.height()) as f32;
+    let mut hist = [0u32; 256];
+    let mut sum = 0f64;
+    for p in img.pixels() {
+        let l = luma(p);
+        hist[l.round().clamp(0.0, 255.0) as usize] += 1;
+        sum += l as f64;
+    }
+    let (mut lo, mut hi) = (0f32, 255f32);
+    if t.autocontrast {
+        let cut = n * 0.005;
+        let mut acc = 0.0;
+        for (i, c) in hist.iter().enumerate() {
+            acc += *c as f32;
+            if acc > cut {
+                lo = i as f32;
+                break;
+            }
+        }
+        acc = 0.0;
+        for (i, c) in hist.iter().enumerate().rev() {
+            acc += *c as f32;
+            if acc > cut {
+                hi = i as f32;
+                break;
+            }
+        }
+        if hi - lo < 16.0 {
+            lo = 0.0;
+            hi = 255.0;
+        }
+    }
+    // Contrast pivots around the mean grey after autocontrast and exposure (as Pillow does).
+    let mean = ((sum as f32 / n) - lo) * 255.0 / (hi - lo) * t.exposure;
+    let s = t.scurve.clamp(0.0, 1.0);
+    let lut: Vec<f32> = (0..256)
+        .map(|i| {
+            let mut v = (i as f32 - lo) * 255.0 / (hi - lo);
+            v *= t.exposure;
+            v = mean + t.contrast * (v - mean);
+            v.clamp(0.0, 255.0)
+        })
+        .collect();
+    let curve = |v: f32| -> f32 {
+        let x = (v / 255.0).clamp(0.0, 1.0);
+        255.0 * ((1.0 - s) * x + s * x * x * (3.0 - 2.0 * x))
+    };
+    for p in img.pixels_mut() {
+        let r = lut[p[0] as usize];
+        let g = lut[p[1] as usize];
+        let b = lut[p[2] as usize];
+        let l = 0.299 * r + 0.587 * g + 0.114 * b;
+        let sat = |c: f32| curve((l + t.saturation * (c - l)).clamp(0.0, 255.0)).round() as u8;
+        *p = Rgb([sat(r), sat(g), sat(b)]);
+    }
+    if t.sharpen > 0.0 {
+        let blurred = imageops::fast_blur(img, 2.0);
+        let amount = 1.5 * t.sharpen;
+        for (p, b) in img.pixels_mut().zip(blurred.pixels()) {
+            for c in 0..3 {
+                let d = p[c] as f32 - b[c] as f32;
+                if d.abs() >= 3.0 {
+                    p[c] = (p[c] as f32 + amount * d).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+}
+
+fn nearest(pal: &[[f32; 3]; 6], r: f32, g: f32, b: f32) -> usize {
+    let mut best = 0;
+    let mut bd = f32::MAX;
+    for (i, c) in pal.iter().enumerate() {
+        // weighted RGB distance: closer to how the eye judges it than plain RGB
+        let (dr, dg, db) = (r - c[0], g - c[1], b - c[2]);
+        let d = 0.30 * dr * dr + 0.59 * dg * dg + 0.11 * db * db;
+        if d < bd {
+            bd = d;
+            best = i;
+        }
+    }
+    best
+}
+
+/// RGB → ink indices 0..5, dithered against the measured ink colours.
+pub fn quantize(img: &RgbImage, measured: &[[u8; 3]; 6], dither: bool) -> GrayImage {
+    let (w, h) = img.dimensions();
+    let pal: [[f32; 3]; 6] = measured.map(|c| c.map(|v| v as f32));
+    let mut out = GrayImage::new(w, h);
+    let wu = w as usize;
+    let mut cur = vec![[0f32; 3]; wu + 2];
+    let mut next = vec![[0f32; 3]; wu + 2];
+    for y in 0..h {
+        for x in 0..w {
+            let p = img.get_pixel(x, y);
+            let e = cur[x as usize + 1];
+            let r = (p[0] as f32 + e[0]).clamp(0.0, 255.0);
+            let g = (p[1] as f32 + e[1]).clamp(0.0, 255.0);
+            let b = (p[2] as f32 + e[2]).clamp(0.0, 255.0);
+            let i = nearest(&pal, r, g, b);
+            out.put_pixel(x, y, Luma([i as u8]));
+            if dither {
+                let err = [r - pal[i][0], g - pal[i][1], b - pal[i][2]];
+                let xi = x as usize + 1;
+                for c in 0..3 {
+                    cur[xi + 1][c] += err[c] * 7.0 / 16.0;
+                    next[xi - 1][c] += err[c] * 3.0 / 16.0;
+                    next[xi][c] += err[c] * 5.0 / 16.0;
+                    next[xi + 1][c] += err[c] * 1.0 / 16.0;
+                }
+            }
+        }
+        std::mem::swap(&mut cur, &mut next);
+        next.iter_mut().for_each(|v| *v = [0.0; 3]);
+    }
+    out
+}
+
+/// Logical (as seen on the wall) → the panel's native landscape buffer.
+pub fn to_native(idx: &GrayImage, mount: &str) -> GrayImage {
+    match mount {
+        "portrait_ccw" => imageops::rotate90(idx),
+        "portrait_cw" => imageops::rotate270(idx),
+        "landscape_flipped" => imageops::rotate180(idx),
+        _ => idx.clone(),
+    }
+}
+
+/// Ink indices → 4-bit indexed PNG with the pure ink colours.
+pub fn png_indexed(idx: &GrayImage) -> Result<Vec<u8>> {
+    let (w, h) = idx.dimensions();
+    let mut buf = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut buf, w, h);
+        enc.set_color(png::ColorType::Indexed);
+        enc.set_depth(png::BitDepth::Four);
+        enc.set_palette(PURE.concat());
+        enc.set_compression(png::Compression::Best);
+        let mut wr = enc.write_header()?;
+        let stride = w.div_ceil(2) as usize;
+        let mut data = vec![0u8; stride * h as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let v = idx.get_pixel(x, y)[0].min(5);
+                let i = y as usize * stride + (x / 2) as usize;
+                data[i] |= if x % 2 == 0 { v << 4 } else { v };
+            }
+        }
+        wr.write_image_data(&data)?;
+    }
+    Ok(buf)
+}
+
+/// What the panel will roughly look like: indices painted in the measured ink colours.
+pub fn simulate(idx: &GrayImage, measured: &[[u8; 3]; 6], max_side: u32) -> RgbImage {
+    let (w, h) = idx.dimensions();
+    let s = (max_side as f32 / w.max(h) as f32).min(1.0);
+    let (sw, sh) = (((w as f32 * s) as u32).max(1), ((h as f32 * s) as u32).max(1));
+    let full = RgbImage::from_fn(w, h, |x, y| Rgb(measured[idx.get_pixel(x, y)[0].min(5) as usize]));
+    imageops::resize(&full, sw, sh, FilterType::Triangle)
+}
+
+pub fn jpeg(img: &RgbImage, quality: u8) -> Result<Vec<u8>> {
+    let mut buf = Cursor::new(Vec::new());
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality).encode_image(img)?;
+    Ok(buf.into_inner())
+}
+
+pub struct Rendered {
+    pub png: Vec<u8>,
+    pub sim_jpeg: Vec<u8>,
+}
+
+pub fn render_photo(
+    path: &Path,
+    crop: Option<Crop>,
+    fit: &str,
+    d: &Display,
+    t: &Tone,
+) -> Result<Rendered> {
+    let img = open_photo(path)?;
+    let (tw, th) = d.logical_size();
+    let fit = effective_fit(fit, crop, img.width(), img.height(), d);
+    let bg = if d.background == "black" { [0, 0, 0] } else { [255, 255, 255] };
+    let mut frame = compose(&img, tw, th, fit, crop, bg);
+    apply_tone(&mut frame, t);
+    let idx = quantize(&frame, &t.measured, t.dither != "none");
+    finish(&idx, d, t)
+}
+
+fn finish(idx: &GrayImage, d: &Display, t: &Tone) -> Result<Rendered> {
+    let native = to_native(idx, &d.mount);
+    anyhow::ensure!(native.dimensions() == (NATIVE_W, NATIVE_H), "frame has the wrong size");
+    Ok(Rendered { png: png_indexed(&native)?, sim_jpeg: jpeg(&simulate(idx, &t.measured, 900), 85)? })
+}
+
+/// An arrow that must point up on the wall, "UP" and the six inks: checks the mount setting.
+pub fn test_pattern(d: &Display, t: &Tone) -> Result<Rendered> {
+    let (tw, th) = d.logical_size();
+    let mut idx = GrayImage::from_pixel(tw, th, Luma([1]));
+    let mut rect = |x0: u32, y0: u32, x1: u32, y1: u32, v: u8| {
+        for y in y0..y1.min(th) {
+            for x in x0..x1.min(tw) {
+                idx.put_pixel(x, y, Luma([v]));
+            }
+        }
+    };
+    let bar = th / 8;
+    for i in 0..6u32 {
+        rect(i * tw / 6, th - bar, (i + 1) * tw / 6, th, i as u8);
+    }
+    let cx = tw / 2;
+    let top = th / 10;
+    let size = tw.min(th) / 3;
+    // arrow head as stacked rows
+    for r in 0..size / 2 {
+        rect(cx - r, top + r, cx + r + 1, top + r + 1, 0);
+    }
+    rect(cx - size / 8, top + size / 2, cx + size / 8, top + size + size / 3, 0);
+    let s = (size / 12).max(8);
+    let y0 = top + size + size / 2;
+    let letters: [[&str; 5]; 2] = [["X.X", "X.X", "X.X", "X.X", "XXX"], ["XXX", "X.X", "XXX", "X..", "X.."]];
+    let mut x0 = cx - 4 * s;
+    for l in letters {
+        for (r, row) in l.iter().enumerate() {
+            for (c, ch) in row.chars().enumerate() {
+                if ch == 'X' {
+                    let (x, y) = (x0 + c as u32 * s, y0 + r as u32 * s);
+                    rect(x, y, x + s, y + s, 3);
+                }
+            }
+        }
+        x0 += 4 * s;
+    }
+    for (x0, y0, x1, y1) in [(0, 0, tw, 8), (0, th - 8, tw, th), (0, 0, 8, th), (tw - 8, 0, tw, th)] {
+        rect(x0, y0, x1, y1, 0);
+    }
+    finish(&idx, d, t)
+}
+
+pub fn thumbnail(path: &Path, side: u32) -> Result<Vec<u8>> {
+    let img = open_photo(path)?;
+    let (w, h) = img.dimensions();
+    let s = (side as f32 / w.max(h) as f32).min(1.0);
+    let small = imageops::thumbnail(&img, ((w as f32 * s) as u32).max(1), ((h as f32 * s) as u32).max(1));
+    jpeg(&small, 80)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn aspect_is_fixed_and_clamped() {
+        let c = fix_aspect(Crop { x: 0.8, y: 0.0, w: 0.5, h: 1.0 }, 4000, 3000, 1440, 2560);
+        assert!(c.x + c.w <= 1.0001 && c.x >= 0.0);
+        let ratio = (c.w * 4000.0) / (c.h * 3000.0);
+        assert!((ratio - 1440.0 / 2560.0).abs() < 0.01, "{ratio}");
+    }
+
+    #[test]
+    fn png_is_native_and_small() {
+        let d = Display::default();
+        let r = test_pattern(&d, &Tone::default()).unwrap();
+        let dec = png::Decoder::new(Cursor::new(&r.png));
+        let reader = dec.read_info().unwrap();
+        let info = reader.info();
+        assert_eq!((info.width, info.height), (NATIVE_W, NATIVE_H));
+        assert!(r.png.len() < 200_000);
+    }
+
+    #[test]
+    fn quantize_uses_only_six_inks() {
+        let img = RgbImage::from_fn(64, 64, |x, y| Rgb([(x * 4) as u8, (y * 4) as u8, 128]));
+        let q = quantize(&img, &crate::settings::MEASURED, true);
+        assert!(q.pixels().all(|p| p[0] < 6));
+        let used: std::collections::HashSet<u8> = q.pixels().map(|p| p[0]).collect();
+        assert!(used.len() >= 4);
+    }
+}
