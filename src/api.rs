@@ -11,6 +11,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::cutout;
+use crate::info;
 use crate::db::{now, Crop, Occasion, Photo};
 use crate::library::{self, Added};
 use crate::render;
@@ -64,7 +65,7 @@ fn slot_json(sc: &Sched, st: &Shared, slot: &SlotAt, photo: Option<&Photo>) -> V
     let row = sc.db.slot(&slot.key);
     let occ = row.as_ref().and_then(|r| r.occasion_id).and_then(|id| sc.db.occasions().into_iter().find(|o| o.id == id));
     let preview = photo.and_then(|p| {
-        let key = sc.render_key(p);
+        let key = sc.slot_render_key(slot, p);
         st.paths.renders.join(format!("{key}.sim.jpg")).exists().then(|| format!("/renders/{key}.sim.jpg"))
     });
     json!({
@@ -196,7 +197,7 @@ pub async fn slot_action(State(st): State<Shared>, Path((key, action)): Path<(St
             "unpin" => sc.unpin(&slot),
             _ => return Err(not_found()),
         }
-        let _ = sc.photo_for(&slot, true).map(|p| sc.ensure_render(&st2.paths, &p));
+        let _ = sc.photo_for(&slot, true).map(|p| sc.ensure_slot_render(&st2.paths, &slot, &p));
         Ok(())
     })
     .await??;
@@ -374,7 +375,7 @@ pub async fn photo_next(State(st): State<Shared>, Path(id): Path<i64>) -> R {
         let slot = sc.next_slot(now()).ok_or_else(|| bad("kein nächster Termin"))?;
         sc.pin(&slot, id);
         if let Some(p) = st2.db.photo(id) {
-            let _ = sc.ensure_render(&st2.paths, &p);
+            let _ = sc.ensure_slot_render(&st2.paths, &slot, &p);
         }
         Ok(json!({ "slot": slot.key, "day": day_label(&sc, &slot.date), "time": slot.time }))
     })
@@ -759,4 +760,48 @@ fn apply_full(st: &Shared, p: &Photo, format: &str, crop: Option<Crop>) -> Resul
         }
     }
     Ok(())
+}
+
+// -- information layouts ---------------------------------------------------------------
+
+#[derive(Deserialize)]
+pub struct InfoPreviewQ {
+    /// band | column | thirds
+    layout: Option<String>,
+    /// morning | afternoon
+    when: Option<String>,
+    /// photo to use; default: the current slot's
+    photo: Option<i64>,
+    /// YYYY-MM-DD, to see a school day on a weekend
+    date: Option<String>,
+}
+
+/// A simulated picture of one layout with the placeholder data, for judging the design.
+pub async fn info_preview(State(st): State<Shared>, Query(q): Query<InfoPreviewQ>) -> Response {
+    let st2 = st.clone();
+    let res = blocking(move || -> anyhow::Result<Vec<u8>> {
+        let sc = Sched::new(&st2.db);
+        let layout = info::Layout::parse(q.layout.as_deref().unwrap_or("column")).ok_or_else(|| anyhow::anyhow!("unbekanntes Layout"))?;
+        let t = now();
+        let mut slot = sc.frame_slot(t).or_else(|| sc.next_slot(t)).ok_or_else(|| anyhow::anyhow!("kein Termin"))?;
+        slot.first_of_day = q.when.as_deref() != Some("afternoon");
+        if let Some(d) = q.date.filter(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").is_ok()) {
+            slot.date = d;
+        }
+        let photo = match q.photo {
+            Some(id) => st2.db.photo(id),
+            None => sc.photo_for(&slot, true),
+        }
+        .ok_or_else(|| anyhow::anyhow!("kein Bild"))?;
+        let mut d = sc.s.display.clone();
+        d.mount = "landscape".into();
+        let sc2 = Sched { db: sc.db, s: Settings { display: d, ..sc.s.clone() }, tz: sc.tz };
+        Ok(sc2.render_slot(&st2.paths, &slot, &photo, layout)?.sim_jpeg)
+    })
+    .await;
+    match res {
+        Ok(Ok(b)) => ([("content-type", "image/jpeg"), ("cache-control", "no-store")], b).into_response(),
+        Ok(Err(e)) => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }

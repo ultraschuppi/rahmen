@@ -164,7 +164,7 @@ pub async fn frame(
         }
         let Some(slot) = sc.frame_slot(now()) else { return Ok(None) };
         let Some(photo) = sc.photo_for(&slot, true) else { return Ok(None) };
-        let key = sc.ensure_render(&st2.paths, &photo)?;
+        let key = sc.ensure_slot_render(&st2.paths, &slot, &photo)?;
         sc.mark_served(&slot, &photo);
         Ok(Some(key))
     })

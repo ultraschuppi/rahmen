@@ -5,6 +5,7 @@
 
 mod api;
 mod cutout;
+mod info;
 mod db;
 mod device;
 mod holidays;
@@ -101,6 +102,7 @@ pub fn app(state: Shared) -> Router {
         .route("/photos/{id}/image", get(api::photo_image))
         .route("/photos/{id}/preview", get(api::photo_preview))
         .route("/test-pattern", get(api::test_pattern_preview))
+        .route("/info-preview", get(api::info_preview))
         .route("/share", post(api::share))
         .route("/", asset!("index.html", "text/html; charset=utf-8"))
         .route("/app.js", asset!("app.js", "text/javascript; charset=utf-8"))

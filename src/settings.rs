@@ -97,6 +97,8 @@ pub struct Display {
     pub background: String,
     /// Send the test pattern instead of photos (to check the mount).
     pub test_pattern: bool,
+    /// Information next to the photo: auto | none | band | column | thirds (landscape panels only).
+    pub info_layout: String,
 }
 
 impl Default for Display {
@@ -106,6 +108,7 @@ impl Default for Display {
             auto_crop_limit: 0.35,
             background: "white".into(),
             test_pattern: false,
+            info_layout: "auto".into(),
         }
     }
 }

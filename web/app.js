@@ -544,6 +544,8 @@ routes.rahmen = async () => {
       ${s.display.test_pattern ? `<div class="frame ${s.display.mount.startsWith('portrait') ? 'portrait' : 'landscape'}"><img src="/test-pattern?t=${Date.now()}" alt="Testbild"></div>` : ''}
     </section>
     <section class="card"><h2>Darstellung</h2>
+      <label class="field">Informationen neben dem Bild<select id="infol">${[['auto', 'Automatisch: werktags Stundenpläne, am Wochenende nur ein Band'], ['none', 'Keine, nur das Bild'], ['band', 'Immer Band unter dem Bild'], ['column', 'Immer Spalte neben halbem Bild'], ['thirds', 'Immer zwei Bilder und Spalte']].map(([k, l]) => `<option value="${k}" ${k === (s.display.info_layout || 'auto') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <p class="small muted">Noch mit Platzhalterdaten (Stundenpläne, Termine, Wetter) und nur für quer hängende Rahmen.</p>
       <label class="field">Rand um ganze Bilder<select id="bg"><option value="white" ${s.display.background === 'white' ? 'selected' : ''}>Weiß</option><option value="black" ${s.display.background === 'black' ? 'selected' : ''}>Schwarz</option></select></label>
       <label class="field">Automatisch zuschneiden, solange höchstens <b id="limv">${Math.round(s.display.auto_crop_limit * 100)} %</b> fehlen<input type="range" id="lim" min="0" max="60" value="${Math.round(s.display.auto_crop_limit * 100)}"></label>
       <details><summary class="small">Farben feinstellen</summary><div class="stack" style="margin-top:10px">
@@ -566,6 +568,7 @@ routes.rahmen = async () => {
   const touch = () => { save.disabled = false; };
   $('#mount').onchange = (e) => { s.display.mount = e.target.value; touch(); };
   $('#bg').onchange = (e) => { s.display.background = e.target.value; touch(); };
+  $('#infol').onchange = (e) => { s.display.info_layout = e.target.value; touch(); };
   $('#lim').oninput = (e) => { s.display.auto_crop_limit = e.target.value / 100; $('#limv').textContent = e.target.value + ' %'; touch(); };
   $$('[data-tone]').forEach((r) => r.oninput = () => { s.tone[r.dataset.tone] = Number(r.value); $(`[data-tv=${r.dataset.tone}]`).textContent = Number(r.value).toFixed(2); touch(); });
   $('#dither').onchange = (e) => { s.tone.dither = e.target.checked ? 'floyd' : 'none'; touch(); };

@@ -315,7 +315,7 @@ pub fn render_photo(
     finish(&idx, d, t)
 }
 
-fn finish(idx: &GrayImage, d: &Display, t: &Tone) -> Result<Rendered> {
+pub fn finish(idx: &GrayImage, d: &Display, t: &Tone) -> Result<Rendered> {
     let native = to_native(idx, &d.mount);
     anyhow::ensure!(native.dimensions() == (NATIVE_W, NATIVE_H), "frame has the wrong size");
     Ok(Rendered { png: png_indexed(&native)?, sim_jpeg: jpeg(&simulate(idx, &t.measured, 900), 85)? })

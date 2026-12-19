@@ -13,7 +13,8 @@ use serde::Serialize;
 use std::collections::HashSet;
 use std::sync::Mutex;
 
-use crate::db::{now, Db, Photo, SlotRow};
+use crate::db::{now, Crop, Db, Photo, SlotRow};
+use crate::info;
 use crate::holidays;
 use crate::library::Paths;
 use crate::render;
@@ -303,6 +304,78 @@ impl<'a> Sched<'a> {
         format!("p{}r{}-{}", p.id, p.rev, self.s.render_hash())
     }
 
+    /// The information layout a slot gets, if any.
+    pub fn slot_layout(&self, slot: &SlotAt) -> Option<info::Layout> {
+        let d = NaiveDate::parse_from_str(&slot.date, "%Y-%m-%d").ok()?;
+        info::layout_for(&self.s.display.info_layout, self.day_info(d).kind, slot.info, self.s.display.portrait(), slot.ts)
+    }
+
+    /// The crop a photo gets in a cutout format: the chosen one, else the best suitable
+    /// suggestion, else None (the renderer centres it).
+    pub fn crop_in_format(&self, p: &Photo, format: &str) -> Option<Crop> {
+        let cuts = self.db.cutouts(p.id);
+        cuts.iter()
+            .find(|c| c.format == format && c.chosen)
+            .or_else(|| cuts.iter().find(|c| c.format == format && c.suitable))
+            .map(|c| c.crop)
+    }
+
+    /// The photos a slot's layout shows: the slot's photo first, then (for two-photo
+    /// layouts) a second one picked from the pool, the same one every time for this slot.
+    pub fn slot_photos(&self, slot: &SlotAt, p: &Photo, layout: info::Layout) -> Vec<Photo> {
+        let mut out = vec![p.clone()];
+        if layout.photos() > 1 {
+            let pool: Vec<Photo> = self.db.pool().into_iter().filter(|q| q.id != p.id).collect();
+            if !pool.is_empty() {
+                let i = (slot.ts / 60).rem_euclid(pool.len() as i64) as usize;
+                out.push(pool[i].clone());
+            }
+        }
+        out
+    }
+
+    /// The render key for what a slot shows: the photo alone, or photo(s) with information.
+    pub fn slot_render_key(&self, slot: &SlotAt, p: &Photo) -> String {
+        match self.slot_layout(slot) {
+            None => self.render_key(p),
+            Some(l) => {
+                let ids: Vec<String> = self.slot_photos(slot, p, l).iter().map(|q| format!("p{}r{}", q.id, q.rev)).collect();
+                let when: String = slot.key.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+                format!("s{}-{}-{}-i{}-{}", when, l.key(), ids.join("-"), info::VERSION, self.s.render_hash())
+            }
+        }
+    }
+
+    /// Renders what a slot shows if that wasn't done yet; returns its key.
+    pub fn ensure_slot_render(&self, paths: &Paths, slot: &SlotAt, p: &Photo) -> Result<String> {
+        let Some(layout) = self.slot_layout(slot) else { return self.ensure_render(paths, p) };
+        let key = self.slot_render_key(slot, p);
+        let png = paths.renders.join(format!("{key}.png"));
+        if png.exists() {
+            return Ok(key);
+        }
+        let _g = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if png.exists() {
+            return Ok(key);
+        }
+        let t0 = std::time::Instant::now();
+        let r = self.render_slot(paths, slot, p, layout)?;
+        write_render(paths, &key, &r)?;
+        self.db.event("info", &format!("Bild {} mit Informationen vorbereitet ({:.1} s)", p.id, t0.elapsed().as_secs_f32()), None);
+        Ok(key)
+    }
+
+    pub fn render_slot(&self, paths: &Paths, slot: &SlotAt, p: &Photo, layout: info::Layout) -> Result<render::Rendered> {
+        let date = NaiveDate::parse_from_str(&slot.date, "%Y-%m-%d")?;
+        let forced = !matches!(self.s.display.info_layout.as_str(), "auto" | "");
+        let data = info::placeholder(date, !slot.first_of_day, forced);
+        let photos = self.slot_photos(slot, p, layout);
+        let paths_: Vec<std::path::PathBuf> = photos.iter().map(|q| paths.original(q)).collect();
+        let ins: Vec<info::PhotoIn> =
+            photos.iter().zip(paths_.iter()).map(|(q, path)| info::PhotoIn { path, crop: self.crop_in_format(q, layout.format()) }).collect();
+        info::render(layout, &data, &ins, &self.s.display, &self.s.tone)
+    }
+
     /// Renders the photo for the current settings if that wasn't done yet; returns its key.
     pub fn ensure_render(&self, paths: &Paths, p: &Photo) -> Result<String> {
         let key = self.render_key(p);
@@ -336,7 +409,7 @@ impl<'a> Sched<'a> {
         let t = now();
         for slot in [self.frame_slot(t), self.next_slot(t)].into_iter().flatten() {
             if let Some(p) = self.photo_for(&slot, true) {
-                if let Err(e) = self.ensure_render(paths, &p) {
+                if let Err(e) = self.ensure_slot_render(paths, &slot, &p) {
                     self.db.event("error", &format!("Bild {} ließ sich nicht vorbereiten: {e}", p.id), None);
                 }
             }
