@@ -1,0 +1,152 @@
+//! rahmen: home server for a Samsung EM32DX colour e-paper photo frame.
+//!
+//! One binary: serves the panel (Tesserae-compatible device API, so the tesserae.em32dx
+//! panel app works unchanged), prepares the pictures, and serves the web app for the phones.
+
+mod api;
+mod db;
+mod device;
+mod holidays;
+mod library;
+mod render;
+mod sched;
+mod settings;
+
+use axum::extract::{DefaultBodyLimit, Request};
+use axum::http::{Method, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::Router;
+use clap::Parser;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+#[derive(Parser)]
+#[command(version, about = "Home server for a Samsung EM32DX e-paper photo frame")]
+struct Args {
+    /// Folder for the photos, the database and the prepared frames.
+    #[arg(long, env = "RAHMEN_DATA", default_value = "./rahmen-data")]
+    data: PathBuf,
+    /// Address to listen on. The panel and the phones must reach it on the LAN.
+    #[arg(long, env = "RAHMEN_LISTEN", default_value = "0.0.0.0:8765")]
+    listen: SocketAddr,
+}
+
+pub struct AppState {
+    pub db: db::Db,
+    pub paths: library::Paths,
+    pub port: u16,
+}
+pub type Shared = Arc<AppState>;
+
+/// Lets the panel app run in desktop Chrome against this server (its simulation mode).
+async fn cors(req: Request, next: Next) -> Response {
+    let pre = req.method() == Method::OPTIONS;
+    let mut resp = if pre { StatusCode::NO_CONTENT.into_response() } else { next.run(req).await };
+    let h = resp.headers_mut();
+    h.insert("access-control-allow-origin", "*".parse().unwrap());
+    h.insert("access-control-allow-headers", "*".parse().unwrap());
+    h.insert("access-control-allow-methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS".parse().unwrap());
+    h.insert(
+        "access-control-expose-headers",
+        "ETag, Retry-After, X-Tesserae-Device-Id, X-Tesserae-Device-Id-Changed".parse().unwrap(),
+    );
+    resp
+}
+
+macro_rules! asset {
+    ($file:literal, $mime:literal) => {
+        get(|| async { ([("content-type", $mime), ("cache-control", "no-cache")], include_str!(concat!("../web/", $file))) })
+    };
+}
+
+pub fn app(state: Shared) -> Router {
+    let device = Router::new()
+        .route("/api/v1/device/discover", post(device::discover))
+        .route("/api/v1/device/register", post(device::register))
+        .route("/api/v1/device/{id}/frame", get(device::frame))
+        .route("/api/v1/device/{id}/status", post(device::status))
+        .route("/api/v1/device/{id}/log", post(device::log))
+        .route("/renders/{name}", get(device::renders))
+        .route("/install/{name}", get(device::install))
+        .layer(middleware::from_fn(cors));
+
+    let ui = Router::new()
+        .route("/api/state", get(api::state))
+        .route("/api/programme", get(api::programme))
+        .route("/api/slots/{key}/{action}", post(api::slot_action))
+        .route("/api/photos", get(api::photos).post(api::upload))
+        .route("/api/photos/{id}", get(api::photo).patch(api::photo_patch).delete(api::photo_delete))
+        .route("/api/photos/{id}/restore", post(api::photo_restore))
+        .route("/api/photos/{id}/next", post(api::photo_next))
+        .route("/api/settings", get(api::settings_get).put(api::settings_put))
+        .route("/api/occasions", get(api::occasions).post(|s, b| api::occasion_save(s, None, b)))
+        .route(
+            "/api/occasions/{id}",
+            axum::routing::put(|s, p, b| api::occasion_save(s, Some(p), b)).delete(api::occasion_delete),
+        )
+        .route("/api/panels/{id}/{action}", post(api::panel_action))
+        .route("/api/pairing-code", post(api::pairing_code))
+        .route("/api/package", post(api::package_upload))
+        .route("/api/log", get(api::log))
+        .route("/api/battery", get(api::battery_history))
+        .route("/photos/{id}/thumb", get(api::thumb))
+        .route("/photos/{id}/image", get(api::photo_image))
+        .route("/photos/{id}/preview", get(api::photo_preview))
+        .route("/test-pattern", get(api::test_pattern_preview))
+        .route("/share", post(api::share))
+        .route("/", asset!("index.html", "text/html; charset=utf-8"))
+        .route("/app.js", asset!("app.js", "text/javascript; charset=utf-8"))
+        .route("/app.css", asset!("app.css", "text/css; charset=utf-8"))
+        .route("/sw.js", asset!("sw.js", "text/javascript; charset=utf-8"))
+        .route("/manifest.webmanifest", asset!("manifest.webmanifest", "application/manifest+json"))
+        .route("/icon.svg", asset!("icon.svg", "image/svg+xml"));
+
+    device
+        .merge(ui)
+        .layer(DefaultBodyLimit::max(200 * 1024 * 1024))
+        .with_state(state)
+}
+
+fn worker(st: Shared) {
+    tokio::spawn(async move {
+        let mut n: u64 = 0;
+        loop {
+            let st2 = st.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                let sc = sched::Sched::new(&st2.db);
+                sc.prepare_ahead(&st2.paths);
+                if n % 60 == 0 {
+                    library::purge_trash(&st2.db, &st2.paths);
+                    sc.prune_renders(&st2.paths);
+                }
+            })
+            .await;
+            n += 1;
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+        }
+    });
+}
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .init();
+    let args = Args::parse();
+    let paths = library::Paths::new(&args.data)?;
+    let db = db::Db::open(&args.data.join("rahmen.db"))?;
+    let state = Arc::new(AppState { db, paths, port: args.listen.port() });
+    state.db.event("info", &format!("rahmen {} gestartet auf {}", env!("CARGO_PKG_VERSION"), args.listen), None);
+    worker(state.clone());
+    let listener = tokio::net::TcpListener::bind(args.listen).await?;
+    tracing::info!("open http://{} in a browser", args.listen);
+    axum::serve(listener, app(state).into_make_service_with_connect_info::<SocketAddr>())
+        .with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await?;
+    Ok(())
+}

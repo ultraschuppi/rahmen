@@ -1,0 +1,383 @@
+//! SQLite storage: photos, the programme (slots), occasions, panels, telemetry and the log.
+//! One connection behind a mutex: traffic is a phone or two and a panel twice a day.
+
+use anyhow::Result;
+use rusqlite::{params, Connection, OptionalExtension, Row};
+use serde::Serialize;
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+
+use crate::settings::Settings;
+
+const SCHEMA: &str = r#"
+PRAGMA journal_mode=WAL;
+CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS photos (
+    id            INTEGER PRIMARY KEY,
+    sha1          TEXT UNIQUE NOT NULL,
+    filename      TEXT NOT NULL,
+    stored        TEXT NOT NULL,
+    source        TEXT NOT NULL,
+    added_by      TEXT,
+    width         INTEGER NOT NULL,
+    height        INTEGER NOT NULL,
+    taken_at      TEXT,
+    added_at      INTEGER NOT NULL,
+    enabled       INTEGER NOT NULL DEFAULT 1,
+    favorite      INTEGER NOT NULL DEFAULT 0,
+    crop_portrait  TEXT,
+    crop_landscape TEXT,
+    fit_portrait   TEXT NOT NULL DEFAULT 'auto',
+    fit_landscape  TEXT NOT NULL DEFAULT 'auto',
+    rev           INTEGER NOT NULL DEFAULT 0,
+    show_count    INTEGER NOT NULL DEFAULT 0,
+    last_shown_at INTEGER,
+    deleted_at    INTEGER
+);
+CREATE TABLE IF NOT EXISTS slots (
+    slot_key    TEXT PRIMARY KEY,
+    slot_ts     INTEGER NOT NULL,
+    photo_id    INTEGER,
+    chosen_at   INTEGER NOT NULL,
+    pinned      INTEGER NOT NULL DEFAULT 0,
+    occasion_id INTEGER,
+    served_at   INTEGER
+);
+CREATE TABLE IF NOT EXISTS occasions (
+    id        INTEGER PRIMARY KEY,
+    name      TEXT NOT NULL,
+    month     INTEGER NOT NULL,
+    day       INTEGER NOT NULL,
+    year      INTEGER,
+    photo_id  INTEGER,
+    text      TEXT NOT NULL DEFAULT '',
+    enabled   INTEGER NOT NULL DEFAULT 1
+);
+CREATE TABLE IF NOT EXISTS devices (
+    device_id  TEXT PRIMARY KEY,
+    mac        TEXT,
+    name       TEXT,
+    kind       TEXT,
+    fw_version TEXT,
+    approved   INTEGER NOT NULL DEFAULT 0,
+    token      TEXT,
+    first_seen INTEGER,
+    last_seen  INTEGER,
+    ip         TEXT,
+    next_wake  INTEGER
+);
+CREATE TABLE IF NOT EXISTS telemetry (
+    id          INTEGER PRIMARY KEY,
+    device_id   TEXT NOT NULL,
+    at          INTEGER NOT NULL,
+    battery_pct REAL,
+    charging    INTEGER,
+    rssi        REAL
+);
+CREATE TABLE IF NOT EXISTS events (
+    id        INTEGER PRIMARY KEY,
+    at        INTEGER NOT NULL,
+    device_id TEXT,
+    level     TEXT NOT NULL,
+    msg       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_telemetry_at ON telemetry(at);
+CREATE INDEX IF NOT EXISTS idx_events_at ON events(at);
+CREATE INDEX IF NOT EXISTS idx_slots_ts ON slots(slot_ts);
+"#;
+
+pub struct Db(Mutex<Connection>);
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Photo {
+    pub id: i64,
+    pub sha1: String,
+    pub filename: String,
+    pub stored: String,
+    pub source: String,
+    pub added_by: Option<String>,
+    pub width: i64,
+    pub height: i64,
+    pub taken_at: Option<String>,
+    pub added_at: i64,
+    pub enabled: bool,
+    pub favorite: bool,
+    pub crop_portrait: Option<Crop>,
+    pub crop_landscape: Option<Crop>,
+    pub fit_portrait: String,
+    pub fit_landscape: String,
+    pub rev: i64,
+    pub show_count: i64,
+    pub last_shown_at: Option<i64>,
+    pub deleted_at: Option<i64>,
+}
+
+/// A crop in the photo's upright coordinates, as shares of its width and height.
+#[derive(Clone, Copy, Debug, Serialize, serde::Deserialize, PartialEq)]
+pub struct Crop {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Photo {
+    fn from_row(r: &Row) -> rusqlite::Result<Photo> {
+        let crop = |s: Option<String>| s.and_then(|s| serde_json::from_str(&s).ok());
+        Ok(Photo {
+            id: r.get("id")?,
+            sha1: r.get("sha1")?,
+            filename: r.get("filename")?,
+            stored: r.get("stored")?,
+            source: r.get("source")?,
+            added_by: r.get("added_by")?,
+            width: r.get("width")?,
+            height: r.get("height")?,
+            taken_at: r.get("taken_at")?,
+            added_at: r.get("added_at")?,
+            enabled: r.get::<_, i64>("enabled")? != 0,
+            favorite: r.get::<_, i64>("favorite")? != 0,
+            crop_portrait: crop(r.get("crop_portrait")?),
+            crop_landscape: crop(r.get("crop_landscape")?),
+            fit_portrait: r.get("fit_portrait")?,
+            fit_landscape: r.get("fit_landscape")?,
+            rev: r.get("rev")?,
+            show_count: r.get("show_count")?,
+            last_shown_at: r.get("last_shown_at")?,
+            deleted_at: r.get("deleted_at")?,
+        })
+    }
+    pub fn crop_for(&self, portrait: bool) -> Option<Crop> {
+        if portrait { self.crop_portrait } else { self.crop_landscape }
+    }
+    pub fn fit_for(&self, portrait: bool) -> &str {
+        if portrait { &self.fit_portrait } else { &self.fit_landscape }
+    }
+    pub fn in_pool(&self) -> bool {
+        self.enabled && self.deleted_at.is_none()
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SlotRow {
+    pub slot_key: String,
+    pub slot_ts: i64,
+    pub photo_id: Option<i64>,
+    pub pinned: bool,
+    pub occasion_id: Option<i64>,
+    pub served_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize, serde::Deserialize)]
+pub struct Occasion {
+    #[serde(default)]
+    pub id: i64,
+    pub name: String,
+    pub month: u32,
+    pub day: u32,
+    /// Set for a one-off date; None repeats every year.
+    #[serde(default)]
+    pub year: Option<i32>,
+    #[serde(default)]
+    pub photo_id: Option<i64>,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+}
+fn yes() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Device {
+    pub device_id: String,
+    pub mac: Option<String>,
+    pub name: Option<String>,
+    pub kind: Option<String>,
+    pub fw_version: Option<String>,
+    pub approved: bool,
+    #[serde(skip)]
+    pub token: Option<String>,
+    pub first_seen: Option<i64>,
+    pub last_seen: Option<i64>,
+    pub ip: Option<String>,
+    pub next_wake: Option<i64>,
+}
+
+impl Device {
+    fn from_row(r: &Row) -> rusqlite::Result<Device> {
+        Ok(Device {
+            device_id: r.get("device_id")?,
+            mac: r.get("mac")?,
+            name: r.get("name")?,
+            kind: r.get("kind")?,
+            fw_version: r.get("fw_version")?,
+            approved: r.get::<_, i64>("approved")? != 0,
+            token: r.get("token")?,
+            first_seen: r.get("first_seen")?,
+            last_seen: r.get("last_seen")?,
+            ip: r.get("ip")?,
+            next_wake: r.get("next_wake")?,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Event {
+    pub at: i64,
+    pub device_id: Option<String>,
+    pub level: String,
+    pub msg: String,
+}
+
+pub fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+impl Db {
+    pub fn open(path: &Path) -> Result<Db> {
+        let c = Connection::open(path)?;
+        c.busy_timeout(std::time::Duration::from_secs(10))?;
+        c.execute_batch(SCHEMA)?;
+        Ok(Db(Mutex::new(c)))
+    }
+
+    pub fn conn(&self) -> MutexGuard<'_, Connection> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    // -- settings ----------------------------------------------------------
+    pub fn settings(&self) -> Settings {
+        let c = self.conn();
+        let v: Option<String> = c
+            .query_row("SELECT value FROM settings WHERE key='settings'", [], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten();
+        v.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
+    }
+    pub fn save_settings(&self, s: &Settings) -> Result<()> {
+        self.set_kv("settings", &serde_json::to_string(s)?)
+    }
+    pub fn get_kv(&self, key: &str) -> Option<String> {
+        self.conn()
+            .query_row("SELECT value FROM settings WHERE key=?", [key], |r| r.get(0))
+            .optional()
+            .ok()
+            .flatten()
+    }
+    pub fn set_kv(&self, key: &str, value: &str) -> Result<()> {
+        self.conn().execute(
+            "INSERT INTO settings(key, value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            params![key, value],
+        )?;
+        Ok(())
+    }
+
+    // -- photos ------------------------------------------------------------
+    pub fn photo(&self, id: i64) -> Option<Photo> {
+        self.conn().query_row("SELECT * FROM photos WHERE id=?", [id], Photo::from_row).optional().ok().flatten()
+    }
+    pub fn photos(&self, where_: &str) -> Vec<Photo> {
+        let c = self.conn();
+        let sql = format!("SELECT * FROM photos WHERE {where_} ORDER BY COALESCE(taken_at, '') DESC, id DESC");
+        let mut st = match c.prepare(&sql) {
+            Ok(s) => s,
+            Err(_) => return vec![],
+        };
+        st.query_map([], Photo::from_row).map(|it| it.flatten().collect()).unwrap_or_default()
+    }
+    pub fn pool(&self) -> Vec<Photo> {
+        self.photos("enabled=1 AND deleted_at IS NULL")
+    }
+
+    // -- slots -------------------------------------------------------------
+    pub fn slot(&self, key: &str) -> Option<SlotRow> {
+        self.conn()
+            .query_row(
+                "SELECT slot_key, slot_ts, photo_id, pinned, occasion_id, served_at FROM slots WHERE slot_key=?",
+                [key],
+                |r| {
+                    Ok(SlotRow {
+                        slot_key: r.get(0)?,
+                        slot_ts: r.get(1)?,
+                        photo_id: r.get(2)?,
+                        pinned: r.get::<_, i64>(3)? != 0,
+                        occasion_id: r.get(4)?,
+                        served_at: r.get(5)?,
+                    })
+                },
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+    pub fn put_slot(&self, key: &str, ts: i64, photo_id: Option<i64>, pinned: bool, occasion_id: Option<i64>) {
+        let _ = self.conn().execute(
+            "INSERT INTO slots(slot_key, slot_ts, photo_id, chosen_at, pinned, occasion_id) VALUES(?,?,?,?,?,?) \
+             ON CONFLICT(slot_key) DO UPDATE SET photo_id=excluded.photo_id, chosen_at=excluded.chosen_at, \
+             pinned=excluded.pinned, occasion_id=excluded.occasion_id",
+            params![key, ts, photo_id, now(), pinned as i64, occasion_id],
+        );
+    }
+    /// Photo ids of slots in [from, to), newest first.
+    pub fn slot_photos(&self, from: i64, to: i64, limit: i64) -> Vec<i64> {
+        let c = self.conn();
+        let mut st = c
+            .prepare(
+                "SELECT photo_id FROM slots WHERE slot_ts >= ? AND slot_ts < ? AND photo_id IS NOT NULL \
+                 ORDER BY slot_ts DESC LIMIT ?",
+            )
+            .unwrap();
+        st.query_map(params![from, to, limit], |r| r.get(0)).map(|it| it.flatten().collect()).unwrap_or_default()
+    }
+
+    // -- occasions ---------------------------------------------------------
+    pub fn occasions(&self) -> Vec<Occasion> {
+        let c = self.conn();
+        let mut st = c.prepare("SELECT id, name, month, day, year, photo_id, text, enabled FROM occasions ORDER BY month, day").unwrap();
+        st.query_map([], |r| {
+            Ok(Occasion {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                month: r.get(2)?,
+                day: r.get(3)?,
+                year: r.get(4)?,
+                photo_id: r.get(5)?,
+                text: r.get(6)?,
+                enabled: r.get::<_, i64>(7)? != 0,
+            })
+        })
+        .map(|it| it.flatten().collect())
+        .unwrap_or_default()
+    }
+
+    // -- devices -----------------------------------------------------------
+    pub fn device(&self, id: &str) -> Option<Device> {
+        self.conn().query_row("SELECT * FROM devices WHERE device_id=?", [id], Device::from_row).optional().ok().flatten()
+    }
+    pub fn devices(&self) -> Vec<Device> {
+        let c = self.conn();
+        let mut st = c.prepare("SELECT * FROM devices ORDER BY approved DESC, last_seen DESC").unwrap();
+        st.query_map([], Device::from_row).map(|it| it.flatten().collect()).unwrap_or_default()
+    }
+
+    // -- log ---------------------------------------------------------------
+    pub fn event(&self, level: &str, msg: &str, device_id: Option<&str>) {
+        tracing::info!(target: "rahmen", "{level}: {msg}");
+        let c = self.conn();
+        let _ = c.execute(
+            "INSERT INTO events(at, device_id, level, msg) VALUES(?,?,?,?)",
+            params![now(), device_id, level, msg],
+        );
+        let _ = c.execute("DELETE FROM events WHERE id <= (SELECT MAX(id) - 5000 FROM events)", []);
+    }
+    pub fn events(&self, limit: i64) -> Vec<Event> {
+        let c = self.conn();
+        let mut st = c.prepare("SELECT at, device_id, level, msg FROM events ORDER BY id DESC LIMIT ?").unwrap();
+        st.query_map([limit], |r| Ok(Event { at: r.get(0)?, device_id: r.get(1)?, level: r.get(2)?, msg: r.get(3)? }))
+            .map(|it| it.flatten().collect())
+            .unwrap_or_default()
+    }
+}

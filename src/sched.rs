@@ -1,0 +1,358 @@
+//! Which picture belongs to which time slot, when the panel wakes, and rendering ahead.
+//!
+//! A slot is one of the day's times on a given date. Weekdays and weekends have their own
+//! times; holidays and vacation days use the weekend's. Each slot gets one photo, chosen
+//! ahead of time so the frame is rendered before the panel wakes (a Pi 2 needs seconds).
+
+use anyhow::Result;
+use chrono::{Datelike, Duration, NaiveDate, NaiveTime, TimeZone, Weekday};
+use chrono_tz::Tz;
+use rand::Rng;
+use rusqlite::params;
+use serde::Serialize;
+use std::collections::HashSet;
+use std::sync::Mutex;
+
+use crate::db::{now, Db, Photo};
+use crate::holidays;
+use crate::library::Paths;
+use crate::render;
+use crate::settings::{Settings, Slot};
+
+static RENDER_LOCK: Mutex<()> = Mutex::new(());
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SlotAt {
+    pub key: String,
+    pub ts: i64,
+    pub date: String,
+    pub time: String,
+    pub info: bool,
+    pub first_of_day: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct DayInfo {
+    /// weekday | weekend | holiday | vacation
+    pub kind: &'static str,
+    pub label: Option<String>,
+}
+
+pub struct Sched<'a> {
+    pub db: &'a Db,
+    pub s: Settings,
+    pub tz: Tz,
+}
+
+impl<'a> Sched<'a> {
+    pub fn new(db: &'a Db) -> Sched<'a> {
+        let s = db.settings();
+        let tz = s.schedule.timezone.parse().unwrap_or(chrono_tz::Europe::Berlin);
+        Sched { db, s, tz }
+    }
+
+    // -- time --------------------------------------------------------------
+    pub fn day_info(&self, d: NaiveDate) -> DayInfo {
+        let sc = &self.s.schedule;
+        if let Some(h) = holidays::holiday(d, &sc.state) {
+            if sc.holidays_as_weekend {
+                return DayInfo { kind: "holiday", label: Some(h.to_string()) };
+            }
+        }
+        let ds = d.format("%Y-%m-%d").to_string();
+        if let Some(v) = sc.vacations.iter().find(|v| v.from <= ds && ds <= v.to) {
+            return DayInfo { kind: "vacation", label: Some(if v.name.is_empty() { "Urlaub".into() } else { v.name.clone() }) };
+        }
+        if matches!(d.weekday(), Weekday::Sat | Weekday::Sun) {
+            DayInfo { kind: "weekend", label: None }
+        } else {
+            DayInfo { kind: "weekday", label: None }
+        }
+    }
+
+    fn plan_for(&self, d: NaiveDate) -> Vec<Slot> {
+        let sc = &self.s.schedule;
+        let mut v = if self.day_info(d).kind == "weekday" { sc.weekday.clone() } else { sc.weekend.clone() };
+        v.retain(|s| NaiveTime::parse_from_str(&s.time, "%H:%M").is_ok());
+        v.sort_by(|a, b| a.time.cmp(&b.time));
+        v.dedup_by(|a, b| a.time == b.time);
+        v
+    }
+
+    pub fn date_of(&self, ts: i64) -> NaiveDate {
+        self.tz.timestamp_opt(ts, 0).unwrap().date_naive()
+    }
+
+    /// All slots with start ≤ ts ≤ end, oldest first.
+    pub fn slots_between(&self, start: i64, end: i64) -> Vec<SlotAt> {
+        let mut out = vec![];
+        let mut day = self.date_of(start) - Duration::days(1);
+        let last = self.date_of(end);
+        while day <= last {
+            for (i, sl) in self.plan_for(day).iter().enumerate() {
+                let t = NaiveTime::parse_from_str(&sl.time, "%H:%M").unwrap();
+                let Some(local) = self.tz.from_local_datetime(&day.and_time(t)).earliest() else { continue };
+                let ts = local.timestamp();
+                if start <= ts && ts <= end {
+                    out.push(SlotAt {
+                        key: local.format("%Y-%m-%dT%H:%M").to_string(),
+                        ts,
+                        date: day.format("%Y-%m-%d").to_string(),
+                        time: sl.time.clone(),
+                        info: sl.info,
+                        first_of_day: i == 0,
+                    });
+                }
+            }
+            day += Duration::days(1);
+        }
+        out
+    }
+
+    pub fn slot_by_key(&self, key: &str) -> Option<SlotAt> {
+        let d = NaiveDate::parse_from_str(key.get(..10)?, "%Y-%m-%d").ok()?;
+        let start = self.tz.from_local_datetime(&d.and_hms_opt(0, 0, 0)?).earliest()?.timestamp();
+        self.slots_between(start, start + 86400 + 3600).into_iter().find(|s| s.key == key)
+    }
+
+    pub fn early_s(&self) -> i64 {
+        60 * self.s.schedule.early_minutes.max(0)
+    }
+
+    /// The slot whose picture belongs on the glass now (a slot starts `early_minutes` early).
+    pub fn current_slot(&self, now: i64) -> Option<SlotAt> {
+        self.slots_between(now - 8 * 86400, now + self.early_s()).pop()
+    }
+
+    pub fn next_slot(&self, now: i64) -> Option<SlotAt> {
+        self.slots_between(now + self.early_s() + 1, now + 8 * 86400).into_iter().next()
+    }
+
+    /// Unix time the panel should wake next.
+    pub fn next_wake(&self, now: i64) -> i64 {
+        if self.s.schedule.paused {
+            // Paused: the picture stays, but wake once a day so the panel's clock gets
+            // corrected and the pause can be lifted.
+            if let Some(s) = self.slots_between(now + self.early_s() + 1, now + 3 * 86400).into_iter().find(|s| s.first_of_day) {
+                return s.ts;
+            }
+        }
+        self.next_slot(now).map(|s| s.ts).unwrap_or(now + 86400)
+    }
+
+    /// The slot the panel should show now. While paused, the last one it was sent.
+    pub fn frame_slot(&self, now: i64) -> Option<SlotAt> {
+        if self.s.schedule.paused {
+            let last: Option<String> = self
+                .db
+                .conn()
+                .query_row("SELECT slot_key FROM slots WHERE served_at IS NOT NULL ORDER BY slot_ts DESC LIMIT 1", [], |r| r.get(0))
+                .ok();
+            if let Some(s) = last.and_then(|k| self.slot_by_key(&k)) {
+                return Some(s);
+            }
+        }
+        self.current_slot(now)
+    }
+
+    // -- choosing ----------------------------------------------------------
+    pub fn photo_for(&self, slot: &SlotAt, create: bool) -> Option<Photo> {
+        let row = self.db.slot(&slot.key);
+        if let Some(r) = &row {
+            if let Some(p) = r.photo_id.and_then(|id| self.db.photo(id)) {
+                // a served or pinned slot keeps its photo even if it left the pool since
+                if p.in_pool() || r.served_at.is_some() || (r.pinned && p.deleted_at.is_none()) {
+                    return Some(p);
+                }
+            }
+        }
+        if !create {
+            return None;
+        }
+        if slot.first_of_day && row.as_ref().is_none_or(|r| !r.pinned) {
+            let d = NaiveDate::parse_from_str(&slot.date, "%Y-%m-%d").ok()?;
+            let occ = self.db.occasions().into_iter().find(|o| {
+                o.enabled && o.month == d.month() && o.day == d.day() && o.year.is_none_or(|y| y == d.year()) && o.photo_id.is_some()
+            });
+            if let Some(o) = occ {
+                if let Some(p) = o.photo_id.and_then(|id| self.db.photo(id)).filter(|p| p.deleted_at.is_none()) {
+                    self.db.put_slot(&slot.key, slot.ts, Some(p.id), true, Some(o.id));
+                    return Some(p);
+                }
+            }
+        }
+        let p = self.choose(slot.ts, &[]);
+        self.db.put_slot(&slot.key, slot.ts, p.as_ref().map(|p| p.id), false, None);
+        p
+    }
+
+    pub fn choose(&self, slot_ts: i64, exclude: &[i64]) -> Option<Photo> {
+        let sel = &self.s.selection;
+        let pool = self.db.pool();
+        if pool.is_empty() {
+            return None;
+        }
+        // Relax step by step until something is left: recent + the coming week,
+        // then recent + the neighbouring day, then the slots right next to this one.
+        let n_recent = (pool.len() as f64 * sel.avoid_recent_share) as i64;
+        let recent = if n_recent > 0 { self.db.slot_photos(0, slot_ts, n_recent) } else { vec![] };
+        let tiers: [(Vec<i64>, i64); 3] = [(recent.clone(), 8 * 86400), (recent, 86400), (self.db.slot_photos(0, slot_ts, 1), 43200)];
+        let mut cands: Vec<&Photo> = vec![];
+        for (before, ahead) in tiers {
+            let mut blocked: HashSet<i64> = exclude.iter().copied().collect();
+            blocked.extend(before);
+            blocked.extend(self.db.slot_photos(slot_ts + 1, slot_ts + ahead, 1000));
+            cands = pool.iter().filter(|p| !blocked.contains(&p.id)).collect();
+            if !cands.is_empty() {
+                break;
+            }
+        }
+        if cands.is_empty() {
+            cands = pool.iter().filter(|p| !exclude.contains(&p.id)).collect();
+        }
+        if cands.is_empty() {
+            cands = pool.iter().collect();
+        }
+        if sel.avoid_same_day {
+            let prev: Option<String> = self
+                .db
+                .conn()
+                .query_row(
+                    "SELECT p.taken_at FROM slots s JOIN photos p ON p.id=s.photo_id WHERE s.slot_ts < ? ORDER BY s.slot_ts DESC LIMIT 1",
+                    [slot_ts],
+                    |r| r.get(0),
+                )
+                .ok()
+                .flatten();
+            if let Some(day) = prev.as_deref().and_then(|d| d.get(..10)) {
+                let other: Vec<&Photo> =
+                    cands.iter().copied().filter(|p| p.taken_at.as_deref().and_then(|t| t.get(..10)) != Some(day)).collect();
+                if !other.is_empty() {
+                    cands = other;
+                }
+            }
+        }
+        let weights: Vec<f64> = cands.iter().map(|p| if p.favorite { sel.favorite_weight.max(0.1) } else { 1.0 }).collect();
+        let total: f64 = weights.iter().sum();
+        let mut x = rand::rng().random_range(0.0..total);
+        for (p, w) in cands.iter().zip(&weights) {
+            if x < *w {
+                return Some((*p).clone());
+            }
+            x -= w;
+        }
+        cands.last().map(|p| (*p).clone())
+    }
+
+    pub fn pin(&self, slot: &SlotAt, photo_id: i64) {
+        self.db.put_slot(&slot.key, slot.ts, Some(photo_id), true, None);
+    }
+
+    pub fn unpin(&self, slot: &SlotAt) {
+        let _ = self.db.conn().execute("UPDATE slots SET pinned=0, occasion_id=NULL WHERE slot_key=?", [&slot.key]);
+    }
+
+    pub fn reroll(&self, slot: &SlotAt) -> Option<Photo> {
+        let cur = self.photo_for(slot, false).map(|p| p.id);
+        let excl: Vec<i64> = cur.into_iter().collect();
+        let p = self.choose(slot.ts, &excl);
+        self.db.put_slot(&slot.key, slot.ts, p.as_ref().map(|p| p.id), false, None);
+        p
+    }
+
+    pub fn mark_served(&self, slot: &SlotAt, photo: &Photo) {
+        let c = self.db.conn();
+        let n = c
+            .execute("UPDATE slots SET served_at=? WHERE slot_key=? AND served_at IS NULL", params![now(), slot.key])
+            .unwrap_or(0);
+        if n > 0 {
+            let _ = c.execute("UPDATE photos SET show_count=show_count+1, last_shown_at=? WHERE id=?", params![now(), photo.id]);
+        }
+    }
+
+    /// The coming slots with their photos, chosen now so the programme can be seen and changed.
+    pub fn programme(&self, days: i64) -> Vec<(SlotAt, Option<Photo>)> {
+        let t = now();
+        self.slots_between(t + self.early_s() + 1, t + days * 86400)
+            .into_iter()
+            .map(|s| {
+                let p = self.photo_for(&s, true);
+                (s, p)
+            })
+            .collect()
+    }
+
+    // -- rendering ---------------------------------------------------------
+    pub fn render_key(&self, p: &Photo) -> String {
+        format!("p{}r{}-{}", p.id, p.rev, self.s.render_hash())
+    }
+
+    /// Renders the photo for the current settings if that wasn't done yet; returns its key.
+    pub fn ensure_render(&self, paths: &Paths, p: &Photo) -> Result<String> {
+        let key = self.render_key(p);
+        let png = paths.renders.join(format!("{key}.png"));
+        if png.exists() {
+            return Ok(key);
+        }
+        let _g = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if png.exists() {
+            return Ok(key);
+        }
+        let t0 = std::time::Instant::now();
+        let portrait = self.s.display.portrait();
+        let r = render::render_photo(&paths.original(p), p.crop_for(portrait), p.fit_for(portrait), &self.s.display, &self.s.tone)?;
+        write_render(paths, &key, &r)?;
+        self.db.event("info", &format!("Bild {} vorbereitet ({:.1} s)", p.id, t0.elapsed().as_secs_f32()), None);
+        Ok(key)
+    }
+
+    pub fn ensure_test_pattern(&self, paths: &Paths) -> Result<String> {
+        let key = format!("test-{}-{}", self.s.display.mount, self.s.render_hash());
+        if !paths.renders.join(format!("{key}.png")).exists() {
+            let r = render::test_pattern(&self.s.display, &self.s.tone)?;
+            write_render(paths, &key, &r)?;
+        }
+        Ok(key)
+    }
+
+    /// Background job: choose and render the current and the next slot's photos.
+    pub fn prepare_ahead(&self, paths: &Paths) {
+        let t = now();
+        for slot in [self.frame_slot(t), self.next_slot(t)].into_iter().flatten() {
+            if let Some(p) = self.photo_for(&slot, true) {
+                if let Err(e) = self.ensure_render(paths, &p) {
+                    self.db.event("error", &format!("Bild {} ließ sich nicht vorbereiten: {e}", p.id), None);
+                }
+            }
+        }
+    }
+
+    pub fn prune_renders(&self, paths: &Paths) {
+        let mut keep = HashSet::new();
+        let t = now();
+        for (s, p) in self.slots_between(t - 2 * 86400, t + 3 * 86400).iter().map(|s| (s, self.photo_for(s, false))) {
+            let _ = s;
+            if let Some(p) = p {
+                keep.insert(self.render_key(&p));
+            }
+        }
+        let Ok(rd) = std::fs::read_dir(&paths.renders) else { return };
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let stem = name.split('.').next().unwrap_or("").to_string();
+            let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok()).is_some_and(|a| a.as_secs() > 3600);
+            if !keep.contains(&stem) && old {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+}
+
+fn write_render(paths: &Paths, key: &str, r: &render::Rendered) -> Result<()> {
+    let png = paths.renders.join(format!("{key}.png"));
+    let tmp = paths.renders.join(format!("{key}.part"));
+    std::fs::write(paths.renders.join(format!("{key}.sim.jpg")), &r.sim_jpeg)?;
+    std::fs::write(&tmp, &r.png)?;
+    std::fs::rename(tmp, png)?;
+    Ok(())
+}
