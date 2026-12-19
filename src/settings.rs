@@ -176,9 +176,11 @@ pub struct Settings {
 }
 
 impl Settings {
-    /// Changes whenever a setting that affects the rendered picture changes.
+    /// Changes whenever a setting that affects the rendered picture changes
+    /// (not the test-pattern switch: the test pattern has its own render key).
     pub fn render_hash(&self) -> String {
-        let key = serde_json::to_string(&(&self.display, &self.tone, 1)).unwrap_or_default();
+        let d = &self.display;
+        let key = serde_json::to_string(&(&d.mount, d.auto_crop_limit, &d.background, &self.tone, 1)).unwrap_or_default();
         sha1_smol::Sha1::from(key).digest().to_string()[..10].to_string()
     }
 }

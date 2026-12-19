@@ -13,13 +13,15 @@ use serde::Serialize;
 use std::collections::HashSet;
 use std::sync::Mutex;
 
-use crate::db::{now, Db, Photo};
+use crate::db::{now, Db, Photo, SlotRow};
 use crate::holidays;
 use crate::library::Paths;
 use crate::render;
 use crate::settings::{Settings, Slot};
 
 static RENDER_LOCK: Mutex<()> = Mutex::new(());
+/// One chooser at a time, so two callers can't store different photos for the same slot.
+static CHOOSE_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug, Serialize)]
 pub struct SlotAt {
@@ -156,18 +158,31 @@ impl<'a> Sched<'a> {
     }
 
     // -- choosing ----------------------------------------------------------
+    /// The slot's stored photo, if it is still the one to show.
+    fn kept(&self, row: Option<&SlotRow>) -> Option<Photo> {
+        let r = row?;
+        let p = r.photo_id.and_then(|id| self.db.photo(id))?;
+        // a served or pinned slot keeps its photo even if it left the pool since
+        (p.in_pool() || r.served_at.is_some() || (r.pinned && p.deleted_at.is_none())).then_some(p)
+    }
+
     pub fn photo_for(&self, slot: &SlotAt, create: bool) -> Option<Photo> {
         let row = self.db.slot(&slot.key);
-        if let Some(r) = &row {
-            if let Some(p) = r.photo_id.and_then(|id| self.db.photo(id)) {
-                // a served or pinned slot keeps its photo even if it left the pool since
-                if p.in_pool() || r.served_at.is_some() || (r.pinned && p.deleted_at.is_none()) {
-                    return Some(p);
-                }
-            }
+        if let Some(p) = self.kept(row.as_ref()) {
+            return Some(p);
+        }
+        // paused: a slot that was on the glass whose photo is gone is not chosen again
+        if self.s.schedule.paused && row.as_ref().is_some_and(|r| r.served_at.is_some()) {
+            return None;
         }
         if !create {
             return None;
+        }
+        let _g = CHOOSE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // another caller may have chosen while we waited for the lock
+        let row = self.db.slot(&slot.key);
+        if let Some(p) = self.kept(row.as_ref()) {
+            return Some(p);
         }
         if slot.first_of_day && row.as_ref().is_none_or(|r| !r.pinned) {
             let d = NaiveDate::parse_from_str(&slot.date, "%Y-%m-%d").ok()?;
@@ -253,6 +268,7 @@ impl<'a> Sched<'a> {
     }
 
     pub fn reroll(&self, slot: &SlotAt) -> Option<Photo> {
+        let _g = CHOOSE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let cur = self.photo_for(slot, false).map(|p| p.id);
         let excl: Vec<i64> = cur.into_iter().collect();
         let p = self.choose(slot.ts, &excl);

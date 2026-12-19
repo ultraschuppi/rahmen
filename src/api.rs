@@ -104,7 +104,7 @@ pub async fn state(State(st): State<Shared>) -> R {
             slot_json(&sc, &st2, &s, p.as_ref())
         });
         let devices = st2.db.devices();
-        let panel = devices.iter().find(|d| d.approved).map(|d| {
+        let panel = devices.iter().filter(|d| d.approved).max_by_key(|d| d.last_seen.unwrap_or(0)).map(|d| {
             let tel: Option<(Option<f64>, Option<i64>, i64)> = st2
                 .db
                 .conn()
@@ -241,13 +241,14 @@ pub async fn photo(State(st): State<Shared>, Path(id): Path<i64>) -> R {
 }
 
 pub async fn upload(State(st): State<Shared>, mut mp: Multipart) -> R {
-    let (added, errors) = receive(&st, &mut mp).await?;
-    Ok(Json(json!({ "added": added, "errors": errors })).into_response())
+    let (added, existing, errors) = receive(&st, &mut mp).await?;
+    Ok(Json(json!({ "added": added, "existing": existing, "errors": errors })).into_response())
 }
 
-/// Reads every file from a multipart form and adds it. Returns (ids added, error messages).
-async fn receive(st: &Shared, mp: &mut Multipart) -> Result<(Vec<i64>, Vec<String>), ApiError> {
+/// Reads every file from a multipart form and adds it. Returns (ids added, ids already there, error messages).
+async fn receive(st: &Shared, mp: &mut Multipart) -> Result<(Vec<i64>, Vec<i64>, Vec<String>), ApiError> {
     let mut added = vec![];
+    let mut existing = vec![];
     let mut errors = vec![];
     let mut by: Option<String> = None;
     while let Some(field) = mp.next_field().await.map_err(|e| bad(&e.to_string()))? {
@@ -257,6 +258,7 @@ async fn receive(st: &Shared, mp: &mut Multipart) -> Result<(Vec<i64>, Vec<Strin
         }
         let name = field.file_name().unwrap_or("bild").to_string();
         if field.content_type().is_some_and(|c| !c.starts_with("image/") && c != "application/octet-stream") {
+            errors.push(format!("{name}: kein Bild"));
             continue;
         }
         let bytes = field.bytes().await.map_err(|e| bad(&e.to_string()))?;
@@ -266,17 +268,18 @@ async fn receive(st: &Shared, mp: &mut Multipart) -> Result<(Vec<i64>, Vec<Strin
         let st2 = st.clone();
         let by2 = by.clone();
         match blocking(move || library::add_bytes(&st2.db, &st2.paths, &bytes, &name, "upload", by2.as_deref())).await? {
-            Ok(Added::New(id)) | Ok(Added::Existing(id)) => added.push(id),
+            Ok(Added::New(id)) => added.push(id),
+            Ok(Added::Existing(id)) => existing.push(id),
             Err(e) => errors.push(e.to_string()),
         }
     }
-    Ok((added, errors))
+    Ok((added, existing, errors))
 }
 
 /// Android share target: "Teilen → Bilderrahmen" in Google Fotos posts here.
 pub async fn share(State(st): State<Shared>, mut mp: Multipart) -> Result<Redirect, ApiError> {
-    let (added, errors) = receive(&st, &mut mp).await?;
-    Ok(Redirect::to(&format!("/#/bilder?added={}&errors={}", added.len(), errors.len())))
+    let (added, existing, errors) = receive(&st, &mut mp).await?;
+    Ok(Redirect::to(&format!("/#/bilder?added={}&existing={}&errors={}", added.len(), existing.len(), errors.len())))
 }
 
 #[derive(Deserialize)]
@@ -453,11 +456,34 @@ pub async fn settings_put(State(st): State<Shared>, Json(s): Json<Settings>) -> 
     if s.schedule.weekday.is_empty() && s.schedule.weekend.is_empty() {
         return Err(bad("Mindestens eine Uhrzeit, bitte."));
     }
+    // slots closer together than early_minutes would melt into one
+    let min_gap = s.schedule.early_minutes.max(0) + 1;
+    for plan in [&s.schedule.weekday, &s.schedule.weekend] {
+        let mut mins: Vec<i64> = plan
+            .iter()
+            .filter_map(|sl| chrono::NaiveTime::parse_from_str(&sl.time, "%H:%M").ok())
+            .map(|t| chrono::Timelike::num_seconds_from_midnight(&t) as i64 / 60)
+            .collect();
+        mins.sort_unstable();
+        if mins.windows(2).any(|w| w[1] - w[0] < min_gap) {
+            return Err(bad(&format!("Uhrzeiten müssen mindestens {min_gap} Minuten auseinanderliegen.")));
+        }
+    }
     let old = st.db.settings();
     st.db.save_settings(&s)?;
     if old.schedule != s.schedule {
-        // drop chosen-but-not-pinned future slots: their times may not exist any more
-        st.db.conn().execute("DELETE FROM slots WHERE served_at IS NULL AND pinned=0 AND slot_ts > ?", [now()])?;
+        let (o, n) = (&old.schedule, &s.schedule);
+        // only when the slot keys themselves change (not paused, not early_minutes)
+        let slots_changed = o.weekday != n.weekday
+            || o.weekend != n.weekend
+            || o.holidays_as_weekend != n.holidays_as_weekend
+            || o.state != n.state
+            || o.vacations != n.vacations
+            || o.timezone != n.timezone;
+        if slots_changed {
+            // drop chosen-but-not-pinned future slots: their times may not exist any more
+            st.db.conn().execute("DELETE FROM slots WHERE served_at IS NULL AND pinned=0 AND slot_ts > ?", [now()])?;
+        }
         st.db.event("info", "Zeitplan geändert", None);
     }
     if old.display != s.display || old.tone != s.tone {

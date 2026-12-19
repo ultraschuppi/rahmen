@@ -43,6 +43,7 @@ const fmtDay = (ts) => {
   return d.toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'numeric' });
 };
 const when = (ts) => `${fmtDay(ts)} ${fmtTime(ts)}`;
+const localDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 function ago(ts) {
   const s = Date.now() / 1000 - ts;
   if (s < 90) return 'gerade eben';
@@ -64,7 +65,7 @@ uploadInput.addEventListener('change', async () => {
   const files = [...uploadInput.files];
   if (!files.length) return;
   const by = localStorage.getItem('rahmen.who') || '';
-  let added = 0, errors = [];
+  let added = 0, existing = 0, errors = [];
   toast(`Lade ${files.length} ${files.length === 1 ? 'Bild' : 'Bilder'} hoch …`, 60000);
   // a few at a time: phones send big photos and the Pi is small
   for (let i = 0; i < files.length; i += 4) {
@@ -73,13 +74,21 @@ uploadInput.addEventListener('change', async () => {
     files.slice(i, i + 4).forEach((f) => fd.append('photos', f, f.name));
     try {
       const r = await api('/api/photos', { method: 'POST', body: fd });
-      added += r.added.length; errors = errors.concat(r.errors);
+      added += r.added.length; existing += (r.existing || []).length; errors = errors.concat(r.errors);
     } catch (e) { errors.push(e.message); }
     toast(`${Math.min(i + 4, files.length)} von ${files.length} hochgeladen …`, 60000);
   }
-  toast(errors.length ? `${added} hinzugefügt, ${errors.length} nicht: ${errors[0]}` : `${added} ${added === 1 ? 'Bild' : 'Bilder'} hinzugefügt`, 5000);
+  toast(uploadSummary(added, existing, errors.length) + (errors.length ? `: ${errors[0]}` : ''), 5000);
   route();
 });
+
+/** "3 Bilder hinzugefügt, 1 schon vorhanden, 2 nicht" */
+function uploadSummary(added, existing, failed) {
+  const parts = [`${added} ${added === 1 ? 'Bild' : 'Bilder'} hinzugefügt`];
+  if (existing) parts.push(`${existing} schon vorhanden`);
+  if (failed) parts.push(`${failed} nicht`);
+  return parts.join(', ');
+}
 
 // -- router -----------------------------------------------------------------------
 const routes = {};
@@ -274,6 +283,7 @@ function occasionSheet(o, isNew = !o) {
     occasionSheet(cur, isNew);
   };
   $('#o-save', card).onclick = async () => {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test($('#o-date', card).value)) { toast('Bitte ein Datum angeben.'); return; }
     const b = read();
     const body = { name: b.name, month: b.month, day: b.day, year: b.year, photo_id: b.photo_id, text: b.text, enabled: b.enabled };
     try {
@@ -292,8 +302,8 @@ function occasionSheet(o, isNew = !o) {
 routes.bilder = async (_arg, params) => {
   const v = params.get('view') || 'all';
   if (params.get('added')) {
-    const n = Number(params.get('added')), e = Number(params.get('errors') || 0);
-    toast(e ? `${n} hinzugefügt, ${e} ging nicht` : `${n} ${n === 1 ? 'Bild' : 'Bilder'} hinzugefügt`);
+    const n = Number(params.get('added')), x = Number(params.get('existing') || 0), e = Number(params.get('errors') || 0);
+    toast(uploadSummary(n, x, e));
     history.replaceState(null, '', '#/bilder');
   }
   const { photos } = await api('/api/photos?view=' + v);
@@ -488,7 +498,7 @@ routes.zeitplan = async () => {
     $$('[data-vf]').forEach((i) => i.onchange = () => { s.schedule.vacations[i.dataset.vf].from = i.value; touch(); });
     $$('[data-vt]').forEach((i) => i.onchange = () => { s.schedule.vacations[i.dataset.vt].to = i.value; touch(); });
     $$('[data-vdel]').forEach((b) => b.onclick = () => { s.schedule.vacations.splice(b.dataset.vdel, 1); dirty = true; render(); });
-    $('#vadd').onclick = () => { const t = new Date().toISOString().slice(0, 10); s.schedule.vacations.push({ from: t, to: t, name: '' }); dirty = true; render(); };
+    $('#vadd').onclick = () => { const t = localDate(new Date()); s.schedule.vacations.push({ from: t, to: t, name: '' }); dirty = true; render(); };
     $('#who').onchange = (e) => { localStorage.setItem('rahmen.who', e.target.value.trim()); toast('Gemerkt'); };
     $('#save').onclick = async () => {
       try { await api('/api/settings', { method: 'PUT', json: s }); dirty = false; toast('Gespeichert. Gilt ab dem nächsten Aufwachen.'); render(); } catch (e) { fail(e); }

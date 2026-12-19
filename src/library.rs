@@ -121,8 +121,10 @@ pub fn purge_trash(db: &Db, paths: &Paths) {
     for p in old {
         let _ = std::fs::remove_file(paths.original(&p));
         let _ = std::fs::remove_file(paths.thumb(p.id));
+        let _ = std::fs::remove_file(paths.thumbs.join(format!("{}.edit.jpg", p.id)));
         let _ = db.conn().execute("DELETE FROM photos WHERE id=?", [p.id]);
         let _ = db.conn().execute("UPDATE slots SET photo_id=NULL WHERE photo_id=? AND served_at IS NULL", [p.id]);
+        let _ = db.conn().execute("UPDATE occasions SET photo_id=NULL WHERE photo_id=?", [p.id]);
     }
 }
 
