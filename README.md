@@ -9,7 +9,11 @@ Raspberry Pi im Heimnetz läuft. Es
   Farbanpassung, Rasterung) und dreht es für hochkant oder quer hängende Rahmen;
 - bringt eine Web-App fürs Handy mit: was gerade am Rahmen hängt, das Programm der nächsten
   Tage (anderes Bild, festhalten, selbst wählen), Anlässe wie Geburtstage, Bilder hochladen,
-  Ausschnitt wählen, Zeitplan, Ausrichtung und Akkustand.
+  Ausschnitt wählen, Zeitplan, Ausrichtung und Akkustand;
+- schlägt nach dem Hochladen Ausschnitte vor (Gesichter, Motiv, Bildschärfe; ohne Cloud, ohne KI-Dienst):
+  ganzes Panel quer und hochkant, halbes Panel, schmales Drittel, Quadrat. Man tippt an, was gefällt,
+  oder zieht eigene Ausschnitte. Der gewählte Ganzes-Panel-Ausschnitt ist der, den der Rahmen zeigt;
+  die anderen Formate sind für Collagen vorgemerkt.
 
 Auf dem Rahmen läuft die App aus [tesserae.em32dx](https://github.com/partridgeworks/tesserae.em32dx)
 (MIT, Carl Partridge). `rahmen` spricht dieselbe Geräte-Schnittstelle wie Tesserae, die App läuft

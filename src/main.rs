@@ -4,6 +4,7 @@
 //! panel app works unchanged), prepares the pictures, and serves the web app for the phones.
 
 mod api;
+mod cutout;
 mod db;
 mod device;
 mod holidays;
@@ -81,6 +82,10 @@ pub fn app(state: Shared) -> Router {
         .route("/api/photos/{id}", get(api::photo).patch(api::photo_patch).delete(api::photo_delete))
         .route("/api/photos/{id}/restore", post(api::photo_restore))
         .route("/api/photos/{id}/next", post(api::photo_next))
+        .route("/api/photos/{id}/cutouts", get(api::cutouts).post(api::cutout_add))
+        .route("/api/photos/{id}/cutouts/suggest", post(api::cutouts_suggest))
+        .route("/api/photos/{id}/reviewed", post(api::photo_reviewed))
+        .route("/api/cutouts/{id}", axum::routing::patch(api::cutout_patch).delete(api::cutout_delete))
         .route("/api/settings", get(api::settings_get).put(api::settings_put))
         .route("/api/occasions", get(api::occasions).post(|s, b| api::occasion_save(s, None, b)))
         .route(

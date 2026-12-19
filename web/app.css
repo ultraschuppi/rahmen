@@ -119,3 +119,16 @@ input[type=time] { width: 110px; }
 .bar { height: 6px; border-radius: 3px; background: var(--soft); overflow: hidden; }
 .bar > span { display: block; height: 100%; background: var(--green); }
 code { font-size: 13px; background: var(--soft); padding: 1px 5px; border-radius: 5px; word-break: break-all; }
+
+/* -- Ausschnitte (cutout suggestions) -------------------------------------------- */
+.cuts { display: flex; gap: 8px; overflow-x: auto; padding: 4px 0; }
+.cut { position: relative; flex: 0 0 auto; height: 96px; min-height: 0; padding: 0; border: 3px solid transparent; border-radius: 8px; background-color: var(--soft); background-repeat: no-repeat; }
+.cut.on { border-color: var(--accent); }
+.cut.meh { opacity: .55; }
+.cut .tag, .cut .del { position: absolute; font-size: 11px; background: rgba(0,0,0,.62); color: #fff; padding: 1px 5px; border-radius: 4px; }
+.cut .tag { left: 4px; bottom: 4px; }
+.cut .del { right: 2px; top: 2px; cursor: pointer; }
+.cutrow { margin-top: 12px; }
+.cutrow button.small { min-height: 32px; padding: 0 10px; }
+img.full { width: 100%; max-height: 50vh; object-fit: contain; border-radius: 8px; display: block; background: var(--soft); }
+a.hint { display: flex; text-decoration: none; color: inherit; }

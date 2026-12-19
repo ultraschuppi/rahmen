@@ -24,6 +24,7 @@ clap = { version = "4", features = ["derive", "env"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 anyhow = "1"
+rustface = { version = "0.1", default-features = false }
 
 [profile.release]
 opt-level = 3

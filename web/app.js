@@ -65,7 +65,7 @@ uploadInput.addEventListener('change', async () => {
   const files = [...uploadInput.files];
   if (!files.length) return;
   const by = localStorage.getItem('rahmen.who') || '';
-  let added = 0, existing = 0, errors = [];
+  let added = [], existing = 0, errors = [];
   toast(`Lade ${files.length} ${files.length === 1 ? 'Bild' : 'Bilder'} hoch …`, 60000);
   // a few at a time: phones send big photos and the Pi is small
   for (let i = 0; i < files.length; i += 4) {
@@ -74,12 +74,14 @@ uploadInput.addEventListener('change', async () => {
     files.slice(i, i + 4).forEach((f) => fd.append('photos', f, f.name));
     try {
       const r = await api('/api/photos', { method: 'POST', body: fd });
-      added += r.added.length; existing += (r.existing || []).length; errors = errors.concat(r.errors);
+      added = added.concat(r.added); existing += (r.existing || []).length; errors = errors.concat(r.errors);
     } catch (e) { errors.push(e.message); }
     toast(`${Math.min(i + 4, files.length)} von ${files.length} hochgeladen …`, 60000);
   }
-  toast(uploadSummary(added, existing, errors.length) + (errors.length ? `: ${errors[0]}` : ''), 5000);
-  route();
+  toast(uploadSummary(added.length, existing, errors.length) + (errors.length ? `: ${errors[0]}` : ''), 5000);
+  // new pictures go straight to their cutout suggestions
+  if (added.length) location.hash = '#/ausschnitte?ids=' + added.join(',');
+  else route();
 });
 
 /** "3 Bilder hinzugefügt, 1 schon vorhanden, 2 nicht" */
@@ -98,7 +100,7 @@ async function route() {
   const [pathPart, query] = hash.split('?');
   const [name, arg] = pathPart.split('/');
   const params = new URLSearchParams(query || '');
-  const tab = { bild: 'bilder', rahmen: 'zeitplan', protokoll: 'zeitplan' }[name] || name;
+  const tab = { bild: 'bilder', ausschnitte: 'bilder', rahmen: 'zeitplan', protokoll: 'zeitplan' }[name] || name;
   $$('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
   const fn = routes[name] || routes.jetzt;
   const key = hash;
@@ -307,6 +309,7 @@ routes.bilder = async (_arg, params) => {
     history.replaceState(null, '', '#/bilder');
   }
   const { photos } = await api('/api/photos?view=' + v);
+  const waiting = v === 'all' ? (await api('/api/photos?view=unreviewed')).photos.length : 0;
   const chips = [['all', 'Alle'], ['favorites', 'Favoriten'], ['off', 'Pausiert'], ['trash', 'Papierkorb']]
     .map(([k, l]) => `<a class="btn chip ${k === v ? 'on' : ''}" href="#/bilder?view=${k}">${l}</a>`).join('');
   const empty = {
@@ -317,6 +320,7 @@ routes.bilder = async (_arg, params) => {
   view.innerHTML = `
     <div class="spread"><h1>Bilder</h1><button class="primary" id="add">＋ Hinzufügen</button></div>
     <div class="chips">${chips}</div>
+    ${waiting ? `<a class="hint spread" href="#/ausschnitte"><span>${waiting} ${waiting === 1 ? 'Bild wartet' : 'Bilder warten'} auf Ausschnitte</span><b>Auswählen ›</b></a>` : ''}
     ${photos.length ? `<p class="small muted">${photos.length} ${photos.length === 1 ? 'Bild' : 'Bilder'}</p>` : `<p class="hint">${empty}</p>`}
     <div class="grid">${photos.map((p) => `<a href="#/bild/${p.id}" class="${p.enabled ? '' : 'off'} ${p.favorite ? 'fav' : ''}"><img loading="lazy" src="${p.thumb}" alt="${esc(p.filename)}"></a>`).join('')}</div>`;
   $('#add').onclick = pickFiles;
@@ -362,8 +366,20 @@ routes.bild = async (id, params) => {
           ${p.deleted_at ? '<button id="restore">Wiederherstellen</button>' : '<button class="danger" id="del">In den Papierkorb</button>'}
         </div>
         <p class="small muted">${esc(p.filename)} · ${p.width}×${p.height}${p.taken_at ? ' · aufgenommen ' + new Date(p.taken_at).toLocaleDateString('de-DE') : ''}${p.added_by ? ' · von ' + esc(p.added_by) : ''} · ${p.show_count}× gezeigt</p>
+      </section>
+      <section class="card tight stack">
+        <div class="spread"><b>Ausschnitte</b><a class="btn" href="#/ausschnitte?ids=${p.id}">Vorschläge ansehen</a></div>
+        <div class="cuts" id="cuts"><span class="small muted">…</span></div>
       </section>`;
     wire();
+    api(`/api/photos/${p.id}/cutouts`).then(({ formats, cutouts }) => {
+      const chosen = cutouts.filter((c) => c.chosen);
+      const el = $('#cuts');
+      if (!el) return;
+      el.innerHTML = chosen.length
+        ? chosen.map((c) => { const f = formats.find((x) => x.key === c.format); return `<div class="cut" style="aspect-ratio:${f.ratio};${cutStyle(p, c.crop)}" title="${f.label}"><span class="tag">${f.label}</span></div>`; }).join('')
+        : '<span class="small muted">Noch keiner gewählt: der Rahmen nimmt den automatischen Ausschnitt.</span>';
+    }).catch(() => {});
   };
 
   const place = () => {
@@ -582,3 +598,104 @@ routes.protokoll = async () => {
 
 if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('/sw.js').catch(() => {});
 route();
+
+// -- Ausschnitte (Vorschläge nach dem Hochladen) -----------------------------------
+// A crop shown with CSS only: the thumbnail as background, scaled and shifted to the window.
+const cutStyle = (p, c) =>
+  `background-image:url(${p.thumb});background-size:${100 / c.w}% ${100 / c.h}%;` +
+  `background-position:${c.w < 1 ? (c.x / (1 - c.w)) * 100 : 0}% ${c.h < 1 ? (c.y / (1 - c.h)) * 100 : 0}%`;
+
+routes.ausschnitte = async (_arg, params) => {
+  const ids = (params.get('ids') || '').split(',').filter(Boolean).map(Number);
+  const photos = ids.length
+    ? (await Promise.all(ids.map((id) => api('/api/photos/' + id).catch(() => null)))).filter(Boolean)
+    : (await api('/api/photos?view=unreviewed')).photos;
+  if (!photos.length) {
+    view.innerHTML = `<h1>Ausschnitte</h1><p class="hint">Nichts zu tun: alle Bilder haben ihre Ausschnitte.</p><p><a class="btn" href="#/bilder">Zu den Bildern</a></p>`;
+    return;
+  }
+  let i = 0;
+  const show = async () => {
+    const p = photos[i];
+    const { formats, cutouts } = await api(`/api/photos/${p.id}/cutouts`);
+    const rows = formats.map((f) => {
+      const list = cutouts.filter((c) => c.format === f.key);
+      const tiles = list.map((c) => `
+        <button class="cut ${c.chosen ? 'on' : ''} ${c.suitable ? '' : 'meh'}" data-id="${c.id}" style="aspect-ratio:${f.ratio};${cutStyle(p, c.crop)}" aria-label="${f.label}${c.chosen ? ', gewählt' : ''}">
+          ${c.source === 'user' ? `<span class="tag">eigener</span><span class="del" data-del="${c.id}" aria-label="Löschen">&#x2715;</span>` : c.suitable ? '' : '<span class="tag">eher nicht</span>'}
+        </button>`).join('');
+      return `<div class="cutrow"><div class="spread"><b>${f.label}</b><button class="small" data-own="${f.key}">Eigener Ausschnitt</button></div>
+        <div class="cuts">${tiles || '<span class="small muted">kein Vorschlag</span>'}</div></div>`;
+    }).join('');
+    view.innerHTML = `
+      <div class="spread"><h1>Ausschnitte</h1><span class="small muted">${i + 1} von ${photos.length}</span></div>
+      <p class="small muted">Tippe an, was du behalten willst. Den gewählten Ausschnitt fürs ganze Panel zeigt der Rahmen; die anderen Formate sind für Collagen vorgemerkt. „Eher nicht“ heißt: dabei fehlt zu viel vom Bild.</p>
+      <div class="card tight"><img class="full" src="${p.thumb}" alt=""><p class="small muted">${esc(p.filename)}</p></div>
+      ${rows}
+      <div class="row" style="margin-top:14px"><button class="grow" id="skip">Später</button><button class="primary grow" id="done">Fertig${i + 1 < photos.length ? ' · nächstes Bild' : ''}</button></div>`;
+    $$('.cut').forEach((b) => b.onclick = async (e) => {
+      const c = cutouts.find((x) => x.id === Number(b.dataset.id));
+      try {
+        if (e.target.dataset.del) await api('/api/cutouts/' + c.id, { method: 'DELETE' });
+        else await api('/api/cutouts/' + c.id, { method: 'PATCH', json: { chosen: !c.chosen } });
+        show();
+      } catch (err) { fail(err); }
+    });
+    $$('[data-own]').forEach((b) => b.onclick = () => ownCutout(p, formats.find((f) => f.key === b.dataset.own), show));
+    const next = async (mark) => {
+      if (mark) await api(`/api/photos/${p.id}/reviewed`, { method: 'POST' });
+      i++;
+      if (i < photos.length) show();
+      else { toast('Ausschnitte gespeichert'); location.hash = '#/bilder'; }
+    };
+    $('#skip').onclick = () => next(false);
+    $('#done').onclick = () => next(true);
+  };
+  show();
+};
+
+/** Draw a cutout by hand: the crop editor in a sheet, locked to the format's aspect. */
+function ownCutout(p, fmt, after) {
+  const ratio = fmt.ratio * (p.height / p.width); // w/h in shares of the photo
+  let crop;
+  const setSize = (s, cx = 0.5, cy = 0.5) => {
+    let w, h;
+    if (ratio >= 1) { w = s; h = s / ratio; } else { h = s; w = s * ratio; }
+    if (w > 1) { h /= w; w = 1; }
+    if (h > 1) { w /= h; h = 1; }
+    crop = { w, h, x: Math.min(Math.max(cx - w / 2, 0), 1 - w), y: Math.min(Math.max(cy - h / 2, 0), 1 - h) };
+  };
+  setSize(0.8);
+  const card = sheet(`
+    <div class="spread"><b>${fmt.label}</b><button id="oclose">Schließen</button></div>
+    <div class="editor" id="oed"><img id="oimg" src="/photos/${p.id}/image" alt=""><div class="box" id="obox"></div></div>
+    <label class="field">Größe des Ausschnitts<input type="range" id="ozoom" min="20" max="100" value="80"></label>
+    <p class="small muted">Rahmen verschieben, mit dem Regler größer oder kleiner.</p>
+    <div class="row"><button class="primary grow" id="osave">Ausschnitt übernehmen</button></div>`);
+  const img = $('#oimg', card), box = $('#obox', card), ed = $('#oed', card);
+  const place = () => {
+    if (!img.clientWidth) return;
+    const W = img.clientWidth, H = img.clientHeight;
+    Object.assign(box.style, { left: crop.x * W + 'px', top: crop.y * H + 'px', width: crop.w * W + 'px', height: crop.h * H + 'px' });
+  };
+  img.complete ? place() : img.addEventListener('load', place);
+  let drag = null;
+  ed.addEventListener('pointerdown', (e) => { ed.setPointerCapture(e.pointerId); drag = { x: e.clientX, y: e.clientY, c: { ...crop } }; });
+  ed.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const W = img.clientWidth, H = img.clientHeight;
+    crop.x = Math.min(Math.max(drag.c.x + (e.clientX - drag.x) / W, 0), 1 - crop.w);
+    crop.y = Math.min(Math.max(drag.c.y + (e.clientY - drag.y) / H, 0), 1 - crop.h);
+    place();
+  });
+  const end = () => { drag = null; };
+  ed.addEventListener('pointerup', end); ed.addEventListener('pointercancel', end);
+  $('#ozoom', card).oninput = (e) => { setSize(e.target.value / 100, crop.x + crop.w / 2, crop.y + crop.h / 2); place(); };
+  $('#oclose', card).onclick = closeSheet;
+  $('#osave', card).onclick = async () => {
+    try {
+      await api(`/api/photos/${p.id}/cutouts`, { method: 'POST', json: { format: fmt.key, ...crop } });
+      closeSheet(); toast('Ausschnitt gespeichert'); after();
+    } catch (e) { fail(e); }
+  };
+}

@@ -10,6 +10,7 @@ use rusqlite::params;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::cutout;
 use crate::db::{now, Crop, Occasion, Photo};
 use crate::library::{self, Added};
 use crate::render;
@@ -212,6 +213,7 @@ pub async fn photos(State(st): State<Shared>, Query(q): Query<PhotosQ>) -> R {
         "favorites" => "favorite=1 AND deleted_at IS NULL",
         "off" => "enabled=0 AND deleted_at IS NULL",
         "trash" => "deleted_at IS NOT NULL",
+        "unreviewed" => "reviewed=0 AND deleted_at IS NULL",
         _ => "deleted_at IS NULL",
     };
     let list: Vec<Value> = st.db.photos(w).iter().map(photo_json).collect();
@@ -267,7 +269,19 @@ async fn receive(st: &Shared, mp: &mut Multipart) -> Result<(Vec<i64>, Vec<i64>,
         }
         let st2 = st.clone();
         let by2 = by.clone();
-        match blocking(move || library::add_bytes(&st2.db, &st2.paths, &bytes, &name, "upload", by2.as_deref())).await? {
+        match blocking(move || {
+            let r = library::add_bytes(&st2.db, &st2.paths, &bytes, &name, "upload", by2.as_deref());
+            if let Ok(Added::New(id)) = &r {
+                // suggestions right away, so the review can start as soon as the upload is done
+                let _ = st2.db.conn().execute("UPDATE photos SET reviewed=0 WHERE id=?", [*id]);
+                if let Err(e) = cutout::suggest(&st2.db, &st2.paths, *id) {
+                    tracing::warn!("cutout suggestions for {id}: {e}");
+                }
+            }
+            r
+        })
+        .await?
+        {
             Ok(Added::New(id)) => added.push(id),
             Ok(Added::Existing(id)) => existing.push(id),
             Err(e) => errors.push(e.to_string()),
@@ -279,6 +293,11 @@ async fn receive(st: &Shared, mp: &mut Multipart) -> Result<(Vec<i64>, Vec<i64>,
 /// Android share target: "Teilen → Bilderrahmen" in Google Fotos posts here.
 pub async fn share(State(st): State<Shared>, mut mp: Multipart) -> Result<Redirect, ApiError> {
     let (added, existing, errors) = receive(&st, &mut mp).await?;
+    if !added.is_empty() {
+        // straight to the cutout suggestions for the new pictures
+        let ids: Vec<String> = added.iter().map(|i| i.to_string()).collect();
+        return Ok(Redirect::to(&format!("/#/ausschnitte?ids={}", ids.join(","))));
+    }
     Ok(Redirect::to(&format!("/#/bilder?added={}&existing={}&errors={}", added.len(), existing.len(), errors.len())))
 }
 
@@ -631,4 +650,113 @@ pub async fn battery_history(State(st): State<Shared>) -> R {
         it.flatten().collect()
     };
     Ok(Json(json!({ "points": rows })).into_response())
+}
+
+// -- cutouts (Ausschnitte) --------------------------------------------------------
+
+fn cutouts_json(st: &Shared, id: i64) -> Value {
+    let formats: Vec<Value> = cutout::FORMATS.iter().map(|f| json!({ "key": f.key, "label": f.label, "ratio": f.ratio })).collect();
+    json!({ "formats": formats, "cutouts": st.db.cutouts(id) })
+}
+
+pub async fn cutouts(State(st): State<Shared>, Path(id): Path<i64>) -> R {
+    st.db.photo(id).ok_or_else(not_found)?;
+    Ok(Json(cutouts_json(&st, id)).into_response())
+}
+
+pub async fn cutouts_suggest(State(st): State<Shared>, Path(id): Path<i64>) -> R {
+    st.db.photo(id).ok_or_else(not_found)?;
+    let st2 = st.clone();
+    blocking(move || cutout::suggest(&st2.db, &st2.paths, id)).await??;
+    Ok(Json(cutouts_json(&st, id)).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct CutoutNew {
+    format: String,
+    x: f32,
+    y: f32,
+    w: f32,
+    h: f32,
+}
+
+/// A cutout the user drew: stored as chosen.
+pub async fn cutout_add(State(st): State<Shared>, Path(id): Path<i64>, Json(b): Json<CutoutNew>) -> R {
+    let p = st.db.photo(id).ok_or_else(not_found)?;
+    let fmt = cutout::format(&b.format).ok_or_else(|| bad("unbekanntes Format"))?;
+    let crop = render::fix_aspect(Crop { x: b.x, y: b.y, w: b.w, h: b.h }, p.width as u32, p.height as u32, (fmt.ratio * 1000.0) as u32, 1000);
+    if !(crop.w > 0.05 && crop.h > 0.05) {
+        return Err(bad("Ausschnitt zu klein"));
+    }
+    st.db.conn().execute(
+        "INSERT INTO cutouts(photo_id, format, x, y, w, h, score, suitable, source, chosen, created_at) \
+         VALUES(?,?,?,?,?,?,0,1,'user',1,?)",
+        params![id, fmt.key, crop.x, crop.y, crop.w, crop.h, now()],
+    )?;
+    apply_full(&st, &p, fmt.key, Some(crop))?;
+    Ok(Json(cutouts_json(&st, id)).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct CutoutPatch {
+    chosen: Option<bool>,
+}
+
+pub async fn cutout_patch(State(st): State<Shared>, Path(id): Path<i64>, Json(b): Json<CutoutPatch>) -> R {
+    let c = st.db.cutout(id).ok_or_else(not_found)?;
+    let p = st.db.photo(c.photo_id).ok_or_else(not_found)?;
+    if let Some(ch) = b.chosen {
+        st.db.conn().execute("UPDATE cutouts SET chosen=? WHERE id=?", params![ch as i64, id])?;
+        apply_full(&st, &p, &c.format, if ch { Some(c.crop) } else { None })?;
+    }
+    Ok(Json(cutouts_json(&st, c.photo_id)).into_response())
+}
+
+pub async fn cutout_delete(State(st): State<Shared>, Path(id): Path<i64>) -> R {
+    let c = st.db.cutout(id).ok_or_else(not_found)?;
+    let p = st.db.photo(c.photo_id).ok_or_else(not_found)?;
+    if c.source == "user" {
+        st.db.conn().execute("DELETE FROM cutouts WHERE id=?", [id])?;
+    } else {
+        st.db.conn().execute("UPDATE cutouts SET chosen=0 WHERE id=?", [id])?;
+    }
+    if c.chosen {
+        apply_full(&st, &p, &c.format, None)?;
+    }
+    Ok(Json(cutouts_json(&st, c.photo_id)).into_response())
+}
+
+/// "Fertig" on the review page.
+pub async fn photo_reviewed(State(st): State<Shared>, Path(id): Path<i64>) -> R {
+    st.db.conn().execute("UPDATE photos SET reviewed=1 WHERE id=?", [id])?;
+    Ok(Json(json!({ "ok": true })).into_response())
+}
+
+/// A chosen whole-panel cutout is what the frame shows: it becomes the photo's crop for that
+/// orientation. Unchoosing the last one hands the orientation back to "auto".
+fn apply_full(st: &Shared, p: &Photo, format: &str, crop: Option<Crop>) -> Result<(), ApiError> {
+    let (crop_col, fit_col) = match format {
+        "full_landscape" => ("crop_landscape", "fit_landscape"),
+        "full_portrait" => ("crop_portrait", "fit_portrait"),
+        _ => return Ok(()),
+    };
+    let c = st.db.conn();
+    match crop {
+        Some(cr) => {
+            // other chosen cutouts of this format step aside: the frame can show only one
+            c.execute(
+                "UPDATE cutouts SET chosen=0 WHERE photo_id=? AND format=? AND chosen=1 AND NOT (x=? AND y=? AND w=? AND h=?)",
+                params![p.id, format, cr.x, cr.y, cr.w, cr.h],
+            )?;
+            c.execute(&format!("UPDATE photos SET {crop_col}=?, {fit_col}='crop', rev=rev+1 WHERE id=?"), params![serde_json::to_string(&cr)?, p.id])?;
+        }
+        None => {
+            let still: i64 =
+                c.query_row("SELECT COUNT(*) FROM cutouts WHERE photo_id=? AND format=? AND chosen=1", params![p.id, format], |r| r.get(0))?;
+            if still == 0 {
+                c.execute(&format!("UPDATE photos SET {crop_col}=NULL, {fit_col}='auto', rev=rev+1 WHERE id=?"), [p.id])?;
+            }
+        }
+    }
+    Ok(())
 }

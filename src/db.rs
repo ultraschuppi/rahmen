@@ -81,6 +81,21 @@ CREATE TABLE IF NOT EXISTS events (
     level     TEXT NOT NULL,
     msg       TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS cutouts (
+    id         INTEGER PRIMARY KEY,
+    photo_id   INTEGER NOT NULL,
+    format     TEXT NOT NULL,
+    x          REAL NOT NULL,
+    y          REAL NOT NULL,
+    w          REAL NOT NULL,
+    h          REAL NOT NULL,
+    score      REAL NOT NULL DEFAULT 0,
+    suitable   INTEGER NOT NULL DEFAULT 1,
+    source     TEXT NOT NULL DEFAULT 'auto',
+    chosen     INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_cutouts_photo ON cutouts(photo_id);
 CREATE INDEX IF NOT EXISTS idx_telemetry_at ON telemetry(at);
 CREATE INDEX IF NOT EXISTS idx_events_at ON events(at);
 CREATE INDEX IF NOT EXISTS idx_slots_ts ON slots(slot_ts);
@@ -110,6 +125,8 @@ pub struct Photo {
     pub show_count: i64,
     pub last_shown_at: Option<i64>,
     pub deleted_at: Option<i64>,
+    /// cutout suggestions were looked at (or the photo predates them)
+    pub reviewed: bool,
 }
 
 /// A crop in the photo's upright coordinates, as shares of its width and height.
@@ -145,6 +162,7 @@ impl Photo {
             show_count: r.get("show_count")?,
             last_shown_at: r.get("last_shown_at")?,
             deleted_at: r.get("deleted_at")?,
+            reviewed: r.get::<_, i64>("reviewed").unwrap_or(1) != 0,
         })
     }
     pub fn crop_for(&self, portrait: bool) -> Option<Crop> {
@@ -240,6 +258,12 @@ impl Db {
         let c = Connection::open(path)?;
         c.busy_timeout(std::time::Duration::from_secs(10))?;
         c.execute_batch(SCHEMA)?;
+        // columns added after the first release
+        let has = c.prepare("SELECT 1 FROM pragma_table_info('photos') WHERE name='reviewed'")?.exists([])?;
+        if !has {
+            // photos from before the cutout review count as reviewed: nobody waits for them
+            c.execute_batch("ALTER TABLE photos ADD COLUMN reviewed INTEGER NOT NULL DEFAULT 1;")?;
+        }
         Ok(Db(Mutex::new(c)))
     }
 
@@ -290,6 +314,25 @@ impl Db {
     }
     pub fn pool(&self) -> Vec<Photo> {
         self.photos("enabled=1 AND deleted_at IS NULL")
+    }
+
+    // -- cutouts -----------------------------------------------------------
+    pub fn cutouts(&self, photo_id: i64) -> Vec<crate::cutout::Cutout> {
+        let c = self.conn();
+        let Ok(mut st) = c.prepare(
+            "SELECT id, photo_id, format, x, y, w, h, score, suitable, source, chosen FROM cutouts \
+             WHERE photo_id=? ORDER BY chosen DESC, score DESC, id",
+        ) else {
+            return vec![];
+        };
+        st.query_map([photo_id], cutout_row).map(|it| it.flatten().collect()).unwrap_or_default()
+    }
+    pub fn cutout(&self, id: i64) -> Option<crate::cutout::Cutout> {
+        self.conn()
+            .query_row("SELECT id, photo_id, format, x, y, w, h, score, suitable, source, chosen FROM cutouts WHERE id=?", [id], cutout_row)
+            .optional()
+            .ok()
+            .flatten()
     }
 
     // -- slots -------------------------------------------------------------
@@ -380,4 +423,17 @@ impl Db {
             .map(|it| it.flatten().collect())
             .unwrap_or_default()
     }
+}
+
+fn cutout_row(r: &Row) -> rusqlite::Result<crate::cutout::Cutout> {
+    Ok(crate::cutout::Cutout {
+        id: r.get(0)?,
+        photo_id: r.get(1)?,
+        format: r.get(2)?,
+        crop: Crop { x: r.get(3)?, y: r.get(4)?, w: r.get(5)?, h: r.get(6)? },
+        score: r.get(7)?,
+        suitable: r.get::<_, i64>(8)? != 0,
+        source: r.get(9)?,
+        chosen: r.get::<_, i64>(10)? != 0,
+    })
 }
