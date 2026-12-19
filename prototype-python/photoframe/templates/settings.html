@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% block title %}Settings · Photo frame{% endblock %}
+{% block body %}
+<h1>Settings</h1>
+<div class="grid2">
+  <section class="card" id="schedule">
+    <h2>Schedule</h2>
+    <form method="post" action="{{ url_for('settings_save', group='schedule') }}">
+      <label for="times">Change the photo at</label>
+      <input type="text" id="times" name="times" value="{{ s.times|join(', ') }}" placeholder="07:00, 12:00">
+      <p class="small muted">Each change wakes the panel for 3–4 minutes and costs about 1 % battery. Two a day is about 4–7 weeks per charge.</p>
+      <label for="tz">Time zone</label>
+      <select id="tz" name="timezone">{% for z in zones %}<option {{ 'selected' if z == s.timezone }}>{{ z }}</option>{% endfor %}</select>
+      <label for="early">Panel may check in this many minutes early</label>
+      <input type="number" id="early" name="early_minutes" value="{{ s.early_minutes|int }}" min="0" max="120">
+      <label class="check"><input type="checkbox" name="paused" {{ 'checked' if s.paused }}> Pause: keep the current photo (the panel still wakes once a day)</label>
+      <p><button class="primary">Save schedule</button></p>
+    </form>
+  </section>
+
+  <section class="card" id="display">
+    <h2>Display</h2>
+    <form method="post" action="{{ url_for('settings_save', group='display') }}">
+      <label for="mount">How the panel hangs</label>
+      <select id="mount" name="mount">{% for k, m in mounts.items() %}<option value="{{ k }}" {{ 'selected' if k == d.mount }}>{{ m[0] }}</option>{% endfor %}</select>
+      <label class="check"><input type="checkbox" name="test_pattern" {{ 'checked' if d.test_pattern }}> Show a test arrow instead of photos (it must point up on the wall)</label>
+      <label for="fit">Default fitting</label>
+      <select id="fit" name="default_fit">
+        {% for k, l in [('auto','Automatic'),('fill','Always crop to fill'),('fit','Always show the whole photo')] %}<option value="{{ k }}" {{ 'selected' if k == d.default_fit }}>{{ l }}</option>{% endfor %}
+      </select>
+      <label for="crop">Automatic: crop if at most this much of the photo is lost (%)</label>
+      <input type="number" id="crop" name="auto_crop_limit" value="{{ (d.auto_crop_limit * 100)|round|int }}" min="0" max="100">
+      <label for="bg">Border colour around whole photos</label>
+      <input type="text" id="bg" name="background" value="{{ d.background }}">
+      <p><button class="primary">Save display</button></p>
+    </form>
+    <p class="small"><a href="{{ url_for('test_pattern_preview') }}" target="_blank">Preview the test arrow</a></p>
+  </section>
+</div>
+
+<section class="card" id="tone">
+  <h2>Colour and tone</h2>
+  <div class="grid2">
+    <form method="post" action="{{ url_for('settings_save', group='tone') }}">
+      <input type="hidden" name="sample" value="{{ sample.id if sample }}">
+      <label class="check"><input type="checkbox" name="autocontrast" {{ 'checked' if t.autocontrast }}> Auto contrast</label>
+      {% for k, label, lo, hi, step in [('exposure','Brightness',0.5,2,0.05),('contrast','Contrast',0.5,2,0.05),('saturation','Saturation',0,3,0.05),('scurve','S-curve (punch)',0,1,0.05),('sharpen','Sharpen',0,3,0.1)] %}
+        <label for="{{ k }}">{{ label }}: <output id="o_{{ k }}">{{ t[k] }}</output></label>
+        <input type="range" id="{{ k }}" name="{{ k }}" min="{{ lo }}" max="{{ hi }}" step="{{ step }}" value="{{ t[k] }}" style="width:100%"
+               oninput="document.getElementById('o_{{ k }}').value=this.value">
+      {% endfor %}
+      <label for="dither">Dithering</label>
+      <select id="dither" name="dither"><option value="floyd" {{ 'selected' if t.dither == 'floyd' }}>Floyd–Steinberg (photos)</option><option value="none" {{ 'selected' if t.dither == 'none' }}>None (posterised)</option></select>
+      <label>Measured ink colours (what the inks really look like; dithering aims for these)</label>
+      <div>{% for ink in INKS %}{% set c = t.measured[ink] %}
+        <span class="swatch"><input type="color" name="ink_{{ ink }}" value="#{{ '%02x%02x%02x'|format(c[0], c[1], c[2]) }}"> {{ ink }}</span>
+      {% endfor %}</div>
+      <p class="row"><button class="primary">Save and preview</button> <button name="reset" value="1" onclick="return confirm('Reset colour and tone to the defaults?')">Defaults</button></p>
+    </form>
+    <div>
+      {% if sample %}
+        <img class="preview {{ 'portrait' if d.mount.startswith('portrait') }}" src="{{ url_for('preview', pid=sample.id) }}?h={{ render_hash }}" alt="preview">
+        <p class="small muted">Preview: {{ sample.filename }}. Choose another photo's preview from its page; tone changes apply to every photo.</p>
+      {% else %}<p class="muted">Add a photo to see a preview.</p>{% endif %}
+    </div>
+  </div>
+</section>
+
+<div class="grid2">
+  <section class="card" id="mix">
+    <h2>Mix</h2>
+    <form method="post" action="{{ url_for('settings_save', group='selection') }}">
+      <label for="fw">Favourites are chosen this many times as often</label>
+      <input type="number" id="fw" name="favorite_weight" value="{{ sel.favorite_weight|int }}" min="1" max="20">
+      <label for="ar">Don't repeat any of the last … % of photos shown</label>
+      <input type="number" id="ar" name="avoid_recent_share" value="{{ (sel.avoid_recent_share * 100)|round|int }}" min="0" max="95">
+      <label class="check"><input type="checkbox" name="avoid_same_day" {{ 'checked' if sel.avoid_same_day }}> Don't show two photos from the same day in a row</label>
+      <p><button class="primary">Save mix</button></p>
+    </form>
+  </section>
+
+  <section class="card" id="google">
+    <h2>Google Photos</h2>
+    <form method="post" action="{{ url_for('settings_save', group='google') }}">
+      <label for="cid">OAuth client ID</label>
+      <input type="text" id="cid" name="client_id" value="{{ g.client_id }}" style="width:100%">
+      <label for="cs">Client secret</label>
+      <input type="password" id="cs" name="client_secret" value="{{ g.client_secret }}" style="width:100%" autocomplete="off">
+      <p class="small muted">See "Google Photos setup" in the README. Stored only on this server.</p>
+      <p><button class="primary">Save</button></p>
+    </form>
+  </section>
+</div>
+{% endblock %}

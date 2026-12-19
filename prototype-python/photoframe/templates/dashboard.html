@@ -1,0 +1,89 @@
+{% extends "base.html" %}
+{% block body %}
+{% set portrait = display.mount.startswith('portrait') %}
+
+{% for d in devices if not d.approved %}
+<div class="card">
+  <h2>A panel wants to connect</h2>
+  <p><b>{{ d.device_id }}</b> · MAC {{ d.mac }} · {{ d.ip }} · first seen {{ d.first_seen|ago }}</p>
+  <form class="inline" method="post" action="{{ url_for('panel_action', device_id=d.device_id, action='approve') }}"><button class="primary">Approve</button></form>
+  <form class="inline" method="post" action="{{ url_for('panel_action', device_id=d.device_id, action='forget') }}"><button>Ignore</button></form>
+</div>
+{% endfor %}
+
+{% if display.test_pattern %}
+<div class="flash"><p>Test pattern is on (Settings → Display): the panel shows an arrow instead of photos.</p></div>
+{% endif %}
+{% if schedule.paused %}
+<div class="flash"><p>Rotation is paused (Settings → Schedule): the panel keeps the current photo.</p></div>
+{% endif %}
+
+<div class="grid2">
+  <section class="card">
+    <div class="row spread"><h2>On the panel now</h2><span class="muted small">since {{ now_slot|slotlabel }}</span></div>
+    {% if display.test_pattern %}
+      <img class="preview {{ 'portrait' if portrait }}" src="{{ url_for('test_pattern_preview') }}" alt="test pattern">
+    {% elif now_photo %}
+      <a href="{{ url_for('photo', pid=now_photo.id) }}"><img class="preview {{ 'portrait' if portrait }}" src="{{ url_for('preview', pid=now_photo.id) }}" alt="current frame"></a>
+      <p class="small muted">{{ now_photo.filename }}{% if now_photo.taken_at %} · {{ now_photo.taken_at[:10] }}{% endif %}</p>
+    {% else %}
+      <p class="muted">Nothing yet. {% if not counts.n %}<a href="{{ url_for('add') }}">Add some photos.</a>{% endif %}</p>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <div class="row spread"><h2>Next: {{ nxt|slotlabel }}</h2>
+      {% if nxt %}<form class="inline" method="post" action="{{ url_for('slot_reroll', key=nxt[0]) }}"><button title="choose another photo">Another one</button></form>{% endif %}
+    </div>
+    {% if nxt_photo %}
+      <a href="{{ url_for('photo', pid=nxt_photo.id) }}"><img class="preview {{ 'portrait' if portrait }}" src="{{ url_for('preview', pid=nxt_photo.id) }}" alt="next frame" loading="lazy"></a>
+      <p class="small muted">{{ nxt_photo.filename }}{% if nxt_photo.taken_at %} · {{ nxt_photo.taken_at[:10] }}{% endif %}</p>
+    {% else %}
+      <p class="muted">No photos in the rotation.</p>
+    {% endif %}
+  </section>
+</div>
+
+<div class="grid2">
+  <section class="card">
+    <h2>Panel</h2>
+    {% set approved = devices|selectattr('approved')|list %}
+    {% if approved %}{% set d = approved[0] %}
+      <p><span class="big">{{ last.battery_pct|int if last else '?' }} %</span>
+         {% if last and last.charging %}<span class="pill ok">charging</span>{% endif %}</p>
+      {% if spark %}
+        <svg class="spark" viewBox="0 0 {{ spark.w }} {{ spark.h }}" preserveAspectRatio="none"><polyline fill="none" stroke="currentColor" stroke-width="2" points="{{ spark.points }}"/></svg>
+        <p class="small muted">Battery over the last {{ '%.0f'|format(spark.days) }} days{% if spark.per_day %} · about {{ '%.1f'|format(spark.per_day) }} %/day{% endif %}</p>
+      {% endif %}
+      <table class="small">
+        <tr><td>Last check-in</td><td>{{ d.last_seen|ago }} ({{ d.ip }})</td></tr>
+        <tr><td>Next wake</td><td>{{ d.next_wake|when }}</td></tr>
+        <tr><td>App</td><td>{{ d.fw_version or '?' }} · {{ d.device_id }}</td></tr>
+      </table>
+    {% else %}
+      <p class="muted">No panel connected yet. Install the panel app with this server's address; it shows up here to approve.</p>
+      <form method="post" action="{{ url_for('panel_code') }}"><button>Make a 6-digit pairing code</button></form>
+      {% if pairing %}<p>Code: <b class="big">{{ pairing.code }}</b> <span class="muted small">valid 15 min</span></p>{% endif %}
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h2>Coming up</h2>
+    {% for slot, p in upcoming %}
+      <div class="upnext">
+        {% if p %}<a href="{{ url_for('photo', pid=p.id) }}"><img src="{{ url_for('thumb', pid=p.id) }}" alt="" loading="lazy"></a>{% else %}<span class="muted small">chosen later</span>{% endif %}
+        <div>{{ slot|slotlabel }}{% if p %}<br><span class="small muted">{{ p.filename }}</span>{% endif %}</div>
+        <form class="inline" method="post" action="{{ url_for('slot_reroll', key=slot[0]) }}"><button class="iconbtn" title="choose another">↻</button></form>
+      </div>
+    {% endfor %}
+    <p class="small muted">{{ counts.on_ or 0 }} of {{ counts.n or 0 }} photos in the rotation · times {{ schedule.times|join(', ') }}</p>
+  </section>
+</div>
+
+<section class="card">
+  <div class="row spread"><h2>Recent events</h2><a class="small" href="{{ url_for('log') }}">all</a></div>
+  <table class="small">
+    {% for e in events %}<tr><td class="muted">{{ e.at|when }}</td><td>{{ e.level }}</td><td>{{ e.msg }}</td></tr>{% endfor %}
+  </table>
+</section>
+{% endblock %}

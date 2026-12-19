@@ -1,0 +1,19 @@
+[Unit]
+Description=Photo frame server for the Samsung EM32DX e-paper panel
+# wait for the hard drive with the photos (see README: mount it via /etc/fstab)
+After=network-online.target local-fs.target
+Wants=network-online.target
+
+[Service]
+User=photoframe
+Group=photoframe
+EnvironmentFile=/etc/default/photoframe
+WorkingDirectory=/opt/photoframe
+ExecStart=/usr/bin/python3 -m photoframe --data ${PHOTOFRAME_DATA} --port ${PHOTOFRAME_PORT}
+Restart=always
+RestartSec=10
+# rendering is the only heavy work: keep it nice to the rest of the Pi
+Nice=5
+
+[Install]
+WantedBy=multi-user.target
