@@ -5,6 +5,7 @@
 //!   band    – photo 2560×1120 on top, a 320 px strip below (quiet days, weekends)
 //!   column  – photo 1280×1440 left (the "half panel" cutout), information right (school mornings)
 //!   thirds  – two 853×1440 photos (the "narrow third" cutouts), information in the last third
+//!   quarter – photo 1920×1440 (4:3), a 640 px column of tiles on the right (school days)
 //!             (afternoons: homework and tomorrow)
 //!
 //! The data behind it is a placeholder for now: `placeholder()` makes up a school day. Untis,
@@ -27,19 +28,21 @@ static REGULAR: &[u8] = include_bytes!("../fonts/FiraSans-Regular.ttf");
 static BOLD: &[u8] = include_bytes!("../fonts/FiraSans-Bold.ttf");
 
 /// Bump when the placeholder data or the drawing changes, so cached renders are redone.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Layout {
     Band,
     Column,
     Thirds,
+    Quarter,
 }
 
 impl Layout {
     pub fn key(self) -> &'static str {
         match self {
             Layout::Band => "band",
+            Layout::Quarter => "quarter",
             Layout::Column => "column",
             Layout::Thirds => "thirds",
         }
@@ -47,6 +50,7 @@ impl Layout {
     pub fn parse(s: &str) -> Option<Layout> {
         match s {
             "band" => Some(Layout::Band),
+            "quarter" => Some(Layout::Quarter),
             "column" => Some(Layout::Column),
             "thirds" => Some(Layout::Thirds),
             _ => None,
@@ -56,6 +60,7 @@ impl Layout {
     pub fn format(self) -> &'static str {
         match self {
             Layout::Band => "full_landscape",
+            Layout::Quarter => "wide",
             Layout::Column => "half",
             Layout::Thirds => "third",
         }
@@ -68,6 +73,7 @@ impl Layout {
     fn photo_rects(self) -> Vec<(u32, u32, u32, u32)> {
         match self {
             Layout::Band => vec![(0, 0, 2560, 1120)],
+            Layout::Quarter => vec![(0, 0, 1920, 1440)],
             Layout::Column => vec![(0, 0, 1280, 1440)],
             Layout::Thirds => vec![(0, 0, 853, 1440), (853, 0, 853, 1440)],
         }
@@ -75,6 +81,7 @@ impl Layout {
     fn info_rect(self) -> (u32, u32, u32, u32) {
         match self {
             Layout::Band => (0, 1120, 2560, 320),
+            Layout::Quarter => (1920, 0, 640, 1440),
             Layout::Column => (1280, 0, 1280, 1440),
             Layout::Thirds => (1706, 0, 854, 1440),
         }
@@ -90,10 +97,9 @@ pub fn layout_for(setting: &str, day_kind: &str, info_slot: bool, portrait: bool
     }
     match setting {
         "none" => None,
-        "demo" => Some([Layout::Column, Layout::Thirds, Layout::Band][(slot_ts / 60).rem_euclid(3) as usize]),
+        "demo" => Some([Layout::Quarter, Layout::Column, Layout::Thirds, Layout::Band][(slot_ts / 60).rem_euclid(4) as usize]),
         "auto" | "" => match (day_kind, info_slot) {
-            ("weekday", true) => Some(Layout::Column),
-            ("weekday", false) => Some(Layout::Thirds),
+            ("weekday", _) => Some(Layout::Quarter),
             (_, true) => Some(Layout::Band),
             _ => None,
         },
@@ -630,10 +636,118 @@ pub fn render(layout: Layout, d: &DayData, photos: &[PhotoIn], disp: &Display, t
         }
         match layout {
             Layout::Band => draw_band(&mut pen, &ink, d, info),
+            Layout::Quarter => draw_quarter(&mut pen, &ink, d, info),
             Layout::Column => draw_column(&mut pen, &ink, d, info),
             Layout::Thirds => draw_thirds(&mut pen, &ink, d, info),
         }
     }
     let idx = render::quantize(&canvas, &t.measured, t.dither != "none");
     render::finish(&idx, disp, t)
+}
+
+// -- the quarter: a narrow column of tiles ---------------------------------------------
+
+/// A white tile with a thin black border; returns the inner x, y, width.
+fn tile(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, h: f32) -> (f32, f32, f32) {
+    pen.round_rect(x as i32, y as i32, w as i32, h as i32, 18, ink.black);
+    pen.round_rect(x as i32 + 3, y as i32 + 3, w as i32 - 6, h as i32 - 6, 15, ink.white);
+    (x + 24.0, y + 24.0, w - 48.0)
+}
+
+fn tile_title(pen: &mut Pen, ink: &Inks, x: f32, y: f32, title: &str) -> f32 {
+    pen.text(true, 32.0, x, y + 30.0, ink.black, title);
+    y + 58.0
+}
+
+/// One line with a coloured bar: "Mia · 3. Stunde entfällt".
+fn marked_line(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, color: [u8; 3], bold: &str, text: &str) -> f32 {
+    pen.rect(x as i32, (y + 6.0) as i32, 8, 34, color);
+    let bw = if bold.is_empty() { 0.0 } else { pen.text(true, 28.0, x + 22.0, y + 34.0, ink.black, bold) + 12.0 };
+    pen.text_fit(false, 28.0, x + 22.0 + bw, y + 34.0, w - 22.0 - bw, ink.black, text);
+    y + 44.0
+}
+
+fn draw_quarter(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u32)) {
+    let (rx, ry, rw, rh) = (rect.0 as f32, rect.1 as f32, rect.2 as f32, rect.3 as f32);
+    let pad = 28.0;
+    let (x, w) = (rx + pad + 4.0, rw - 2.0 * pad - 4.0);
+    let gap = 24.0;
+    let mut y = ry + pad;
+    let morning = d.tomorrow.is_none();
+    let school = d.kids.iter().any(|k| !k.lessons.is_empty());
+
+    // date and weather
+    let (ix, iy, iw) = tile(pen, ink, x, y, w, 150.0);
+    pen.text_fit(true, 50.0, ix, iy + 48.0, iw - 150.0, ink.black, &short_date(d.date));
+    let t = format!("{}°", d.weather.temp);
+    let tw = pen.width(true, 44.0, &t);
+    pen.text(true, 44.0, ix + iw - tw, iy + 46.0, ink.black, &t);
+    pen.sky(d.weather.sky, (ix + iw - tw - 78.0) as i32, (iy - 6.0) as i32, 68, ink);
+    pen.text_fit(false, 28.0, ix, iy + 100.0, iw, ink.black, &d.weather.line);
+    y += 150.0 + gap;
+
+    if morning && school {
+        // timetables: name, then the periods as blocks
+        let rows: Vec<&Kid> = d.kids.iter().filter(|k| !k.lessons.is_empty()).collect();
+        let h = 58.0 + rows.len() as f32 * 70.0 + 48.0;
+        let (ix, iy, iw) = tile(pen, ink, x, y, w, h);
+        let mut ty = tile_title(pen, ink, ix, iy, "Stundenplan");
+        for k in rows {
+            pen.text(true, 32.0, ix, ty + 40.0, ink.black, &k.name);
+            lesson_row(pen, ink, ix + 88.0, ty + 4.0, iw - 88.0, &k.lessons, 52.0);
+            ty += 70.0;
+        }
+        y += h + gap;
+    }
+
+    // what is different today (or tomorrow's changes in the afternoon)
+    let (title, src): (&str, &DayData) = if morning { ("Heute anders", d) } else { ("Morgen", d.tomorrow.as_deref().unwrap_or(d)) };
+    let changes: Vec<(&Kid, &(Status, String))> =
+        src.kids.iter().filter_map(|k| k.note.as_ref().filter(|(s, _)| *s != Status::Normal).map(|n| (k, n))).collect();
+    let extra = if morning { 0.0 } else { 44.0 };
+    let h = 58.0 + extra + changes.len().max(1) as f32 * 44.0 + 48.0;
+    let (ix, iy, iw) = tile(pen, ink, x, y, w, h);
+    let mut ty = tile_title(pen, ink, ix, iy, title);
+    if !morning {
+        let t = format!("{} · {}° {}", short_date(src.date), src.weather.temp, src.weather.line);
+        pen.text_fit(false, 28.0, ix, ty + 30.0, iw, ink.black, &t);
+        ty += 44.0;
+    }
+    if changes.is_empty() {
+        pen.text(false, 28.0, ix, ty + 34.0, ink.black, if school || !morning { "nichts, alles wie immer" } else { "schulfrei" });
+    }
+    for (k, (st, note)) in changes {
+        ty = marked_line(pen, ink, ix, ty, iw, ink.status(*st), &k.name, note);
+    }
+    y += h + gap;
+
+    if !morning {
+        let hw: Vec<(&str, &str)> = d.kids.iter().flat_map(|k| k.homework.iter().map(move |h| (k.name.as_str(), h.as_str()))).collect();
+        let h = 58.0 + hw.len().max(1) as f32 * 44.0 + 48.0;
+        let (ix, iy, iw) = tile(pen, ink, x, y, w, h);
+        let mut ty = tile_title(pen, ink, ix, iy, "Hausaufgaben");
+        if hw.is_empty() {
+            pen.text(false, 28.0, ix, ty + 34.0, ink.black, "keine");
+        }
+        for (name, text) in hw {
+            pen.ring((ix + 12.0) as i32, (ty + 24.0) as i32, 13, 3, ink.black, ink.white);
+            let nw = pen.text(true, 28.0, ix + 36.0, ty + 34.0, ink.black, name) + 10.0;
+            pen.text_fit(false, 28.0, ix + 36.0 + nw, ty + 34.0, iw - 36.0 - nw, ink.black, text);
+            ty += 44.0;
+        }
+        y += h + gap;
+    }
+
+    // the adults' appointments
+    let events: Vec<&Event> = if morning { d.events.iter().collect() } else { d.tomorrow.as_deref().map(|t| t.events.iter().collect()).unwrap_or_default() };
+    let h = 58.0 + events.len().max(1) as f32 * 44.0 + 48.0;
+    let (ix, iy, iw) = tile(pen, ink, x, y, w, h);
+    let mut ty = tile_title(pen, ink, ix, iy, if morning { "Kalender" } else { "Kalender morgen" });
+    if events.is_empty() {
+        pen.text(false, 28.0, ix, ty + 34.0, ink.black, "keine Termine");
+    }
+    for e in events {
+        ty = marked_line(pen, ink, ix, ty, iw, ink.blue, &e.time, &e.text);
+    }
+    let _ = (ty, rh);
 }

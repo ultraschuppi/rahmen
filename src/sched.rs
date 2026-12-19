@@ -317,6 +317,8 @@ impl<'a> Sched<'a> {
         cuts.iter()
             .find(|c| c.format == format && c.chosen)
             .or_else(|| cuts.iter().find(|c| c.format == format && c.suitable))
+            // a wide region without its own cutout takes the whole-panel one, centred to its aspect
+            .or_else(|| if format == "wide" { cuts.iter().find(|c| c.format == "full_landscape" && c.chosen) } else { None })
             .map(|c| c.crop)
     }
 

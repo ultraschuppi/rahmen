@@ -28,12 +28,13 @@ pub struct Format {
     pub label: &'static str,
     pub ratio: f32,
 }
-pub const FORMATS: [Format; 5] = [
+pub const FORMATS: [Format; 6] = [
     Format { key: "full_landscape", label: "Ganzes Panel, quer", ratio: 16.0 / 9.0 },
     Format { key: "full_portrait", label: "Ganzes Panel, hochkant", ratio: 9.0 / 16.0 },
     Format { key: "half", label: "Halbes Panel", ratio: 8.0 / 9.0 },
     Format { key: "third", label: "Drittel, schmal", ratio: 16.0 / 27.0 },
     Format { key: "square", label: "Quadrat", ratio: 1.0 },
+    Format { key: "wide", label: "Drei Viertel, quer", ratio: 4.0 / 3.0 },
 ];
 
 pub fn format(key: &str) -> Option<&'static Format> {
