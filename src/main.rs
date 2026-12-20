@@ -121,7 +121,9 @@ pub fn app(state: Shared) -> Router {
         .route("/app.css", asset!("app.css", "text/css; charset=utf-8"))
         .route("/sw.js", asset!("sw.js", "text/javascript; charset=utf-8"))
         .route("/manifest.webmanifest", asset!("manifest.webmanifest", "application/manifest+json"))
-        .route("/icon.svg", asset!("icon.svg", "image/svg+xml"));
+        .route("/icon.svg", asset!("icon.svg", "image/svg+xml"))
+        .route("/icon-192.png", get(|| async { ([("content-type", "image/png"), ("cache-control", "max-age=86400")], api::icon_png(192)) }))
+        .route("/icon-512.png", get(|| async { ([("content-type", "image/png"), ("cache-control", "max-age=86400")], api::icon_png(512)) }));
 
     device
         .merge(ui)

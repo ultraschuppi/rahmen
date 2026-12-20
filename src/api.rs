@@ -1034,3 +1034,75 @@ pub async fn info_ski_search(State(st): State<Shared>, Json(b): Json<SkiSearchBo
     let resorts = r.map_err(|e| bad(&e.to_string()))?;
     Ok(Json(json!({ "resorts": resorts })).into_response())
 }
+
+// -- app icon as PNG ------------------------------------------------------------------
+
+/// The app icon (web/icon.svg, the same shapes) as a PNG: Android installs a web app only
+/// with 192 and 512 px PNG icons in its manifest.
+pub fn icon_png(px: u32) -> Vec<u8> {
+    fn rrect(x: f32, y: f32, l: f32, t: f32, w: f32, h: f32, r: f32) -> bool {
+        if x < l || y < t || x > l + w || y > t + h {
+            return false;
+        }
+        let cx = x.clamp(l + r, l + w - r);
+        let cy = y.clamp(t + r, t + h - r);
+        (x - cx).powi(2) + (y - cy).powi(2) <= r * r
+    }
+    fn inside(poly: &[(f32, f32)], x: f32, y: f32) -> bool {
+        let mut c = false;
+        let mut j = poly.len() - 1;
+        for i in 0..poly.len() {
+            let ((xi, yi), (xj, yj)) = (poly[i], poly[j]);
+            if (yi > y) != (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi {
+                c = !c;
+            }
+            j = i;
+        }
+        c
+    }
+    let hill = [(156.0, 330.0), (218.0, 260.0), (268.0, 306.0), (306.0, 270.0), (356.0, 330.0), (356.0, 420.0), (156.0, 420.0)];
+    let paint = |x: f32, y: f32| -> Option<[u8; 3]> {
+        let mut c = None;
+        if rrect(x, y, 0.0, 0.0, 512.0, 512.0, 96.0) {
+            c = Some([0xF4, 0xF2, 0xEC]);
+        }
+        if rrect(x, y, 136.0, 72.0, 240.0, 368.0, 14.0) {
+            c = Some([0x1B, 0x1D, 0x1F]);
+        }
+        if rrect(x, y, 156.0, 92.0, 200.0, 328.0, 0.0) {
+            c = Some([0xFF, 0xFF, 0xFF]);
+        }
+        if inside(&hill, x, y) {
+            c = Some([0x1E, 0x6B, 0x2E]);
+        }
+        if (x - 300.0).powi(2) + (y - 170.0).powi(2) <= 900.0 {
+            c = Some([0xEF, 0xDE, 0x44]);
+        }
+        if rrect(x, y, 156.0, 380.0, 200.0, 40.0, 0.0) {
+            c = Some([0x21, 0x57, 0xBA]);
+        }
+        c
+    };
+    // 4×4 samples per pixel for smooth edges
+    let s = 512.0 / px as f32;
+    let img = image::RgbaImage::from_fn(px, px, |i, j| {
+        let (mut acc, mut n) = ([0.0f32; 3], 0.0f32);
+        for a in 0..4 {
+            for b in 0..4 {
+                if let Some(c) = paint((i as f32 + (a as f32 + 0.5) / 4.0) * s, (j as f32 + (b as f32 + 0.5) / 4.0) * s) {
+                    for k in 0..3 {
+                        acc[k] += c[k] as f32;
+                    }
+                    n += 1.0;
+                }
+            }
+        }
+        if n == 0.0 {
+            return image::Rgba([0, 0, 0, 0]);
+        }
+        image::Rgba([(acc[0] / n) as u8, (acc[1] / n) as u8, (acc[2] / n) as u8, (n / 16.0 * 255.0) as u8])
+    });
+    let mut out = std::io::Cursor::new(Vec::new());
+    let _ = image::DynamicImage::ImageRgba8(img).write_to(&mut out, image::ImageFormat::Png);
+    out.into_inner()
+}

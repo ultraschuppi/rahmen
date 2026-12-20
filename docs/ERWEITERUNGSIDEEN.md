@@ -25,7 +25,7 @@ Stand: 2026-12-19. Setup: Samsung EM32DX, hängt quer (landscape), rahmen-Server
   obwohl der Rahmen das alte Bild noch zeigt, bis er aufwacht. Kosmetisch.
 - Die Tizen-App geht erst ab 5 Minuten Abstand (minDeepSleepS) in Tiefschlaf; darunter bleibt sie wach und pollt.
   Für einen Fünf-Minuten-Test am Netzteil ist das ideal, im Batteriebetrieb nicht.
-- Web-App im LAN läuft über http, daher kein „Teilen → Bilderrahmen“ und keine Installation auf dem Handy
+- Web-App im LAN läuft über http, daher kein „Teilen → Bilderrahmen“ und keine Installation auf dem Handy (gelöst 20.12.2026: Tailscale Serve)
   (README nennt HTTPS/Tailscale als Lösung).
 
 ## Ausschnittsvorschläge (Prototyp cutout-proto/, Ergebnisse in ausschnitte/)
@@ -117,5 +117,5 @@ Sitzungs-Cookie), `mod.rs` (Abrufplan, Cache-Tabelle `info_cache`, Cache → `Da
 - Protokoll zeigt 100 Einträge, Filter „Nur Probleme“; die Übersicht zählt nur Fehler. Die Warnung
   `scheduledWake=ERR TypeMismatchError … refreshTime=` im Startbericht der Rahmen-App ist nur eine fehlschlagende
   Diagnose-Abfrage, kein Weckproblem.
-- Drag-and-drop für mehrere Bilder. Offen: „Teilen → Bilderrahmen“ aus Android braucht die Web-App per HTTPS
-  (installierbare PWA mit share_target), etwa über Tailscale.
+- Drag-and-drop für mehrere Bilder. „Teilen → Bilderrahmen“ aus Android: seit 20.12. per HTTPS über Tailscale Serve (README),
+  (installierbare PWA mit share_target).

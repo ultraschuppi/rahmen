@@ -86,10 +86,23 @@ TESSERAE_APP=/pfad/zu/tesserae.em32dx/app node tests/panel_compat.js http://loca
 `tests/panel_compat.js` lässt die echte Logik der Rahmen-App gegen einen laufenden Server laufen
 (Verbinden, Bild holen, 304 beim nächsten Aufwachen, Schlafdauer).
 
+## Handy: App installieren und „Teilen → Bilderrahmen“
+
+Android bietet die Web-App als Teilen-Ziel erst an, wenn sie über HTTPS läuft und installiert ist.
+Dafür läuft auf dem PC Tailscale mit
+
+```powershell
+& "C:\Program Files\Tailscale\tailscale.exe" serve --bg 8765
+```
+
+(einmalig; bleibt über Neustarts bestehen, abschalten mit `tailscale serve --https=443 off`). Auf dem
+Handy die Tailscale-App mit demselben Konto anmelden, in Chrome die `https://…ts.net`-Adresse des PCs
+öffnen und über das Menü **Zum Startbildschirm hinzufügen › Installieren** wählen. Danach steht
+„Bilderrahmen“ im Teilen-Menü von Google Fotos und der Galerie. Der Rahmen selbst bleibt bei http im LAN.
+
 ## Noch nicht drin
 
 - Akkustand und Textzeile der Anlässe auf dem Bild
 - Collagen aus mehreren Ausschnitten
 - Anmeldung: im Heimnetz ist die App offen. Gelöschtes landet 30 Tage im Papierkorb.
-- HTTPS (nötig, damit Android die App installiert und „Teilen“ anbietet), z. B. über Tailscale
 - Google-Fotos-Auswahl
