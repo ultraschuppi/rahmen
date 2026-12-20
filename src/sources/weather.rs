@@ -1,10 +1,15 @@
-//! Weather from Open-Meteo (free, no key, no account): three days, daily and hourly.
+//! Weather from Open-Meteo (free, no key, no account): four days, daily and hourly.
+//! Either Open-Meteo's own model mix or the German weather service's ICON models
+//! (ICON-D2 for Germany, ICON-EU, ICON global), served by Open-Meteo too.
 
 use anyhow::{anyhow, Result};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
-use crate::info::Sky;
+use crate::info::{HourCast, Sky};
+
+/// Settings value for the DWD ICON models.
+pub const MODEL_DWD: &str = "dwd";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Hour {
@@ -13,6 +18,9 @@ pub struct Hour {
     pub code: i32,
     pub temp: f32,
     pub precip_prob: i32,
+    /// false between sunset and sunrise; None in older cached data
+    #[serde(default)]
+    pub day: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -56,20 +64,44 @@ struct Hourly {
     weather_code: Vec<Option<i32>>,
     temperature_2m: Vec<Option<f32>>,
     precipitation_probability: Vec<Option<i32>>,
+    #[serde(default)]
+    is_day: Vec<Option<i32>>,
 }
 
-pub fn url(lat: f64, lon: f64, tz: &str) -> String {
+/// `model`: `MODEL_DWD` for the DWD ICON endpoint, anything else for Open-Meteo's best match.
+pub fn url(lat: f64, lon: f64, tz: &str, model: &str) -> String {
+    let endpoint = if model == MODEL_DWD { "dwd-icon" } else { "forecast" };
     format!(
-        "https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}\
+        "https://api.open-meteo.com/v1/{endpoint}?latitude={lat:.4}&longitude={lon:.4}\
          &daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum\
-         &hourly=weather_code,temperature_2m,precipitation_probability&forecast_days=4&timezone={}",
+         &hourly=weather_code,temperature_2m,precipitation_probability,is_day&forecast_days=4&timezone={}",
         tz.replace('/', "%2F")
     )
 }
 
-pub fn fetch(lat: f64, lon: f64, tz: &str) -> Result<Vec<Day>> {
-    let body = super::get(&url(lat, lon, tz))?;
+pub fn fetch(lat: f64, lon: f64, tz: &str, model: &str) -> Result<Vec<Day>> {
+    let body = super::get(&url(lat, lon, tz, model))?;
     parse(&body)
+}
+
+/// Up to `count` hours from `from` on, `step` hours apart, as the strip under the day's weather shows them.
+pub fn hours(day: &Day, from: u32, step: u32, count: usize) -> Vec<HourCast> {
+    let hour = |h: &Hour| h.time.get(..2).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+    (0..count as u32)
+        .map(|i| from + i * step)
+        .filter(|h| *h < 24)
+        .filter_map(|h| day.hours.iter().find(|x| hour(x) == h))
+        .map(|h| HourCast { hour: hour(h), sky: sky_at(h.code, h.day.unwrap_or(true)), temp: h.temp.round() as i32 })
+        .collect()
+}
+
+/// Like `sky`, but a clear or lightly clouded night gets the moon instead of the sun.
+pub fn sky_at(code: i32, day: bool) -> Sky {
+    match (sky(code), day) {
+        (Sky::Sun, false) => Sky::Moon,
+        (Sky::SunCloud, false) => Sky::MoonCloud,
+        (s, _) => s,
+    }
 }
 
 pub fn parse(json: &str) -> Result<Vec<Day>> {
@@ -90,6 +122,7 @@ pub fn parse(json: &str) -> Result<Vec<Day>> {
                 code: r.hourly.weather_code.get(j).copied().flatten().unwrap_or(0),
                 temp: r.hourly.temperature_2m.get(j).copied().flatten().unwrap_or(0.0),
                 precip_prob: r.hourly.precipitation_probability.get(j).copied().flatten().unwrap_or(0),
+                day: r.hourly.is_day.get(j).copied().flatten().map(|v| v != 0),
             })
             .collect();
         days.push(Day {
@@ -133,12 +166,14 @@ pub fn geocode(name: &str) -> Result<Vec<Place>> {
     Ok(r.results.into_iter().map(|h| Place { name: h.name, lat: h.latitude, lon: h.longitude, region: h.admin1, country: h.country }).collect())
 }
 
-/// WMO code → the three icons the layouts know.
+/// WMO code → the icons the layouts know.
 pub fn sky(code: i32) -> Sky {
     match code {
         0 | 1 => Sky::Sun,
-        2 | 3 | 45 | 48 => Sky::Cloud,
-        _ => Sky::Rain, // drizzle, rain, snow, showers, thunder
+        2 => Sky::SunCloud,
+        3 | 45 | 48 => Sky::Cloud,
+        c if is_snow(c) => Sky::Snow,
+        _ => Sky::Rain, // drizzle, rain, showers, thunder
     }
 }
 
@@ -174,6 +209,8 @@ pub fn line(day: &Day, from: u32, to: u32) -> String {
     let wet: Vec<u32> = day.hours.iter().filter(|h| (from..=to).contains(&hour(h)) && is_wet(h)).map(hour).collect();
     let what = if is_snow(day.code) || day.hours.iter().any(|h| is_snow(h.code)) { "Schnee" } else { "Regen" };
     let mut s = match (wet.first(), wet.last()) {
+        // a wet day code with no wet hour in the window would read "Schauer, trocken"
+        (None, _) | (_, None) if matches!(day.code, 51..=99) => "meist trocken".to_string(),
         (None, _) | (_, None) => format!("{}, trocken", describe(day.code)),
         (Some(&a), Some(&b)) if a <= from && b >= to => format!("{what} den ganzen Tag"),
         (Some(&a), Some(&b)) if a <= from => format!("{what} bis {} Uhr", b + 1),

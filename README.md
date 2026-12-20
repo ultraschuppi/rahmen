@@ -16,7 +16,8 @@ Raspberry Pi im Heimnetz läuft. Es
   die anderen Formate sind für Collagen vorgemerkt;
 - zeigt werktags neben dem Bild Kacheln mit Informationen: Stundenpläne, Entfall und Vertretungen der
   Kinder aus WebUntis (ein Zugang pro Kind), die Termine der Erwachsenen aus iCal-Kalendern (etwa die
-  private iCal-Adresse eines Google-Kalenders) und das Wetter von Open-Meteo; nachmittags Hausaufgaben
+  private iCal-Adresse eines Google-Kalenders) und das Wetter (Modelle des Deutschen Wetterdienstes oder
+  Open-Meteos Auswahl, abgerufen über Open-Meteo; Tageswert plus die nächsten Stunden mit Symbol); nachmittags Hausaufgaben
   und der Blick auf morgen. Zugangsdaten bleiben in der lokalen Datenbank. Untis wird um 06:00 geholt
   (einstellbar) und danach alle vier Stunden, Kalender halbstündlich, Wetter stündlich.
 

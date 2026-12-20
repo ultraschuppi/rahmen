@@ -118,7 +118,8 @@ pub fn refresh(db: &Db, s: &Settings, tz: Tz, force: bool) {
     let i = &s.info;
     // weather
     if i.weather.configured() && stale(db, WEATHER, "forecast", WEATHER_TTL, force) {
-        note(db, WEATHER, "forecast", "Wetter", weather::fetch(i.weather.lat, i.weather.lon, &s.schedule.timezone).and_then(|d| Ok(serde_json::to_string(&d)?)));
+        let r = weather::fetch(i.weather.lat, i.weather.lon, &s.schedule.timezone, &i.weather.model);
+        note(db, WEATHER, "forecast", "Wetter", r.and_then(|d| Ok(serde_json::to_string(&d)?)));
     }
     // calendars
     let today = tz.timestamp_opt(now(), 0).unwrap().date_naive();
@@ -187,7 +188,7 @@ pub fn status(db: &Db, s: &Settings, tz: Tz) -> Vec<SourceStatus> {
     };
     if s.info.weather.configured() {
         let days: Vec<weather::Day> = parsed(db, WEATHER, "forecast").unwrap_or_default();
-        let sum = days.iter().find(|d| d.date == today).map(|d| format!("heute {}° bis {}°, {}", d.tmin.round(), d.tmax.round(), weather::describe(d.code))).unwrap_or_default();
+        let sum = days.iter().find(|d| d.date == today).map(|d| format!("heute {}° bis {}°, {}", d.tmin.round() as i32, d.tmax.round() as i32, weather::describe(d.code))).unwrap_or_default();
         out.push(row(WEATHER, "forecast".into(), format!("Wetter · {}", s.info.weather.place), sum));
     }
     for c in s.info.calendars.iter().filter(|c| !c.url.trim().is_empty()) {
@@ -217,15 +218,17 @@ pub fn status(db: &Db, s: &Settings, tz: Tz) -> Vec<SourceStatus> {
 
 fn weather_for(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool) -> Weather {
     if !s.info.weather.configured() {
-        return Weather { sky: info::Sky::Cloud, temp: 0, line: "Wetter nicht eingerichtet".into() };
+        return Weather { sky: info::Sky::Cloud, temp: 0, line: "Wetter nicht eingerichtet".into(), hours: vec![] };
     }
     let days: Vec<weather::Day> = parsed(db, WEATHER, "forecast").unwrap_or_default();
     match days.iter().find(|d| d.date == date) {
         Some(d) => {
             let (from, to) = if afternoon { (13, 21) } else { (7, 19) };
-            Weather { sky: weather::sky(d.code), temp: d.tmax.round() as i32, line: weather::line(d, from, to) }
+            // the strip: morning 8–18 h, afternoon 14–22 h, every two hours
+            let hours = weather::hours(d, from + 1, 2, if afternoon { 5 } else { 6 });
+            Weather { sky: weather::sky(d.code), temp: d.tmax.round() as i32, line: weather::line(d, from, to), hours }
         }
-        None => Weather { sky: info::Sky::Cloud, temp: 0, line: "keine Wetterdaten".into() },
+        None => Weather { sky: info::Sky::Cloud, temp: 0, line: "keine Wetterdaten".into(), hours: vec![] },
     }
 }
 

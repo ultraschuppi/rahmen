@@ -29,7 +29,7 @@ static REGULAR: &[u8] = include_bytes!("../fonts/FiraSans-Regular.ttf");
 static BOLD: &[u8] = include_bytes!("../fonts/FiraSans-Bold.ttf");
 
 /// Bump when the placeholder data or the drawing changes, so cached renders are redone.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Layout {
@@ -137,8 +137,23 @@ pub struct Kid {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
 pub enum Sky {
     Sun,
+    /// sun behind a cloud
+    SunCloud,
     Cloud,
     Rain,
+    Snow,
+    /// clear night
+    Moon,
+    MoonCloud,
+}
+
+/// One point of the hourly forecast, for the little strip under the day's weather.
+#[derive(Clone, Debug, Serialize)]
+pub struct HourCast {
+    /// hour of the day, 0–23
+    pub hour: u32,
+    pub sky: Sky,
+    pub temp: i32,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -146,6 +161,8 @@ pub struct Weather {
     pub sky: Sky,
     pub temp: i32,
     pub line: String,
+    /// The next hours, usually six two hours apart; empty when unknown.
+    pub hours: Vec<HourCast>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -216,10 +233,13 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
             k.homework.clear();
         }
     }
+    let hc = |hour: u32, sky: Sky, temp: i32| HourCast { hour, sky, temp };
     let weather = if afternoon {
-        Weather { sky: Sky::Cloud, temp: 4, line: "abends trocken".into() }
+        let hours = vec![hc(14, Sky::Rain, 4), hc(16, Sky::Cloud, 3), hc(18, Sky::Cloud, 2), hc(20, Sky::Moon, 1), hc(22, Sky::Snow, 0)];
+        Weather { sky: Sky::Cloud, temp: 4, line: "abends trocken".into(), hours }
     } else {
-        Weather { sky: Sky::Rain, temp: 3, line: "Regen ab 14 Uhr · Schirm".into() }
+        let hours = vec![hc(8, Sky::Sun, -1), hc(10, Sky::SunCloud, 1), hc(12, Sky::Cloud, 3), hc(14, Sky::Rain, 3), hc(16, Sky::Rain, 2), hc(18, Sky::Cloud, 1)];
+        Weather { sky: Sky::Rain, temp: 3, line: "Regen ab 14 Uhr · Schirm".into(), hours }
     };
     let events = vec![
         Event { time: "12:30".into(), text: "Zahnarzt Tim".into() },
@@ -230,7 +250,7 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
         let school_t = !matches!(t.weekday(), Weekday::Sat | Weekday::Sun);
         Box::new(DayData {
             date: t,
-            weather: Weather { sky: Sky::Sun, temp: 8, line: "sonnig, kalt".into() },
+            weather: Weather { sky: Sky::Sun, temp: 8, line: "sonnig, kalt".into(), hours: vec![] },
             kids: vec![
                 Kid { name: "Mia".into(), lessons: vec![], note: school_t.then(|| (Normal, "wie immer".into())), homework: vec![] },
                 Kid { name: "Ben".into(), lessons: vec![], note: school_t.then(|| (Cancelled, "1. Stunde entfällt · erst 8:35 los".into())), homework: vec![] },
@@ -377,37 +397,88 @@ impl<'a> Pen<'a> {
     fn sky(&mut self, sky: Sky, x: i32, y: i32, s: i32, ink: &Inks) {
         let (cx, cy) = (x + s / 2, y + s / 2);
         match sky {
-            Sky::Sun => {
-                let r = s * 3 / 10;
-                for i in 0..8 {
-                    let a = i as f32 * std::f32::consts::FRAC_PI_4;
-                    let (dx, dy) = (a.cos(), a.sin());
-                    let (x0, y0) = (cx as f32 + dx * (r as f32 + s as f32 * 0.08), cy as f32 + dy * (r as f32 + s as f32 * 0.08));
-                    let (x1, y1) = (cx as f32 + dx * (s as f32 * 0.48), cy as f32 + dy * (s as f32 * 0.48));
-                    self.line(x0, y0, x1, y1, (s / 14).max(3), ink.black);
-                }
-                self.ring(cx, cy, r, (s / 14).max(3), ink.black, ink.yellow);
+            Sky::Sun => self.sun(cx, cy, s, ink),
+            Sky::SunCloud => {
+                // a small sun top right, the cloud in front of it bottom left
+                self.sun(cx + s / 5, cy - s / 5, s * 3 / 5, ink);
+                self.cloud(cx - s / 10, cy + s / 8, s * 4 / 5, ink);
             }
-            Sky::Cloud | Sky::Rain => {
-                let st = (s / 14).max(3);
-                let cy2 = if sky == Sky::Rain { cy - s / 8 } else { cy };
-                let parts = [(cx - s / 4, cy2 + s / 10, s / 5), (cx, cy2 - s / 10, s / 4), (cx + s / 4, cy2 + s / 10, s / 5)];
-                for (px, py, r) in parts {
-                    self.circle(px, py, r, ink.black);
-                }
-                self.rect(cx - s / 4, cy2 + s / 10 - s / 5, s / 2, s * 2 / 5, ink.black);
-                for (px, py, r) in parts {
-                    self.circle(px, py, r - st, ink.white);
-                }
-                self.rect(cx - s / 4, cy2 + s / 10 - s / 5 + st, s / 2, s * 2 / 5 - 2 * st, ink.white);
-                if sky == Sky::Rain {
-                    for i in -1..=1 {
-                        let rx = cx as f32 + i as f32 * s as f32 * 0.18;
-                        let ry = (cy2 + s * 3 / 10 + st) as f32;
+            Sky::Moon => self.moon(cx, cy, s, ink),
+            Sky::MoonCloud => {
+                self.moon(cx + s / 5, cy - s / 5, s * 3 / 5, ink);
+                self.cloud(cx - s / 10, cy + s / 8, s * 4 / 5, ink);
+            }
+            Sky::Cloud => self.cloud(cx, cy, s, ink),
+            Sky::Rain | Sky::Snow => {
+                let st = (s / 14).max(2);
+                let cy2 = cy - s / 8;
+                self.cloud(cx, cy2, s, ink);
+                for i in -1..=1 {
+                    let rx = cx as f32 + i as f32 * s as f32 * 0.18;
+                    let ry = (cy2 + s * 3 / 10 + st) as f32;
+                    if sky == Sky::Rain {
                         self.line(rx + s as f32 * 0.03, ry, rx - s as f32 * 0.03, ry + s as f32 * 0.17, st, ink.blue);
+                    } else {
+                        let r = (s / 12).max(2);
+                        self.ring(rx as i32, (ry + s as f32 * 0.1) as i32, r, (r / 2).max(1), ink.black, ink.white);
                     }
                 }
             }
+        }
+    }
+
+    /// A sun with eight rays, centred at (cx, cy), about `s` px across.
+    fn sun(&mut self, cx: i32, cy: i32, s: i32, ink: &Inks) {
+        let r = s * 3 / 10;
+        let st = (s / 14).max(2);
+        for i in 0..8 {
+            let a = i as f32 * std::f32::consts::FRAC_PI_4;
+            let (dx, dy) = (a.cos(), a.sin());
+            let (x0, y0) = (cx as f32 + dx * (r as f32 + s as f32 * 0.08), cy as f32 + dy * (r as f32 + s as f32 * 0.08));
+            let (x1, y1) = (cx as f32 + dx * (s as f32 * 0.48), cy as f32 + dy * (s as f32 * 0.48));
+            self.line(x0, y0, x1, y1, st, ink.black);
+        }
+        self.ring(cx, cy, r, st, ink.black, ink.yellow);
+    }
+
+    /// A crescent moon, centred at (cx, cy), about `s` px across.
+    fn moon(&mut self, cx: i32, cy: i32, s: i32, ink: &Inks) {
+        let r = s * 2 / 5;
+        self.circle(cx, cy, r, ink.black);
+        self.circle(cx + r / 2, cy - r / 3, r - 1, ink.white);
+    }
+
+    /// A cloud outline (white inside), centred at (cx, cy2), about `s` px across.
+    fn cloud(&mut self, cx: i32, cy2: i32, s: i32, ink: &Inks) {
+        let st = (s / 14).max(2);
+        let parts = [(cx - s / 4, cy2 + s / 10, s / 5), (cx, cy2 - s / 10, s / 4), (cx + s / 4, cy2 + s / 10, s / 5)];
+        for (px, py, r) in parts {
+            self.circle(px, py, r, ink.black);
+        }
+        self.rect(cx - s / 4, cy2 + s / 10 - s / 5, s / 2, s * 2 / 5, ink.black);
+        for (px, py, r) in parts {
+            self.circle(px, py, r - st, ink.white);
+        }
+        self.rect(cx - s / 4, cy2 + s / 10 - s / 5 + st, s / 2, s * 2 / 5 - 2 * st, ink.white);
+    }
+
+    /// The hourly strip: for each entry the hour on top, the symbol, the temperature below.
+    /// Centred in `w`; about 110 px tall from `y`.
+    fn hours(&mut self, hours: &[HourCast], x: f32, y: f32, w: f32, ink: &Inks) {
+        if hours.is_empty() {
+            return;
+        }
+        let col = w / hours.len() as f32;
+        let icon = (col * 0.5).min(44.0) as i32;
+        for (i, h) in hours.iter().enumerate() {
+            let cx = x + col * (i as f32 + 0.5);
+            let label = format!("{} Uhr", h.hour);
+            let lw = self.width(false, 20.0, &label);
+            self.text(false, 20.0, cx - lw / 2.0, y + 18.0, ink.black, &label);
+            self.sky(h.sky, (cx - icon as f32 / 2.0) as i32, (y + 26.0) as i32, icon, ink);
+            let t = format!("{}°", h.temp);
+            let tw = self.width(true, 26.0, &t);
+            self.text(true, 26.0, cx - tw / 2.0, y + 32.0 + icon as f32 + 28.0, ink.black, &t);
         }
     }
 
@@ -677,15 +748,21 @@ fn draw_quarter(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u3
     let morning = d.tomorrow.is_none();
     let school = d.kids.iter().any(|k| !k.lessons.is_empty());
 
-    // date and weather
-    let (ix, iy, iw) = tile(pen, ink, x, y, w, 150.0);
+    // date and weather, with the next hours underneath
+    let strip = if d.weather.hours.is_empty() { 0.0 } else { 118.0 };
+    let th = 150.0 + strip;
+    let (ix, iy, iw) = tile(pen, ink, x, y, w, th);
     pen.text_fit(true, 50.0, ix, iy + 48.0, iw - 150.0, ink.black, &short_date(d.date));
     let t = format!("{}°", d.weather.temp);
     let tw = pen.width(true, 44.0, &t);
     pen.text(true, 44.0, ix + iw - tw, iy + 46.0, ink.black, &t);
     pen.sky(d.weather.sky, (ix + iw - tw - 78.0) as i32, (iy - 6.0) as i32, 68, ink);
     pen.text_fit(false, 28.0, ix, iy + 100.0, iw, ink.black, &d.weather.line);
-    y += 150.0 + gap;
+    if strip > 0.0 {
+        pen.rect(ix as i32, (iy + 116.0) as i32, iw as i32, 2, ink.black);
+        pen.hours(&d.weather.hours, ix, iy + 122.0, iw, ink);
+    }
+    y += th + gap;
 
     if morning && school {
         // timetables: name, then the periods as blocks

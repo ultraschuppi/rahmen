@@ -525,6 +525,10 @@ pub async fn settings_put(State(st): State<Shared>, Json(mut s): Json<Settings>)
         st.db.event("info", "Darstellung geändert, Bilder werden neu vorbereitet", None);
     }
     if old.info != s.info {
+        if old.info.weather != s.info.weather {
+            // another place or model: the cached forecast is for the old one
+            st.db.cache_retain(sources::WEATHER, &[]);
+        }
         // new sources have no cache yet: fetch them now, in the background
         let st2 = st.clone();
         tokio::task::spawn_blocking(move || {

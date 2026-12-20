@@ -745,7 +745,13 @@ routes.infos = async () => {
         <div class="small">${info.weather.place ? `<b>${esc(info.weather.place)}</b> <span class="muted">(${info.weather.lat.toFixed(3)}, ${info.weather.lon.toFixed(3)})</span>` : '<span class="muted">Kein Ort gewählt.</span>'}</div>
         <div class="row"><input type="text" id="place" class="grow" placeholder="Ort suchen, z. B. Erlangen"><button id="geo">Suchen</button></div>
         <div class="list small" id="places">${places.map((p, i) => `<button class="spread" style="width:100%;text-align:left" data-place="${i}"><span>${esc(p.name)}<span class="muted"> · ${esc([p.region, p.country].filter(Boolean).join(', '))}</span></span><span class="muted">wählen</span></button>`).join('')}</div>
-        <p class="small muted">Vorhersage von Open-Meteo, ohne Konto.</p>
+        <label class="field">Wettermodell
+          <select id="wmodel">
+            <option value="dwd" ${info.weather.model === 'dwd' ? 'selected' : ''}>Deutscher Wetterdienst (ICON-D2 / ICON-EU)</option>
+            <option value="" ${info.weather.model !== 'dwd' ? 'selected' : ''}>Automatisch (Open-Meteo wählt das Modell)</option>
+          </select>
+        </label>
+        <p class="small muted">Abruf über Open-Meteo, ohne Konto. Die Kachel zeigt Tageshöchstwert und eine Zeile zum Regen, darunter die nächsten Stunden mit Symbol und Temperatur.</p>
       </section>
       <section class="card"><h2>Kalender</h2>
         ${info.calendars.map((c, i) => `<div class="stack" style="gap:6px"><div class="row"><input type="text" data-c="name" data-i="${i}" value="${esc(c.name)}" placeholder="Name, z. B. Tim" style="max-width:130px"><input type="url" class="grow" data-c="url" data-i="${i}" value="${esc(c.url)}" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics"><button class="icon" data-cdel="${i}" aria-label="Entfernen">✕</button></div></div>`).join('')}
@@ -769,8 +775,9 @@ routes.infos = async () => {
     $('#place').onkeydown = (e) => { if (e.key === 'Enter') $('#geo').click(); };
     $$('[data-place]').forEach((b) => b.onclick = () => {
       const p = places[b.dataset.place];
-      info.weather = { place: [p.name, p.region].filter(Boolean).join(', '), lat: p.lat, lon: p.lon }; places = []; dirty = true; render();
+      info.weather = { ...info.weather, place: [p.name, p.region].filter(Boolean).join(', '), lat: p.lat, lon: p.lon }; places = []; dirty = true; render();
     });
+    $('#wmodel').onchange = (e) => { info.weather.model = e.target.value; touch(); };
     $$('[data-c]').forEach((i) => i.onchange = () => { info.calendars[i.dataset.i][i.dataset.c] = i.value.trim(); touch(); });
     $$('[data-cdel]').forEach((b) => b.onclick = () => { info.calendars.splice(b.dataset.cdel, 1); dirty = true; render(); });
     $('#cadd').onclick = () => { info.calendars.push({ name: '', url: '' }); dirty = true; render(); };
