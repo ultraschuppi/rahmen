@@ -63,9 +63,8 @@ impl<'a> Sched<'a> {
                 return DayInfo { kind: "holiday", label: Some(h.to_string()) };
             }
         }
-        let ds = d.format("%Y-%m-%d").to_string();
-        if let Some(v) = sc.vacations.iter().find(|v| v.from <= ds && ds <= v.to) {
-            return DayInfo { kind: "vacation", label: Some(if v.name.is_empty() { "Urlaub".into() } else { v.name.clone() }) };
+        if let Some(t) = self.s.info.trips.iter().find(|t| t.weekend && t.covers(d)) {
+            return DayInfo { kind: "vacation", label: Some(t.title()) };
         }
         if matches!(d.weekday(), Weekday::Sat | Weekday::Sun) {
             DayInfo { kind: "weekend", label: None }

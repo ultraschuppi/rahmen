@@ -109,3 +109,13 @@ Sitzungs-Cookie), `mod.rs` (Abrufplan, Cache-Tabelle `info_cache`, Cache → `Da
     erscheinen als Zeile, wenn sie dran sind.
   - Webcam-Bild des Skigebiets an leeren Tagen statt Foto (bergfex verlinkt Webcams).
   - Mehrere Urlaube zugleich zeigen, wenn zwei dicht hintereinander liegen; Countdown zu den Schulferien.
+
+## Web-App neu aufgeteilt (20.12.2026)
+- Tabs Jetzt, Programm, Bilder, Infos, Einstellungen (statt Zeitplan). Entwurf auf der Leinwand
+  „rahmen Web-App: neue Aufteilung“ (claude.ai, privat).
+- Eine Urlaubsliste statt zwei; Schalter „Tage wie Wochenende“ je Urlaub.
+- Protokoll zeigt 100 Einträge, Filter „Nur Probleme“; die Übersicht zählt nur Fehler. Die Warnung
+  `scheduledWake=ERR TypeMismatchError … refreshTime=` im Startbericht der Rahmen-App ist nur eine fehlschlagende
+  Diagnose-Abfrage, kein Weckproblem.
+- Drag-and-drop für mehrere Bilder. Offen: „Teilen → Bilderrahmen“ aus Android braucht die Web-App per HTTPS
+  (installierbare PWA mit share_target), etwa über Tailscale.

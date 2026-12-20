@@ -299,7 +299,9 @@ impl Db {
             .optional()
             .ok()
             .flatten();
-        v.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default()
+        let mut s: Settings = v.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+        s.migrate();
+        s
     }
     pub fn save_settings(&self, s: &Settings) -> Result<()> {
         self.set_kv("settings", &serde_json::to_string(s)?)

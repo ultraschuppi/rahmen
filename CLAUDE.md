@@ -42,7 +42,8 @@ cargo test --release           # 27 Tests + 2 ignorierte (echte bergfex-Seite, L
 - WebUntis: je Kind ein Login. Die Schule gibt Schülern nur den Klassenplan und nur den nächsten Schultag frei
   (JSON-RPC -7004 „no allowed date“, REST 403), daher tageweiser Klassenplan. Bei Untis-Fehlern zuerst an
   Freigaben der Schule denken, nicht an Zugangsdaten. Abruf um 06:00 reicht.
-- Urlaube: `info.trips` (Name, von–bis, Ort, Skigebiete); der laufende oder nächste steht mit Countdown,
+- Urlaube: `info.trips` (Name, von–bis, Ort, Skigebiete, `weekend` = Tage nach Wochenendplan); der laufende
+  oder nächste steht mit Countdown,
   Wetter am Ziel (16 Tage, Cache-Key `trip-…`) und Schnee unten in der Wetterkachel (`TripView`).
 - Skigebiete: `info.ski` ist eine Liste, per Namenssuche (`POST /api/info/ski-search`) aus den
   bergfex-Länderseiten der Schneeberichte (AT, DE, CH, Südtirol, IT, FR; Index einmal täglich im Cache).
@@ -84,3 +85,12 @@ die Kachelspalte (`draw_quarter`) und ins Overlay (`render_overlay`). Rahmen hä
 - Erst Daten und Funktion, dann Feinschliff; Vorschaubilder zeigen statt lange beschreiben.
 - Selbstständig arbeiten, nicht nachfragen, außer bei echten Weichen.
 - Erweiterungsideen stehen in docs/ERWEITERUNGSIDEEN.md.
+
+## Web-App (web/app.js, Stand 20.12.2026)
+
+Fünf Tabs: Jetzt, Programm, Bilder, Infos, Einstellungen. Infos (`#/infos`) und Einstellungen (`#/einstellungen`)
+sind Übersichten mit je einer Zeile pro Bereich; Unterseiten `#/infos/wetter|urlaube|ski|kalender|schule` und
+`#/zeitplan`, `#/rahmen`, `#/farben`, `#/app`, `#/protokoll`. Seiten, die Einstellungen ändern, laufen über
+`settingsPage()` (eigenes Speichern, zeichnet nach jedem Speichern mit der Antwort des Servers neu).
+`schedule.vacations` gibt es nur noch für alte Daten: `Settings::migrate` macht beim Laden Urlaube daraus.
+Bilder lassen sich auf jede Seite ziehen (mehrere auf einmal). Nach einem Umbau die Seite im Browser neu laden.

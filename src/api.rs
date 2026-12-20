@@ -130,6 +130,7 @@ pub async fn state(State(st): State<Shared>) -> R {
         };
         let pkg = library::package(&st2.paths);
         let port = st2.port;
+        let trip = sources::trip_view(&st2.db, &sc.s, sc.date_of(t));
         json!({
             "now": t,
             "current": cur, "next": next,
@@ -141,6 +142,7 @@ pub async fn state(State(st): State<Shared>) -> R {
             "battery_estimate": battery_estimate(&sc.s),
             "package": pkg.map(|p| json!({"version": p.version, "package_id": p.package_id, "size": p.size})),
             "server_url": local_ip().map(|ip| format!("http://{ip}:{port}")),
+            "trip": trip,
         })
     })
     .await?;
@@ -542,14 +544,17 @@ pub async fn settings_put(State(st): State<Shared>, Json(mut s): Json<Settings>)
     }
     let old = st.db.settings();
     st.db.save_settings(&s)?;
-    if old.schedule != s.schedule {
+    // holidays that run as weekend move slots too
+    let weekend_days = |x: &Settings| x.info.trips.iter().filter(|t| t.weekend).map(|t| (t.from.clone(), t.to.clone())).collect::<Vec<_>>();
+    let trips_moved = weekend_days(&old) != weekend_days(&s);
+    if old.schedule != s.schedule || trips_moved {
         let (o, n) = (&old.schedule, &s.schedule);
         // only when the slot keys themselves change (not paused, not early_minutes)
         let slots_changed = o.weekday != n.weekday
             || o.weekend != n.weekend
             || o.holidays_as_weekend != n.holidays_as_weekend
             || o.state != n.state
-            || o.vacations != n.vacations
+            || trips_moved
             || o.timezone != n.timezone;
         if slots_changed {
             // drop chosen-but-not-pinned future slots: their times may not exist any more

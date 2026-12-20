@@ -61,9 +61,31 @@ function batteryIcon(pct) {
 // -- upload (button, and the hidden input shared by all screens) ------------------
 const uploadInput = $('#upload');
 function pickFiles() { uploadInput.value = ''; uploadInput.click(); }
-uploadInput.addEventListener('change', async () => {
-  const files = [...uploadInput.files];
+uploadInput.addEventListener('change', () => uploadFiles([...uploadInput.files]));
+
+// drag and drop: any number of pictures anywhere on the page (from a computer)
+{
+  let depth = 0;
+  const isFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+  const show = (on) => document.body.classList.toggle('dropping', on);
+  document.addEventListener('dragenter', (e) => { if (!isFiles(e)) return; e.preventDefault(); depth++; show(true); });
+  document.addEventListener('dragover', (e) => { if (isFiles(e)) e.preventDefault(); });
+  document.addEventListener('dragleave', (e) => { if (!isFiles(e)) return; depth = Math.max(0, depth - 1); if (!depth) show(false); });
+  document.addEventListener('drop', (e) => {
+    if (!isFiles(e)) return;
+    e.preventDefault(); depth = 0; show(false);
+    const files = [...e.dataTransfer.files].filter((f) => f.type.startsWith('image/') || /\.(jpe?g|png|heic|heif|webp|gif|tiff?)$/i.test(f.name));
+    if (files.length) uploadFiles(files); else toast('Keine Bilder dabei.');
+  });
+}
+
+async function uploadFiles(files) {
   if (!files.length) return;
+  // the first upload on this device asks once who is adding (shown with the pictures)
+  if (localStorage.getItem('rahmen.who') === null) {
+    const who = prompt('Wer bist du? Steht bei deinen Bildern (leer lassen geht auch).', '');
+    localStorage.setItem('rahmen.who', (who || '').trim());
+  }
   const by = localStorage.getItem('rahmen.who') || '';
   let added = [], existing = 0, errors = [];
   toast(`Lade ${files.length} ${files.length === 1 ? 'Bild' : 'Bilder'} hoch …`, 60000);
@@ -82,7 +104,7 @@ uploadInput.addEventListener('change', async () => {
   // new pictures go straight to their cutout suggestions
   if (added.length) location.hash = '#/ausschnitte?ids=' + added.join(',');
   else route();
-});
+}
 
 /** "3 Bilder hinzugefügt, 1 schon vorhanden, 2 nicht" */
 function uploadSummary(added, existing, failed) {
@@ -100,7 +122,7 @@ async function route() {
   const [pathPart, query] = hash.split('?');
   const [name, arg] = pathPart.split('/');
   const params = new URLSearchParams(query || '');
-  const tab = { bild: 'bilder', ausschnitte: 'bilder', rahmen: 'zeitplan', protokoll: 'zeitplan' }[name] || name;
+  const tab = { bild: 'bilder', ausschnitte: 'bilder', zeitplan: 'einstellungen', rahmen: 'einstellungen', farben: 'einstellungen', app: 'einstellungen', protokoll: 'einstellungen' }[name] || name;
   $$('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
   const fn = routes[name] || routes.jetzt;
   const key = hash;
@@ -164,14 +186,18 @@ routes.jetzt = async () => {
   view.innerHTML = `
     <div class="spread"><div><div class="small muted">${esc(today)}</div><h1>Bilderrahmen</h1></div>${batt}</div>
     ${pending}
-    ${s.paused ? '<div class="warn">Der Wechsel ist pausiert. Das Bild bleibt, bis du ihn im Zeitplan wieder einschaltest.</div>' : ''}
-    ${s.test_pattern ? '<div class="warn">Der Rahmen bekommt gerade das Testbild. Ausschalten unter Zeitplan › Rahmen.</div>' : ''}
+    ${s.paused ? '<div class="warn">Der Wechsel ist pausiert. Das Bild bleibt, bis du ihn unter <a href="#/einstellungen">Einstellungen</a> wieder einschaltest.</div>' : ''}
+    ${s.test_pattern ? '<div class="warn">Der Rahmen bekommt gerade das Testbild. Ausschalten unter <a href="#/rahmen">Einstellungen › Rahmen</a>.</div>' : ''}
     <section class="card" style="align-items:center">
       <div class="spread" style="align-self:stretch"><b class="small">Jetzt auf dem Rahmen</b><span class="small muted">${shownSince}</span></div>
       <div class="frame ${portrait ? 'portrait' : 'landscape'}">${curImg}</div>
       <p class="small muted" style="text-align:center">So etwa sieht er aus: gerechnet mit den echten Tintenfarben.</p>
     </section>
     ${nextCard}
+    ${s.trip ? `<a class="card tight" href="#/infos/urlaube" style="text-decoration:none;color:inherit">
+      <div class="spread"><b>${esc(s.trip.title)}</b><b style="color:var(--accent)">${esc(s.trip.when)}</b></div>
+      ${s.trip.weather ? `<div class="small muted">${esc(s.trip.weather[1])}</div>` : ''}
+      ${(s.trip.ski || []).map(([n, l]) => `<div class="small"><b>${esc(n)}</b> <span class="muted">${esc(l)}</span></div>`).join('')}</a>` : ''}
     ${setup}
     <div class="row">
       <button class="primary big" id="add">＋ Bilder hinzufügen</button>
@@ -195,7 +221,7 @@ routes.programm = async () => {
   let html = `<div class="spread"><h1>Programm</h1></div>
     <p class="small muted">Die nächsten 7 Tage. <b>↻</b> wählt ein anderes Bild, <b>📌</b> hält eins fest. Antippen, um selbst zu wählen.</p>`;
   if (p.paused) html += '<div class="warn">Pausiert: Der Rahmen behält sein Bild.</div>';
-  if (!p.days.length) html += '<div class="hint">Keine Termine. Lege im Zeitplan Uhrzeiten an.</div>';
+  if (!p.days.length) html += '<div class="hint">Keine Termine. Lege unter <a href="#/zeitplan">Einstellungen › Zeitplan</a> Uhrzeiten an.</div>';
   for (const d of p.days) {
     const badge = d.kind !== 'weekday' ? `<span class="badge ${d.kind === 'weekend' ? '' : 'blue'}">${esc(d.label || kinds[d.kind])}</span>` : '';
     html += `<section class="day"><div class="row"><h2>${esc(d.day)}</h2>${badge}</div>`;
@@ -320,6 +346,7 @@ routes.bilder = async (_arg, params) => {
   }[v];
   view.innerHTML = `
     <div class="spread"><h1>Bilder</h1><button class="primary" id="add">＋ Hinzufügen</button></div>
+    <p class="small muted drop-hint">Oder Bilder einfach auf diese Seite ziehen, gern viele auf einmal.</p>
     <div class="chips">${chips}</div>
     ${waiting ? `<a class="hint spread" href="#/ausschnitte"><span>${waiting} ${waiting === 1 ? 'Bild wartet' : 'Bilder warten'} auf Ausschnitte</span><b>Auswählen ›</b></a>` : ''}
     ${photos.length ? `<p class="small muted">${photos.length} ${photos.length === 1 ? 'Bild' : 'Bilder'}</p>` : `<p class="hint">${empty}</p>`}
@@ -456,29 +483,112 @@ routes.bild = async (id, params) => {
   render();
 };
 
-// -- Zeitplan ---------------------------------------------------------------------
-routes.zeitplan = async () => {
-  const data = await api('/api/settings');
-  const s = data.settings;
-  let dirty = false;
-
-  const slotRows = (which) => s.schedule[which].map((sl, i) => `
-    <div class="row"><input type="time" value="${sl.time}" data-w="${which}" data-i="${i}">
-      <span class="grow"></span><button class="icon" data-del="${which}" data-i="${i}" aria-label="Entfernen">✕</button></div>`).join('');
-
-  const est = () => {
-    const per = s.schedule.weekday.length * 5 + s.schedule.weekend.length * 2;
-    const pd = per / 7 * 1.15 + 0.5;
-    return { per, weeks: 90 / pd / 7 };
-  };
-
-  const render = () => {
-    const e = est();
+// -- settings pages: shared frame ---------------------------------------------------
+/**
+ * A page that edits part of the settings: back link, title, its own Speichern.
+ * `body(ctx)` returns the HTML, `wire(ctx)` sets the handlers; both run again on every
+ * render, so handlers always see the current `ctx.s` (after a save it is the server's copy).
+ * ctx: s (settings), data (the whole GET reply), touch() marks dirty, redraw() marks dirty
+ * and draws again, draw() only draws again, status (info sources, when `status` is set).
+ */
+async function settingsPage({ back, backLabel, title, intro = '', body, wire = () => {}, status = false, savedMsg = 'Gespeichert.' }) {
+  const [data, st] = await Promise.all([api('/api/settings'), status ? api('/api/info/status') : null]);
+  const ctx = { data, s: data.settings, status: st ? st.sources : [], dirty: false };
+  ctx.touch = () => { ctx.dirty = true; const b = $('#save'); if (b) b.disabled = false; };
+  ctx.redraw = () => { ctx.dirty = true; draw(); };
+  ctx.draw = () => draw();
+  const draw = () => {
+    const y = window.scrollY;
+    const rows = status ? ctx.status.filter((x) => status(x, ctx)) : [];
     view.innerHTML = `
-      <div class="spread"><h1>Zeitplan</h1><button class="primary" id="save" ${dirty ? '' : 'disabled'}>Speichern</button></div>
+      <div class="spread"><a href="${back}" class="btn">‹ ${backLabel}</a><button class="primary" id="save" ${ctx.dirty ? '' : 'disabled'}>Speichern</button></div>
+      <h1>${title}</h1>
+      ${intro ? `<p class="small muted">${intro}</p>` : ''}
+      ${rows.length ? `<section class="card tight list">${rows.map(srcLine).join('')}</section>` : ''}
+      ${body(ctx)}`;
+    wire(ctx);
+    $('#save').onclick = async () => {
+      const b = $('#save'); b.disabled = true;
+      try {
+        const r = await api('/api/settings', { method: 'PUT', json: ctx.s });
+        ctx.s = r.settings; ctx.dirty = false; toast(savedMsg); draw();
+        if (status) setTimeout(async () => { try { ctx.status = (await api('/api/info/status')).sources; if (!ctx.dirty) draw(); } catch (_) {} }, 4000);
+      } catch (e) { fail(e); b.disabled = false; }
+    };
+    window.scrollTo(0, y);
+  };
+  draw();
+}
+
+/** One information source as a status line: name, when fetched, summary, error. */
+function srcLine(x) {
+  const when = x.ok_at ? `geholt ${ago(x.ok_at)}` : 'noch nicht geholt';
+  return `<div><div class="spread"><b>${esc(x.label)}</b><span class="small muted">${when}</span></div>
+    ${x.summary ? `<div class="small">${esc(x.summary)}</div>` : ''}
+    ${x.error ? `<div class="small" style="color:var(--red)">${esc(x.error)}</div>` : ''}</div>`;
+}
+
+/** A row of a hub page: dot, title, one line of state, ›. */
+function hubRow(href, title, line, state) {
+  const dot = { ok: 'var(--green)', bad: 'var(--red)', off: '#C9C4B8' }[state] || 'transparent';
+  return `<a href="${href}" class="hubrow"><span class="dot" style="background:${dot}"></span>
+    <span class="grow"><b>${esc(title)}</b><br><span class="small ${state === 'bad' ? '' : 'muted'}" ${state === 'bad' ? 'style="color:var(--red)"' : ''}>${esc(line)}</span></span><span class="muted" aria-hidden="true">›</span></a>`;
+}
+
+// -- Einstellungen (Übersicht) -------------------------------------------------------
+routes.einstellungen = async () => {
+  const [st, data, log] = await Promise.all([api('/api/state'), api('/api/settings'), api('/api/log')]);
+  const s = data.settings;
+  const panel = st.panel;
+  const mount = (data.mounts.find((m) => m.id === s.display.mount) || {}).label || s.display.mount;
+  const day = Date.now() / 1000 - 86400;
+  const problems = log.events.filter((e) => e.level === 'error' && e.at > day).length;
+  let html = `<h1>Einstellungen</h1>`;
+  for (const d of st.pending) {
+    html += `<div class="warn stack"><div><b>Ein Rahmen meldet sich</b><br><span class="small">${esc(d.device_id)} · ${esc(d.mac || '')}</span></div><button class="primary" data-approve="${esc(d.device_id)}">Verbinden</button></div>`;
+  }
+  html += `<section class="card tight stack">`;
+  if (panel) {
+    const d = panel.device;
+    html += `<div class="spread"><b>${esc(d.name || d.device_id)}</b>${panel.battery != null ? `<span class="pill">${batteryIcon(panel.battery)} ${Math.round(panel.battery)} %${panel.charging ? ' · lädt' : ''}</span>` : ''}</div>
+      <div class="small muted">Zuletzt gemeldet ${d.last_seen ? ago(d.last_seen) : '–'}${d.next_wake ? ` · wacht ${when(d.next_wake)} auf` : ''}</div>
+      ${panel.missed_wake ? `<div class="warn">Zur geplanten Weckzeit ${when(d.next_wake)} hat sich der Rahmen nicht gemeldet. Prüfe WLAN und Strom von Rahmen und Server; ein kurzer Druck auf die Taste am Rahmen weckt ihn.</div>` : ''}`;
+  } else {
+    html += `<a href="#/rahmen" class="spread" style="text-decoration:none;color:inherit"><span><b>Noch kein Rahmen verbunden</b><br><span class="small muted">So richtest du ihn ein</span></span><span aria-hidden="true">›</span></a>`;
+  }
+  html += `<label class="switch" style="border-top:1px solid var(--line);padding-top:10px"><span>Wechsel pausieren<br><span class="small muted">Das Bild bleibt, der Rahmen wacht nur einmal am Tag kurz auf.</span></span><input type="checkbox" id="pause" ${s.schedule.paused ? 'checked' : ''}></label>
+    </section>`;
+  const times = (l) => l.map((x) => x.time).join(', ') || 'keine';
+  html += `<section class="card hub">
+      ${hubRow('#/zeitplan', 'Zeitplan', `werktags ${times(s.schedule.weekday)} · Wochenende ${times(s.schedule.weekend)}`)}
+      ${hubRow('#/rahmen', 'Rahmen', `${mount}${s.display.test_pattern ? ' · Testbild an' : ''}`)}
+      ${hubRow('#/farben', 'Bild und Farben', `Rand ${s.display.background === 'black' ? 'schwarz' : 'weiß'} · zuschneiden bis ${Math.round(s.display.auto_crop_limit * 100)} %`)}
+      ${hubRow('#/app', 'Rahmen-App', st.package ? `Version ${st.package.version}` : 'noch keine hochgeladen')}
+      ${hubRow('#/protokoll', 'Protokoll', problems ? `${problems} Fehler in den letzten 24 Stunden` : 'keine Fehler in den letzten 24 Stunden', problems ? 'bad' : '')}
+    </section>
+    <label class="field">Dein Name (steht bei deinen Bildern)<input type="text" id="who" value="${esc(localStorage.getItem('rahmen.who') || '')}" placeholder="z. B. Anna"></label>`;
+  view.innerHTML = html;
+  $('#pause').onchange = async (e) => {
+    s.schedule.paused = e.target.checked;
+    try { await api('/api/settings', { method: 'PUT', json: s }); toast(s.schedule.paused ? 'Pausiert' : 'Wechsel läuft wieder'); } catch (err) { fail(err); e.target.checked = !e.target.checked; }
+  };
+  $('#who').onchange = (e) => { localStorage.setItem('rahmen.who', e.target.value.trim()); toast('Gemerkt'); };
+  $$('[data-approve]').forEach((b) => b.onclick = async () => { await api(`/api/panels/${b.dataset.approve}/approve`, { method: 'POST' }); toast('Verbunden'); route(); });
+};
+
+// -- Zeitplan ---------------------------------------------------------------------
+routes.zeitplan = () => settingsPage({
+  back: '#/einstellungen', backLabel: 'Einstellungen', title: 'Zeitplan', savedMsg: 'Gespeichert. Gilt ab dem nächsten Aufwachen.',
+  body: ({ s, data }) => {
+    const per = s.schedule.weekday.length * 5 + s.schedule.weekend.length * 2;
+    const weeks = 90 / (per / 7 * 1.15 + 0.5) / 7;
+    const slotRows = (which) => s.schedule[which].map((sl, i) => `
+      <div class="row"><input type="time" value="${sl.time}" data-w="${which}" data-i="${i}">
+        <span class="grow small muted">${i === 0 && sl.info ? 'mit Infos' : ''}</span><button class="icon" data-del="${which}" data-i="${i}" aria-label="Entfernen">✕</button></div>`).join('');
+    return `
       <section class="card tight">
-        <div class="spread"><b>${e.per} Wechsel pro Woche</b><span class="muted">≈ ${e.weeks.toFixed(e.weeks < 10 ? 1 : 0)} Wochen Akku</span></div>
-        <div class="bar"><span style="width:${Math.min(100, e.weeks / 8 * 100)}%"></span></div>
+        <div class="spread"><b>${per} Wechsel pro Woche</b><span class="muted">≈ ${weeks.toFixed(weeks < 10 ? 1 : 0)} Wochen Akku</span></div>
+        <div class="bar"><span style="width:${Math.min(100, weeks / 8 * 100)}%"></span></div>
         <p class="small muted">Jedes Aufwachen kostet gut 1 % Akku, egal wie viel sich ändert.</p>
       </section>
       <section class="card"><h2>Werktags</h2>${slotRows('weekday')}<button data-add="weekday">＋ Uhrzeit</button></section>
@@ -486,51 +596,30 @@ routes.zeitplan = async () => {
       <section class="card">
         <label class="switch"><span>Feiertage wie Wochenende</span><input type="checkbox" id="hol" ${s.schedule.holidays_as_weekend ? 'checked' : ''}></label>
         <label class="field">Bundesland<select id="state">${data.states.map((x) => `<option value="${x.id}" ${x.id === s.schedule.state ? 'selected' : ''}>${x.label}</option>`).join('')}</select></label>
-      </section>
-      <section class="card"><h2>Urlaub</h2><p class="small muted">Tage im Urlaub laufen wie Wochenende.</p>
-        ${s.schedule.vacations.map((v, i) => `<div class="row"><input type="date" value="${v.from}" data-vf="${i}"><span>–</span><input type="date" value="${v.to}" data-vt="${i}"><button class="icon" data-vdel="${i}" aria-label="Entfernen">✕</button></div>`).join('')}
-        <button id="vadd">＋ Zeitraum</button></section>
-      <section class="card">
-        <label class="switch"><span>Wechsel pausieren<br><span class="small muted">Das aktuelle Bild bleibt. Der Rahmen wacht nur einmal am Tag kurz auf.</span></span><input type="checkbox" id="pause" ${s.schedule.paused ? 'checked' : ''}></label>
-      </section>
-      <section class="card tight list">
-        <a href="#/rahmen" class="spread" style="text-decoration:none;color:inherit"><span>Rahmen, Ausrichtung & App</span><span class="muted">›</span></a>
-        <a href="#/infos" class="spread" style="text-decoration:none;color:inherit"><span>Informationen: Untis, Kalender, Wetter, Urlaube</span><span class="muted">›</span></a>
-        <a href="#/protokoll" class="spread" style="text-decoration:none;color:inherit"><span>Protokoll</span><span class="muted">›</span></a>
-      </section>
-      <section class="card tight stack">
-        <label class="field">Wer bist du? (steht bei deinen Bildern)<input type="text" id="who" value="${esc(localStorage.getItem('rahmen.who') || '')}" placeholder="z. B. Anna"></label>
+        <p class="small muted">Urlaubstage kommen aus <a href="#/infos/urlaube">Infos › Urlaube</a>: dort je Urlaub der Schalter „Tage wie Wochenende“.</p>
       </section>`;
-    const touch = () => { dirty = true; $('#save').disabled = false; };
-    $$('input[type=time]').forEach((i) => i.onchange = () => { s.schedule[i.dataset.w][i.dataset.i].time = i.value; touch(); });
-    $$('[data-del]').forEach((b) => b.onclick = () => { s.schedule[b.dataset.del].splice(b.dataset.i, 1); dirty = true; render(); });
+  },
+  wire: (ctx) => {
+    const sc = ctx.s.schedule;
+    $$('input[type=time]').forEach((i) => i.onchange = () => { sc[i.dataset.w][i.dataset.i].time = i.value; ctx.touch(); });
+    $$('[data-del]').forEach((b) => b.onclick = () => { sc[b.dataset.del].splice(b.dataset.i, 1); ctx.redraw(); });
     $$('[data-add]').forEach((b) => b.onclick = () => {
-      const list = s.schedule[b.dataset.add];
+      const list = sc[b.dataset.add];
       const last = list.length ? list[list.length - 1].time : '07:00';
       const h = Math.min(22, Number(last.split(':')[0]) + 4);
-      list.push({ time: `${String(h).padStart(2, '0')}:00`, info: false }); dirty = true; render();
+      list.push({ time: `${String(h).padStart(2, '0')}:00`, info: false }); ctx.redraw();
     });
-    $('#hol').onchange = (e) => { s.schedule.holidays_as_weekend = e.target.checked; touch(); };
-    $('#state').onchange = (e) => { s.schedule.state = e.target.value; touch(); };
-    $('#pause').onchange = (e) => { s.schedule.paused = e.target.checked; touch(); };
-    $$('[data-vf]').forEach((i) => i.onchange = () => { s.schedule.vacations[i.dataset.vf].from = i.value; touch(); });
-    $$('[data-vt]').forEach((i) => i.onchange = () => { s.schedule.vacations[i.dataset.vt].to = i.value; touch(); });
-    $$('[data-vdel]').forEach((b) => b.onclick = () => { s.schedule.vacations.splice(b.dataset.vdel, 1); dirty = true; render(); });
-    $('#vadd').onclick = () => { const t = localDate(new Date()); s.schedule.vacations.push({ from: t, to: t, name: '' }); dirty = true; render(); };
-    $('#who').onchange = (e) => { localStorage.setItem('rahmen.who', e.target.value.trim()); toast('Gemerkt'); };
-    $('#save').onclick = async () => {
-      try { await api('/api/settings', { method: 'PUT', json: s }); dirty = false; toast('Gespeichert. Gilt ab dem nächsten Aufwachen.'); render(); } catch (e) { fail(e); }
-    };
-  };
-  render();
-};
+    $('#hol').onchange = (e) => { sc.holidays_as_weekend = e.target.checked; ctx.touch(); };
+    $('#state').onchange = (e) => { sc.state = e.target.value; ctx.touch(); };
+  },
+});
 
 // -- Rahmen -----------------------------------------------------------------------
 routes.rahmen = async () => {
   const [st, data] = await Promise.all([api('/api/state'), api('/api/settings')]);
   const s = data.settings;
   const panel = st.panel;
-  let html = `<div class="spread"><a href="#/zeitplan" class="btn">‹ Zeitplan</a></div><h1>Rahmen</h1>`;
+  let html = `<div class="spread"><a href="#/einstellungen" class="btn">‹ Einstellungen</a><button class="primary" id="save" disabled>Speichern</button></div><h1>Rahmen</h1>`;
   for (const d of st.pending) {
     html += `<div class="warn stack"><div><b>Ein Rahmen meldet sich</b><br><span class="small">${esc(d.device_id)} · ${esc(d.mac || '')}</span></div><button class="primary" data-approve="${esc(d.device_id)}">Verbinden</button></div>`;
   }
@@ -538,45 +627,19 @@ routes.rahmen = async () => {
     const d = panel.device;
     html += `<section class="card"><div class="spread"><h2>${esc(d.name || d.device_id)}</h2>${panel.battery != null ? `<span class="pill">${batteryIcon(panel.battery)} ${Math.round(panel.battery)} %${panel.charging ? ' · lädt' : ''}</span>` : ''}</div>
       <div class="small muted">Zuletzt gemeldet ${d.last_seen ? ago(d.last_seen) : '–'}${d.next_wake ? ` · nächstes Aufwachen ${when(d.next_wake)}` : ''}<br>${esc(d.ip || '')} · App ${esc(d.fw_version || '?')} · ${esc(d.mac || '')}</div>
-      ${panel.missed_wake ? `<div class="warn">Zur geplanten Weckzeit ${when(d.next_wake)} hat sich der Rahmen nicht gemeldet. Prüfe WLAN und Strom von Rahmen und Server; ein kurzer Druck auf die Taste am Rahmen weckt ihn.</div>` : ``}
       <div class="row"><button id="rename">Umbenennen</button><button class="danger" data-forget="${esc(d.device_id)}">Entfernen</button></div></section>`;
+  } else {
+    html += `<div class="hint">Noch kein Rahmen verbunden. Unter <a href="#/app">Einstellungen › Rahmen-App</a> steht, was im Rahmen einzutragen ist; meldet er sich, erscheint er hier zum Verbinden.</div>`;
   }
   html += `<section class="card"><h2>Ausrichtung</h2>
       <label class="field">So hängt der Rahmen<select id="mount">${data.mounts.map((m) => `<option value="${m.id}" ${m.id === s.display.mount ? 'selected' : ''}>${m.label}</option>`).join('')}</select></label>
       <label class="switch"><span>Testbild senden<br><span class="small muted">Der Pfeil muss an der Wand nach oben zeigen.</span></span><input type="checkbox" id="test" ${s.display.test_pattern ? 'checked' : ''}></label>
       ${s.display.test_pattern ? `<div class="frame ${s.display.mount.startsWith('portrait') ? 'portrait' : 'landscape'}"><img src="/test-pattern?t=${Date.now()}" alt="Testbild"></div>` : ''}
-    </section>
-    <section class="card"><h2>Darstellung</h2>
-      <label class="field">Informationen neben dem Bild<select id="infol">${[['auto', 'Automatisch: die Spalte, wenn es etwas zu zeigen gibt, sonst nur das Bild mit dem Wetter'], ['none', 'Nie, nur das Bild'], ['quarter', 'Immer die Spalte']].map(([k, l]) => `<option value="${k}" ${k === (['none', 'quarter'].includes(s.display.info_layout) ? s.display.info_layout : 'auto') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-      <p class="small muted">Die Quellen (Untis, Kalender, Wetter) stehen unter Zeitplan › Informationen. Nur für quer hängende Rahmen.</p>
-      <label class="field">Rand um ganze Bilder<select id="bg"><option value="white" ${s.display.background === 'white' ? 'selected' : ''}>Weiß</option><option value="black" ${s.display.background === 'black' ? 'selected' : ''}>Schwarz</option></select></label>
-      <label class="field">Automatisch zuschneiden, solange höchstens <b id="limv">${Math.round(s.display.auto_crop_limit * 100)} %</b> fehlen<input type="range" id="lim" min="0" max="60" value="${Math.round(s.display.auto_crop_limit * 100)}"></label>
-      <details><summary class="small">Farben feinstellen</summary><div class="stack" style="margin-top:10px">
-        ${[['saturation', 'Sättigung', 0.5, 2.5], ['contrast', 'Kontrast', 0.5, 2], ['exposure', 'Helligkeit', 0.6, 1.6], ['scurve', 'S-Kurve', 0, 1], ['sharpen', 'Schärfe', 0, 2]]
-          .map(([k, l, a, b]) => `<label class="field">${l} <b data-tv="${k}">${s.tone[k].toFixed(2)}</b><input type="range" data-tone="${k}" min="${a}" max="${b}" step="0.05" value="${s.tone[k]}"></label>`).join('')}
-        <label class="switch"><span>Rastern (Dithering)</span><input type="checkbox" id="dither" ${s.tone.dither !== 'none' ? 'checked' : ''}></label>
-      </div></details>
-      <button class="primary" id="save" disabled>Speichern</button>
-    </section>
-    <section class="card"><h2>Rahmen-App</h2>
-      ${st.package ? `<p>Bereit: <b>${esc(st.package.package_id)}</b> Version ${esc(st.package.version)}</p>` : '<p class="muted">Noch keine App hochgeladen.</p>'}
-      ${st.server_url ? `<p class="small">Im Rahmen unter <i>Inhaltsquelle › Benutzerdefiniert</i> eintragen:<br><code>${esc(st.server_url)}/install</code></p>` : ''}
-      <p class="small muted">Diese Adresse darf sich später nicht mehr ändern, sonst verliert der Rahmen seine Verbindung. Am besten bekommt der Server im Router eine feste IP.</p>
-      <label class="btn">.wgt hochladen<input type="file" id="wgt" accept=".wgt" hidden></label>
-    </section>
-    ${st.server_url ? `<p class="small muted">Diese App: <code>${esc(st.server_url)}</code></p>` : ''}`;
+    </section>`;
   view.innerHTML = html;
-
-  const save = $('#save');
-  const touch = () => { save.disabled = false; };
-  $('#mount').onchange = (e) => { s.display.mount = e.target.value; touch(); };
-  $('#bg').onchange = (e) => { s.display.background = e.target.value; touch(); };
-  $('#infol').onchange = (e) => { s.display.info_layout = e.target.value; touch(); };
-  $('#lim').oninput = (e) => { s.display.auto_crop_limit = e.target.value / 100; $('#limv').textContent = e.target.value + ' %'; touch(); };
-  $$('[data-tone]').forEach((r) => r.oninput = () => { s.tone[r.dataset.tone] = Number(r.value); $(`[data-tv=${r.dataset.tone}]`).textContent = Number(r.value).toFixed(2); touch(); });
-  $('#dither').onchange = (e) => { s.tone.dither = e.target.checked ? 'floyd' : 'none'; touch(); };
-  $('#test').onchange = async (e) => { s.display.test_pattern = e.target.checked; await api('/api/settings', { method: 'PUT', json: s }); routes.rahmen(); };
-  save.onclick = async () => { try { await api('/api/settings', { method: 'PUT', json: s }); toast('Gespeichert. Die Bilder werden neu berechnet.'); routes.rahmen(); } catch (e) { fail(e); } };
+  $('#mount').onchange = (e) => { s.display.mount = e.target.value; $('#save').disabled = false; };
+  $('#save').onclick = async () => { try { await api('/api/settings', { method: 'PUT', json: s }); toast('Gespeichert. Die Bilder werden neu berechnet.'); routes.rahmen(); } catch (e) { fail(e); } };
+  $('#test').onchange = async (e) => { s.display.test_pattern = e.target.checked; try { await api('/api/settings', { method: 'PUT', json: s }); } catch (err) { fail(err); } routes.rahmen(); };
   $$('[data-approve]').forEach((b) => b.onclick = async () => { await api(`/api/panels/${b.dataset.approve}/approve`, { method: 'POST' }); toast('Verbunden'); routes.rahmen(); });
   $$('[data-forget]').forEach((b) => b.onclick = async () => {
     if (!confirm('Rahmen entfernen? Er muss sich danach neu verbinden.')) return;
@@ -588,20 +651,61 @@ routes.rahmen = async () => {
     if (name == null) return;
     await api(`/api/panels/${panel.device.device_id}/rename`, { method: 'POST', json: { name } }); routes.rahmen();
   };
+};
+
+// -- Bild und Farben ----------------------------------------------------------------
+routes.farben = () => settingsPage({
+  back: '#/einstellungen', backLabel: 'Einstellungen', title: 'Bild und Farben', savedMsg: 'Gespeichert. Die Bilder werden neu berechnet.',
+  body: ({ s }) => `
+    <section class="card">
+      <label class="field">Rand um ganze Bilder<select id="bg"><option value="white" ${s.display.background === 'white' ? 'selected' : ''}>Weiß</option><option value="black" ${s.display.background === 'black' ? 'selected' : ''}>Schwarz</option></select></label>
+      <label class="field">Automatisch zuschneiden, solange höchstens <b id="limv">${Math.round(s.display.auto_crop_limit * 100)} %</b> fehlen<input type="range" id="lim" min="0" max="60" value="${Math.round(s.display.auto_crop_limit * 100)}"></label>
+    </section>
+    <section class="card"><h2>Farben</h2>
+      ${[['saturation', 'Sättigung', 0.5, 2.5], ['contrast', 'Kontrast', 0.5, 2], ['exposure', 'Helligkeit', 0.6, 1.6], ['scurve', 'S-Kurve', 0, 1], ['sharpen', 'Schärfe', 0, 2]]
+        .map(([k, l, a, b]) => `<label class="field">${l} <b data-tv="${k}">${s.tone[k].toFixed(2)}</b><input type="range" data-tone="${k}" min="${a}" max="${b}" step="0.05" value="${s.tone[k]}"></label>`).join('')}
+      <label class="switch"><span>Rastern (Dithering)</span><input type="checkbox" id="dither" ${s.tone.dither !== 'none' ? 'checked' : ''}></label>
+    </section>`,
+  wire: (ctx) => {
+    const s = ctx.s;
+    $('#bg').onchange = (e) => { s.display.background = e.target.value; ctx.touch(); };
+    $('#lim').oninput = (e) => { s.display.auto_crop_limit = e.target.value / 100; $('#limv').textContent = e.target.value + ' %'; ctx.touch(); };
+    $$('[data-tone]').forEach((r) => r.oninput = () => { s.tone[r.dataset.tone] = Number(r.value); $(`[data-tv=${r.dataset.tone}]`).textContent = Number(r.value).toFixed(2); ctx.touch(); });
+    $('#dither').onchange = (e) => { s.tone.dither = e.target.checked ? 'floyd' : 'none'; ctx.touch(); };
+  },
+});
+
+// -- Rahmen-App ---------------------------------------------------------------------
+routes.app = async () => {
+  const st = await api('/api/state');
+  view.innerHTML = `<div class="spread"><a href="#/einstellungen" class="btn">‹ Einstellungen</a></div><h1>Rahmen-App</h1>
+    <section class="card">
+      ${st.package ? `<p>Bereit: <b>${esc(st.package.package_id)}</b> Version ${esc(st.package.version)}</p>` : '<p class="muted">Noch keine App hochgeladen.</p>'}
+      ${st.server_url ? `<p class="small">Im Rahmen unter <i>Inhaltsquelle › Benutzerdefiniert</i> eintragen:<br><code>${esc(st.server_url)}/install</code></p>` : ''}
+      <p class="small muted">Diese Adresse darf sich später nicht mehr ändern, sonst verliert der Rahmen seine Verbindung. Am besten bekommt der Server im Router eine feste IP.</p>
+      <label class="btn">.wgt hochladen<input type="file" id="wgt" accept=".wgt" hidden></label>
+    </section>
+    ${st.server_url ? `<p class="small muted">Diese Web-App: <code>${esc(st.server_url)}</code></p>` : ''}`;
   $('#wgt').onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
     const fd = new FormData(); fd.append('wgt', f, f.name);
-    try { const r = await api('/api/package', { method: 'POST', body: fd }); toast(`App ${r.version} bereit. Der Rahmen holt sie beim nächsten Aufwachen.`); routes.rahmen(); } catch (err) { fail(err); }
+    try { const r = await api('/api/package', { method: 'POST', body: fd }); toast(`App ${r.version} bereit. Der Rahmen holt sie beim nächsten Aufwachen.`); routes.app(); } catch (err) { fail(err); }
   };
 };
 
 // -- Protokoll --------------------------------------------------------------------
-routes.protokoll = async () => {
+routes.protokoll = async (_arg, params) => {
   const { events } = await api('/api/log');
-  view.innerHTML = `<div class="spread"><a href="#/zeitplan" class="btn">‹ Zeitplan</a></div><h1>Protokoll</h1>
-    <section class="card tight list small">${events.map((e) => `<div><span class="muted">${when(e.at)}</span>${e.level !== 'info' ? ` <span class="badge">${esc(e.level)}</span>` : ''}<br>${esc(e.msg)}</div>`).join('') || '<div class="muted">Leer.</div>'}</section>`;
+  const only = params.get('nur') === 'probleme';
+  const all = params.get('alle') === '1';
+  const list = events.filter((e) => !only || e.level !== 'info');
+  const shown = all ? list : list.slice(0, 100);
+  const q = (o) => '#/protokoll?' + new URLSearchParams({ ...(only ? { nur: 'probleme' } : {}), ...(all ? { alle: '1' } : {}), ...o }).toString();
+  view.innerHTML = `<div class="spread"><a href="#/einstellungen" class="btn">‹ Einstellungen</a></div><h1>Protokoll</h1>
+    <div class="row"><a class="btn chip ${only ? '' : 'on'}" href="#/protokoll">Alle</a><a class="btn chip ${only ? 'on' : ''}" href="#/protokoll?nur=probleme">Nur Probleme</a></div>
+    <section class="card tight list small">${shown.map((e) => `<div><span class="muted">${when(e.at)}</span>${e.level !== 'info' ? ` <span class="badge">${esc(e.level)}</span>` : ''}<br>${esc(e.msg)}</div>`).join('') || '<div class="muted">Nichts.</div>'}</section>
+    ${shown.length < list.length ? `<a class="btn" href="${q({ alle: '1' })}">Alle ${list.length} zeigen</a>` : ''}`;
 };
-
 
 // -- Ausschnitte (Vorschläge nach dem Hochladen) -----------------------------------
 // A crop shown with CSS only: the thumbnail as background, scaled and shifted to the window.
@@ -704,55 +808,280 @@ function ownCutout(p, fmt, after) {
   };
 }
 
-// -- Informationen (Wetter, Kalender, Untis) ---------------------------------------
-routes.infos = async () => {
-  const [data, status] = await Promise.all([api('/api/settings'), api('/api/info/status')]);
-  const s = data.settings;
-  const info = s.info;
-  let dirty = false;
-  let places = [];
-  let places2 = [];
-  let skihits = []; // ski resort search hits
-  const schools = {}; // kid index → school search hits
-  const tripPlaces = {}; // trip index → place search hits
-  const tripSki = {}; // trip index → ski resort search hits
-  info.trips = info.trips || [];
+// -- Infos (Übersicht und je Quelle eine Seite) --------------------------------------
+const placeHits = (hits, attr, i, label) => hits.map((p, j) => `<button class="spread hit" ${attr}="${i}" data-j="${j}"><span>${esc(p.name)}<span class="muted"> · ${esc([p.region, p.country].filter(Boolean).join(', '))}</span></span><span class="muted">${label}</span></button>`).join('');
+const skiHits = (hits, attr, i) => hits.map((r, j) => `<button class="spread hit" ${attr}="${i}" data-j="${j}"><span>${esc(r.name)}<span class="muted"> · ${esc(r.country)}</span></span><span class="muted">hinzufügen</span></button>`).join('');
+const placeName = (p) => [p.name, p.region].filter(Boolean).join(', ');
+const onEnter = (sel, btnFor) => $$(sel).forEach((inp) => inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); btnFor(inp).click(); } });
 
+routes.infos = async (arg) => {
+  if (arg && infoPages[arg]) return infoPages[arg]();
+  const [data, status, st] = await Promise.all([api('/api/settings'), api('/api/info/status'), api('/api/state')]);
+  const s = data.settings, info = s.info, src = status.sources;
+  const errs = (f) => src.filter(f).filter((x) => x.error);
+  const state = (configured, f) => !configured ? 'off' : errs(f).length ? 'bad' : 'ok';
+  const errLine = (f, fallback) => { const e = errs(f)[0]; return e ? `${e.label.split(' · ').pop()}: ${e.error}` : fallback; };
+  const fc = src.find((x) => x.key === 'forecast');
+  const wetter = !info.weather.place ? 'Kein Ort gewählt' : `${info.weather.place.split(',')[0]}${fc && fc.summary ? ' · ' + fc.summary : ''}${info.weather.place2 ? ' · zweiter Ort ' + info.weather.place2.split(',')[0] : ''}`;
+  const upcoming = (info.trips || []).filter((t) => (t.to || t.from) >= localDate(new Date()));
+  const urlaub = st.trip ? `${st.trip.title} · ${st.trip.when}${upcoming.length > 1 ? ` · ${upcoming.length} geplant` : ''}` : 'Keiner geplant';
+  const ski = (info.ski || []).length ? info.ski.map((r) => r.name.split(' - ')[0]).join(', ') : 'Keins, die Urlaube haben eigene';
+  const cals = info.calendars.filter((c) => c.url);
+  const kids = info.untis.kids.filter((k) => k.user);
+  const isSki = (x) => x.key.startsWith('ski-');
+  const preview = (when) => `/info-preview?layout=quarter&when=${when}&t=${Date.now()}`;
+  view.innerHTML = `
+    <div class="spread"><h1>Infos</h1><button id="refresh">Jetzt abrufen</button></div>
+    <section class="card tight stack">
+      <div class="spread"><b class="small">So sieht es heute aus</b>
+        <div class="seg"><button class="on" data-pv="morning">morgens</button><button data-pv="afternoon">nachmittags</button></div></div>
+      <div class="frame landscape"><img id="pv" src="${preview('morning')}" alt="Vorschau der Infos"></div>
+      <label class="field">Spalte neben dem Bild<select id="infol">${[['auto', 'Automatisch, wenn es etwas zu zeigen gibt'], ['none', 'Nie, nur das Bild mit dem Wetter'], ['quarter', 'Immer']].map(([k, l]) => `<option value="${k}" ${s.display.info_layout === k || (k === 'auto' && !['none', 'quarter'].includes(s.display.info_layout)) ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <p class="small muted">Nur für quer hängende Rahmen. Ohne eingerichtete Quelle zeigt der Rahmen Platzhalter.</p>
+    </section>
+    <section class="card hub">
+      ${hubRow('#/infos/wetter', 'Wetter', errLine((x) => x.key.startsWith('forecast'), wetter), state(!!info.weather.place, (x) => x.key.startsWith('forecast')))}
+      ${hubRow('#/infos/urlaube', 'Urlaube', errLine((x) => x.key.startsWith('trip-'), urlaub), state(upcoming.length > 0, (x) => x.key.startsWith('trip-')))}
+      ${hubRow('#/infos/ski', 'Skigebiete', errLine(isSki, ski), state((info.ski || []).length > 0, isSki))}
+      ${hubRow('#/infos/kalender', 'Kalender und Abfuhr', errLine((x) => x.source === 'calendar', cals.length ? cals.map((c) => c.name).join(', ') : 'Kein Kalender'), state(cals.length > 0, (x) => x.source === 'calendar'))}
+      ${hubRow('#/infos/schule', 'Schule', errLine((x) => x.source === 'untis', kids.length ? `${kids.map((k) => k.name).join(', ')} · Abruf ${info.untis.fetch_time}` : 'Kein Kind eingerichtet'), state(kids.length > 0, (x) => x.source === 'untis'))}
+    </section>`;
+  $$('[data-pv]').forEach((b) => b.onclick = () => { $$('[data-pv]').forEach((x) => x.classList.toggle('on', x === b)); $('#pv').src = preview(b.dataset.pv); });
+  $('#infol').onchange = async (e) => {
+    s.display.info_layout = e.target.value;
+    try { await api('/api/settings', { method: 'PUT', json: s }); toast('Gespeichert'); } catch (err) { fail(err); }
+  };
+  $('#refresh').onclick = async () => {
+    const b = $('#refresh'); b.disabled = true; b.textContent = 'Hole …';
+    try { await api('/api/info/refresh', { method: 'POST' }); toast('Abgerufen'); routes.infos(); } catch (e) { fail(e); b.disabled = false; b.textContent = 'Jetzt abrufen'; }
+  };
+};
+
+const infoPage = (o) => settingsPage({ back: '#/infos', backLabel: 'Infos', status: () => false, savedMsg: 'Gespeichert. Die Daten werden gleich geholt.', ...o });
+const infoPages = {};
+
+// Wetter: home, second place, model
+infoPages.wetter = () => {
+  let places = [], places2 = [];
+  return infoPage({
+    title: 'Wetter', status: (x) => x.key.startsWith('forecast'),
+    intro: 'Die Kachel zeigt Tageshöchstwert, Regen, die nächsten Stunden und in einer Zeile das Wetter am zweiten Ort. Abruf stündlich über Open-Meteo, ohne Konto.',
+    body: ({ s }) => {
+      const w = s.info.weather;
+      return `
+      <section class="card"><h2>Zuhause</h2>
+        <div class="small">${w.place ? `<b>${esc(w.place)}</b> <span class="muted">(${w.lat.toFixed(3)}, ${w.lon.toFixed(3)})</span>` : '<span class="muted">Kein Ort gewählt.</span>'}</div>
+        <div class="row"><input type="text" id="place" class="grow" placeholder="Ort suchen, z. B. Karlsruhe"><button id="geo">Suchen</button></div>
+        <div class="list small">${placeHits(places, 'data-place', 0, 'wählen')}</div>
+      </section>
+      <section class="card"><h2>Zweiter Ort</h2>
+        <p class="small muted">Immer dabei, etwa die Großeltern. Geplante Reisen gehören unter <a href="#/infos/urlaube">Urlaube</a>.</p>
+        <div class="small">${w.place2 ? `<b>${esc(w.place2)}</b> <button class="small" id="place2del">entfernen</button>` : '<span class="muted">keiner</span>'}</div>
+        <div class="row"><input type="text" id="place2" class="grow" placeholder="Ort suchen"><button id="geo2">Suchen</button></div>
+        <div class="list small">${placeHits(places2, 'data-place2', 0, 'wählen')}</div>
+      </section>
+      <section class="card">
+        <label class="field">Wettermodell
+          <select id="wmodel">
+            <option value="dwd" ${w.model === 'dwd' ? 'selected' : ''}>Deutscher Wetterdienst (ICON-D2 / ICON-EU)</option>
+            <option value="" ${w.model !== 'dwd' ? 'selected' : ''}>Automatisch (Open-Meteo wählt das Modell)</option>
+          </select>
+        </label>
+        <p class="small muted">Außerhalb Europas wählt Open-Meteo das Modell.</p>
+      </section>`;
+    },
+    wire: (ctx) => {
+      const w = ctx.s.info.weather;
+      const search = async (inp, set) => {
+        const name = $(inp).value.trim(); if (!name) return;
+        try { const hits = (await api('/api/info/geocode', { method: 'POST', json: { name } })).places; if (!hits.length) toast('Nichts gefunden'); set(hits); ctx.draw(); $(inp).value = name; } catch (e) { fail(e); }
+      };
+      $('#geo').onclick = () => search('#place', (h) => { places = h; });
+      $('#geo2').onclick = () => search('#place2', (h) => { places2 = h; });
+      onEnter('#place', () => $('#geo')); onEnter('#place2', () => $('#geo2'));
+      $$('[data-place]').forEach((b) => b.onclick = () => { const p = places[b.dataset.j]; Object.assign(w, { place: placeName(p), lat: p.lat, lon: p.lon }); places = []; ctx.redraw(); });
+      $$('[data-place2]').forEach((b) => b.onclick = () => { const p = places2[b.dataset.j]; Object.assign(w, { place2: placeName(p), lat2: p.lat, lon2: p.lon }); places2 = []; ctx.redraw(); });
+      const d2 = $('#place2del'); if (d2) d2.onclick = () => { Object.assign(w, { place2: '', lat2: 0, lon2: 0 }); ctx.redraw(); };
+      $('#wmodel').onchange = (e) => { w.model = e.target.value; ctx.touch(); };
+    },
+  });
+};
+
+// Urlaube: one list; the next one goes on the frame, "weekend" ones use the weekend plan
+infoPages.urlaube = () => {
+  const tripPlaces = {}, tripSki = {};
   const today = localDate(new Date());
-  const hitList = (hits, attr, i, label, sub) => hits.map((h, j) => `<button class="spread" style="width:100%;text-align:left" ${attr}="${i}" data-j="${j}"><span>${esc(h.name)}<span class="muted"> · ${esc(sub(h))}</span></span><span class="muted">${label}</span></button>`).join('');
-  const tripCard = (t, i) => {
-    const past = t.to && t.to < today;
+  const card = (t, i) => {
+    const past = (t.to || t.from) < today;
     return `
-    <section class="card" data-trip="${i}" ${past ? 'style="opacity:.6"' : ''}>
-      <div class="spread"><h2>${esc(t.name || t.place.split(',')[0] || 'Urlaub')}${past ? ' <span class="small muted">vorbei</span>' : ''}</h2><button class="icon" data-tdel="${i}" aria-label="Entfernen">✕</button></div>
+    <section class="card" ${past ? 'style="opacity:.6"' : ''}>
+      <div class="spread"><h2>${esc(t.name || t.place.split(',')[0] || 'Urlaub')}</h2><button class="icon" data-tdel="${i}" aria-label="Entfernen">✕</button></div>
       <label class="field">Name auf dem Rahmen<input type="text" data-t="name" data-i="${i}" value="${esc(t.name)}" placeholder="z. B. Skiurlaub Sölden (sonst der Ort)"></label>
       <div class="row"><label class="field grow">von<input type="date" data-t="from" data-i="${i}" value="${esc(t.from)}"></label><label class="field grow">bis<input type="date" data-t="to" data-i="${i}" value="${esc(t.to)}"></label></div>
+      <label class="switch"><span>Tage wie Wochenende<br><span class="small muted">Wochenend-Uhrzeiten im Zeitplan und Programm</span></span><input type="checkbox" data-tw="${i}" ${t.weekend !== false ? 'checked' : ''}></label>
       <div class="small">Ort fürs Wetter: ${t.place ? `<b>${esc(t.place)}</b> <button class="small" data-tpdel="${i}">entfernen</button>` : '<span class="muted">keiner</span>'}</div>
       <div class="row"><input type="text" class="grow" data-tpq="${i}" placeholder="Ort suchen, z. B. Sölden"><button data-tpgo="${i}">Suchen</button></div>
-      <div class="list small">${hitList(tripPlaces[i] || [], 'data-tppick', i, 'wählen', (p) => [p.region, p.country].filter(Boolean).join(', '))}</div>
-      <div class="small" style="margin-top:10px">Skigebiete (bergfex):</div>
-      <div class="list small">${(t.ski || []).length ? t.ski.map((r, j) => `<div class="spread"><span><b>${esc(r.name)}</b></span><button class="small" data-tsdel="${i}" data-j="${j}">entfernen</button></div>`).join('') : '<span class="muted">keins</span>'}</div>
+      <div class="list small">${placeHits(tripPlaces[i] || [], 'data-tppick', i, 'wählen')}</div>
+      <div class="small">Skigebiete (bergfex):</div>
+      <div class="list small">${(t.ski || []).length ? t.ski.map((r, j) => `<div class="spread"><b>${esc(r.name)}</b><button class="small" data-tsdel="${i}" data-j="${j}">entfernen</button></div>`).join('') : '<span class="muted">keins</span>'}</div>
       <div class="row"><input type="text" class="grow" data-tsq="${i}" placeholder="Skigebiet suchen, z. B. Sölden"><button data-tsgo="${i}">Suchen</button></div>
-      <div class="list small">${hitList(tripSki[i] || [], 'data-tspick', i, 'hinzufügen', (r) => r.country)}</div>
+      <div class="list small">${skiHits(tripSki[i] || [], 'data-tspick', i)}</div>
     </section>`;
   };
+  return infoPage({
+    title: 'Urlaube', status: (x, { s }) => x.key.startsWith('trip-') || s.info.trips.some((t) => (t.ski || []).some((r) => x.label === 'Schneebericht · ' + r.name.split(' - ')[0].split(' / ')[0].trim())),
+    intro: 'Der laufende oder nächste Urlaub steht mit Countdown, dem Wetter am Ziel (für den Anreisetag, sobald die 16-Tage-Vorhersage ihn erreicht) und dem Schneebericht seiner Skigebiete in der Wetterkachel.',
+    body: ({ s }) => {
+      const trips = s.info.trips;
+      const idx = trips.map((t, i) => i);
+      const coming = idx.filter((i) => (trips[i].to || trips[i].from) >= today);
+      const past = idx.filter((i) => (trips[i].to || trips[i].from) < today);
+      return `${coming.map((i) => card(trips[i], i)).join('')}
+        <button id="tadd">＋ Urlaub</button>
+        ${past.length ? `<details><summary class="small muted">Vorbei (${past.length})</summary><div class="stack" style="margin-top:10px">${past.map((i) => card(trips[i], i)).join('')}</div></details>` : ''}`;
+    },
+    wire: (ctx) => {
+      const trips = ctx.s.info.trips;
+      $('#tadd').onclick = () => { trips.push({ name: '', from: today, to: today, place: '', lat: 0, lon: 0, ski: [], weekend: true }); ctx.redraw(); };
+      $$('[data-tdel]').forEach((b) => b.onclick = () => { if (confirm('Diesen Urlaub entfernen?')) { trips.splice(b.dataset.tdel, 1); for (const k of [tripPlaces, tripSki]) Object.keys(k).forEach((x) => delete k[x]); ctx.redraw(); } });
+      $$('[data-t]').forEach((i) => i.onchange = () => {
+        const t = trips[i.dataset.i];
+        t[i.dataset.t] = i.value.trim();
+        if (i.dataset.t === 'from' && (!t.to || t.to < t.from)) { t.to = t.from; $(`[data-t="to"][data-i="${i.dataset.i}"]`).value = t.to; }
+        ctx.touch();
+      });
+      $$('[data-tw]').forEach((c) => c.onchange = () => { trips[c.dataset.tw].weekend = c.checked; ctx.touch(); });
+      $$('[data-tpgo]').forEach((b) => b.onclick = async () => {
+        const i = b.dataset.tpgo; const name = $(`[data-tpq="${i}"]`).value.trim(); if (!name) return;
+        try { tripPlaces[i] = (await api('/api/info/geocode', { method: 'POST', json: { name } })).places; if (!tripPlaces[i].length) toast('Nichts gefunden'); ctx.draw(); $(`[data-tpq="${i}"]`).value = name; } catch (e) { fail(e); }
+      });
+      $$('[data-tsgo]').forEach((b) => b.onclick = async () => {
+        const i = b.dataset.tsgo; const name = $(`[data-tsq="${i}"]`).value.trim(); if (!name) return;
+        try { tripSki[i] = (await api('/api/info/ski-search', { method: 'POST', json: { name } })).resorts; if (!tripSki[i].length) toast('Kein Skigebiet dieses Namens bei bergfex'); ctx.draw(); $(`[data-tsq="${i}"]`).value = name; } catch (e) { fail(e); }
+      });
+      onEnter('[data-tpq]', (inp) => $(`[data-tpgo="${inp.dataset.tpq}"]`));
+      onEnter('[data-tsq]', (inp) => $(`[data-tsgo="${inp.dataset.tsq}"]`));
+      $$('[data-tppick]').forEach((b) => b.onclick = () => {
+        const i = b.dataset.tppick; const p = tripPlaces[i][b.dataset.j];
+        Object.assign(trips[i], { place: placeName(p), lat: p.lat, lon: p.lon }); delete tripPlaces[i]; ctx.redraw();
+      });
+      $$('[data-tpdel]').forEach((b) => b.onclick = () => { Object.assign(trips[b.dataset.tpdel], { place: '', lat: 0, lon: 0 }); ctx.redraw(); });
+      $$('[data-tspick]').forEach((b) => b.onclick = () => {
+        const i = b.dataset.tspick; const r = tripSki[i][b.dataset.j]; const t = trips[i];
+        t.ski = t.ski || [];
+        if (!t.ski.some((x) => x.url === r.url)) t.ski.push({ name: r.name, url: r.url });
+        delete tripSki[i]; ctx.redraw();
+      });
+      $$('[data-tsdel]').forEach((b) => b.onclick = () => { trips[b.dataset.tsdel].ski.splice(b.dataset.j, 1); ctx.redraw(); });
+    },
+  });
+};
 
-  const srcLine = (x) => {
-    const when = x.ok_at ? `geholt ${ago(x.ok_at)}` : 'noch nicht geholt';
-    return `<div><div class="spread"><b>${esc(x.label)}</b><span class="small muted">${when}</span></div>
-      ${x.summary ? `<div class="small">${esc(x.summary)}</div>` : ''}
-      ${x.error ? `<div class="small" style="color:var(--red)">${esc(x.error)}</div>` : ''}</div>`;
-  };
+// Skigebiete: the ones always shown
+infoPages.ski = () => {
+  let hits = [];
+  return infoPage({
+    title: 'Skigebiete', status: (x) => x.label.startsWith('Schneebericht'),
+    intro: 'Aus dem Schneebericht bei bergfex: Schneehöhe Berg und Tal, Neuschnee, offene Lifte. Diese Gebiete stehen immer in der Wetterkachel; die eines Urlaubs trägst du beim Urlaub ein.',
+    body: ({ s }) => `
+      <section class="card">
+        <div class="list small">${(s.info.ski || []).length ? s.info.ski.map((r, i) => `<div class="spread"><b>${esc(r.name)}</b><button class="small" data-skidel="${i}">entfernen</button></div>`).join('') : '<span class="muted">Noch keins.</span>'}</div>
+        <div class="row"><input type="text" id="skiq" class="grow" placeholder="Skigebiet suchen, z. B. Feldberg"><button id="skigo">Suchen</button></div>
+        <div class="list small">${skiHits(hits, 'data-skiadd', 0)}</div>
+      </section>`,
+    wire: (ctx) => {
+      const info = ctx.s.info;
+      $('#skigo').onclick = async () => {
+        const name = $('#skiq').value.trim(); if (!name) return;
+        try { hits = (await api('/api/info/ski-search', { method: 'POST', json: { name } })).resorts; if (!hits.length) toast('Kein Skigebiet dieses Namens bei bergfex'); ctx.draw(); $('#skiq').value = name; } catch (e) { fail(e); }
+      };
+      onEnter('#skiq', () => $('#skigo'));
+      $$('[data-skiadd]').forEach((b) => b.onclick = () => {
+        const r = hits[b.dataset.j];
+        info.ski = info.ski || [];
+        if (!info.ski.some((x) => x.url === r.url)) info.ski.push({ name: r.name, url: r.url });
+        hits = []; ctx.redraw();
+      });
+      $$('[data-skidel]').forEach((b) => b.onclick = () => { info.ski.splice(b.dataset.skidel, 1); ctx.redraw(); });
+    },
+  });
+};
 
+// Kalender und Abfuhr
+infoPages.kalender = () => infoPage({
+  title: 'Kalender und Abfuhr', status: (x) => x.source === 'calendar',
+  intro: 'Die Termine der Erwachsenen aus ihren Kalendern. Ein Abfuhrkalender wird erkannt und steht als Zeile „Morgen: Restmüll“ in der Wetterkachel, nicht unter den Terminen.',
+  body: ({ s }) => `
+    <section class="card">
+      ${s.info.calendars.map((c, i) => `<div class="stack" style="gap:6px"><div class="row"><input type="text" data-c="name" data-i="${i}" value="${esc(c.name)}" placeholder="Name (sonst aus dem Kalender)" style="max-width:150px"><input type="url" class="grow" data-c="url" data-i="${i}" value="${esc(c.url)}" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics"><button class="icon" data-cdel="${i}" aria-label="Entfernen">✕</button></div>
+        <div class="row"><button data-ctest="${i}">Verbindung testen</button><span class="small muted grow" id="ctest${i}"></span></div></div>`).join('')}
+      <button id="cadd">＋ Kalender</button>
+      <p class="small muted">Google Kalender: Einstellungen des Kalenders › „Kalender integrieren“ › <b>Privatadresse im iCal-Format</b> kopieren. Die Adresse ist geheim wie ein Passwort und bleibt auf diesem Server.</p>
+    </section>
+    <section class="card"><h2>Abfuhrkalender nach Adresse</h2>
+      <div class="row"><select id="wprov"></select><select id="wtown"><option value="">Ort …</option></select></div>
+      <div class="row"><select id="wstreet" class="grow" disabled><option value="">Straße …</option></select><input type="text" id="wnr" placeholder="Nr." style="max-width:80px"><button id="wgo" disabled>Suchen</button></div>
+      <span class="small muted" id="wout"></span>
+      <p class="small muted">Für Landkreise, die ihre Abfuhrtermine als Kalender-Abo je Adresse anbieten.</p>
+    </section>`,
+  wire: (ctx) => {
+    const info = ctx.s.info;
+    $$('[data-c]').forEach((i) => i.onchange = () => { info.calendars[i.dataset.i][i.dataset.c] = i.value.trim(); ctx.touch(); });
+    $$('[data-cdel]').forEach((b) => b.onclick = () => { info.calendars.splice(b.dataset.cdel, 1); ctx.redraw(); });
+    $('#cadd').onclick = () => { info.calendars.push({ name: '', url: '' }); ctx.redraw(); };
+    $$('[data-ctest]').forEach((b) => b.onclick = async () => {
+      const c = info.calendars[b.dataset.ctest]; const out = $('#ctest' + b.dataset.ctest);
+      if (!c.url.trim()) { out.textContent = 'Adresse fehlt'; out.style.color = 'var(--red)'; return; }
+      b.disabled = true; out.textContent = 'Hole …'; out.style.color = '';
+      try { const r = await api('/api/info/calendar-test', { method: 'POST', json: { url: c.url } }); out.textContent = r.message; out.style.color = r.ok ? 'var(--green)' : 'var(--red)'; } catch (e) { out.textContent = e.message; out.style.color = 'var(--red)'; }
+      b.disabled = false;
+    });
+    // provider → town → street + number → iCal link as a new calendar
+    const prov = $('#wprov'), town = $('#wtown'), street = $('#wstreet'), nr = $('#wnr'), go = $('#wgo'), out = $('#wout');
+    const say = (t, bad) => { out.textContent = t; out.style.color = bad ? 'var(--red)' : ''; };
+    const fill = (sel, items, first) => { sel.innerHTML = `<option value="">${first}</option>` + items.map((i) => `<option value="${esc(i)}">${esc(i)}</option>`).join(''); };
+    (async () => {
+      try {
+        const p = await api('/api/info/waste-providers');
+        prov.innerHTML = p.providers.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('');
+        const t = await api('/api/info/waste-towns', { method: 'POST', json: { provider: prov.value } });
+        fill(town, t.items, 'Ort …');
+      } catch (e) { say(e.message, true); }
+    })();
+    town.onchange = async () => {
+      street.disabled = true; go.disabled = true; fill(street, [], 'Straße …');
+      if (!town.value) return;
+      say('Hole Straßen …');
+      try {
+        const r = await api('/api/info/waste-streets', { method: 'POST', json: { provider: prov.value, town: town.value } });
+        fill(street, r.items, 'Straße …'); street.disabled = false; say('');
+      } catch (e) { say(e.message, true); }
+    };
+    street.onchange = () => { go.disabled = !street.value; };
+    go.onclick = async () => {
+      if (!nr.value.trim()) { say('Hausnummer fehlt', true); return; }
+      go.disabled = true; say('Suche …');
+      try {
+        const r = await api('/api/info/waste-feed', { method: 'POST', json: { provider: prov.value, town: town.value, street: street.value, number: nr.value } });
+        if (!info.calendars.some((c) => c.url === r.url)) info.calendars.push({ name: 'Abfuhrtermine', url: r.url });
+        ctx.redraw();
+        toast('Abfuhrkalender eingetragen. Oben speichern, dann wird er geholt.');
+      } catch (e) { say(e.message, true); go.disabled = false; }
+    };
+  },
+});
+
+// Schule: WebUntis per child
+infoPages.schule = () => {
+  const schools = {}; // kid index → school search hits
   const kidCard = (k, i) => `
     <section class="card" data-kid="${i}">
       <div class="spread"><h2>${esc(k.name || 'Kind')}</h2><button class="icon" data-kdel="${i}" aria-label="Entfernen">✕</button></div>
       <label class="field">Name auf dem Rahmen<input type="text" data-k="name" data-i="${i}" value="${esc(k.name)}" placeholder="z. B. Mia"></label>
       <div class="row"><input type="text" class="grow" data-ksearch="${i}" placeholder="Schule suchen, z. B. Gymnasium Stutensee"><button data-kfind="${i}">Suchen</button></div>
-      <div class="list small">${(schools[i] || []).map((sc, j) => `<button class="spread" style="width:100%;text-align:left" data-kpick="${i}" data-j="${j}"><span>${esc(sc.name)}<span class="muted"> · ${esc(sc.address)}</span></span><span class="muted">wählen</span></button>`).join('')}</div>
+      <div class="list small">${(schools[i] || []).map((sc, j) => `<button class="spread hit" data-kpick="${i}" data-j="${j}"><span>${esc(sc.name)}<span class="muted"> · ${esc(sc.address)}</span></span><span class="muted">wählen</span></button>`).join('')}</div>
       <div class="row"><label class="field grow">Schule<input type="text" data-k="school" data-i="${i}" value="${esc(k.school)}" placeholder="Name oder Anmeldename der Schule"></label>
         <label class="field grow">WebUntis-Server <span class="muted">(wird ermittelt)</span><input type="text" data-k="server" data-i="${i}" value="${esc(k.server)}" placeholder="leer lassen"></label></div>
-      <p class="small muted">Schule reicht: Server und Anmeldename der Schule ermittelt rahmen beim Testen und Speichern selbst. Die Suche oben hilft bei mehreren Treffern.</p>
       <div class="row"><label class="field grow">Benutzername<input type="text" data-k="user" data-i="${i}" value="${esc(k.user)}" autocomplete="off"></label>
         <label class="field grow">Passwort<input type="password" data-k="password" data-i="${i}" value="${esc(k.password)}" autocomplete="new-password"></label></div>
       <details><summary class="small muted">Elternzugang: wessen Stundenplan?</summary>
@@ -761,222 +1090,44 @@ routes.infos = async () => {
         <p class="small muted">Die Id steht in WebUntis in der Adresszeile, wenn man den Stundenplan des Kindes öffnet (…elementId=1234).</p></details>
       <div class="row"><button data-ktest="${i}">Verbindung testen</button><span class="small muted grow" id="ktest${i}"></span></div>
     </section>`;
-
-  const render = () => {
-    view.innerHTML = `
-      <div class="spread"><h1 style="margin:0">Informationen</h1><button class="primary" id="save" ${dirty ? '' : 'disabled'}>Speichern</button></div>
-      <p class="small muted">Was neben dem Bild steht: Stundenpläne und Vertretungen der Kinder aus WebUntis, die Termine der Erwachsenen aus ihren Kalendern, das Wetter, Skigebiete und der nächste Urlaub. Ohne eingerichtete Quelle zeigt der Rahmen Platzhalter.</p>
-      <div class="row" style="flex-wrap:wrap">${[['jw', 'Wetter'], ['js', 'Skigebiete'], ['ju', 'Urlaube'], ['jk', 'Kalender'], ['jun', 'Untis'], ['jv', 'Vorschau']].map(([id, l]) => `<button class="small" data-jump="${id}">${l}</button>`).join('')}</div>
-      <section class="card tight list">
-        ${status.sources.length ? status.sources.map(srcLine).join('') : '<div class="muted">Noch keine Quelle eingerichtet.</div>'}
-        <div class="row"><button id="refresh" ${status.sources.length ? '' : 'disabled'}>Jetzt abrufen</button><span class="small muted">Sonst: Wetter stündlich, Kalender halbstündlich, Untis um ${esc(info.untis.fetch_time)} Uhr und alle vier Stunden danach.</span></div>
-      </section>
-      <section class="card" id="jw"><h2>Wetter</h2>
-        <div class="small">${info.weather.place ? `<b>${esc(info.weather.place)}</b> <span class="muted">(${info.weather.lat.toFixed(3)}, ${info.weather.lon.toFixed(3)})</span>` : '<span class="muted">Kein Ort gewählt.</span>'}</div>
-        <div class="row"><input type="text" id="place" class="grow" placeholder="Ort suchen, z. B. Erlangen"><button id="geo">Suchen</button></div>
-        <div class="list small" id="places">${places.map((p, i) => `<button class="spread" style="width:100%;text-align:left" data-place="${i}"><span>${esc(p.name)}<span class="muted"> · ${esc([p.region, p.country].filter(Boolean).join(', '))}</span></span><span class="muted">wählen</span></button>`).join('')}</div>
-        <div class="small" style="margin-top:10px">Zweiter Ort, immer dabei (geplante Urlaube weiter unten): ${info.weather.place2 ? `<b>${esc(info.weather.place2)}</b> <button class="small" id="place2del">entfernen</button>` : '<span class="muted">keiner</span>'}</div>
-        <div class="row"><input type="text" id="place2" class="grow" placeholder="Ort suchen, z. B. Palma"><button id="geo2">Suchen</button></div>
-        <div class="list small" id="places2">${places2.map((p, i) => `<button class="spread" style="width:100%;text-align:left" data-place2="${i}"><span>${esc(p.name)}<span class="muted"> · ${esc([p.region, p.country].filter(Boolean).join(', '))}</span></span><span class="muted">wählen</span></button>`).join('')}</div>
-        <label class="field">Wettermodell
-          <select id="wmodel">
-            <option value="dwd" ${info.weather.model === 'dwd' ? 'selected' : ''}>Deutscher Wetterdienst (ICON-D2 / ICON-EU)</option>
-            <option value="" ${info.weather.model !== 'dwd' ? 'selected' : ''}>Automatisch (Open-Meteo wählt das Modell)</option>
-          </select>
-        </label>
-        <p class="small muted">Abruf über Open-Meteo, ohne Konto. Die Kachel zeigt Tageshöchstwert und eine Zeile zum Regen, darunter die nächsten Stunden mit Symbol und Temperatur, zuletzt in einer Zeile das Wetter am zweiten Ort. Außerhalb Europas wählt Open-Meteo das Modell.</p>
-      </section>
-      <section class="card" id="js"><h2>Skigebiete</h2>
-        <p class="small muted">Aus dem Schneebericht bei bergfex: Schneehöhe Berg und Tal, Neuschnee, offene Lifte. Jedes Gebiet bekommt eine Zeile in der Wetterkachel.</p>
-        <div class="list small">${(info.ski || []).length ? info.ski.map((r, i) => `<div class="spread"><span><b>${esc(r.name)}</b></span><button class="small" data-skidel="${i}">entfernen</button></div>`).join('') : '<span class="muted">Noch keins.</span>'}</div>
-        <div class="row"><input type="text" id="skiq" class="grow" placeholder="Skigebiet suchen, z. B. Sölden"><button id="skigo">Suchen</button></div>
-        <div class="list small" id="skihits">${skihits.map((r, i) => `<button class="spread" style="width:100%;text-align:left" data-skiadd="${i}"><span>${esc(r.name)}<span class="muted"> · ${esc(r.country)}</span></span><span class="muted">hinzufügen</span></button>`).join('')}</div>
-      </section>
-      <h2 style="margin:0" id="ju">Urlaube</h2>
-      <p class="small muted">Im Voraus eintragen: der laufende oder nächste Urlaub steht in der Wetterkachel mit Countdown, dem Wetter am Ziel (bis 16 Tage vorher für den Anreisetag, sonst das heutige dort) und dem Schneebericht seiner Skigebiete.</p>
-      ${info.trips.map(tripCard).join('')}
-      <button id="tadd">＋ Urlaub</button>
-      <section class="card" id="jk"><h2>Kalender</h2>
-        ${info.calendars.map((c, i) => `<div class="stack" style="gap:6px"><div class="row"><input type="text" data-c="name" data-i="${i}" value="${esc(c.name)}" placeholder="Name (sonst aus dem Kalender)" style="max-width:150px"><input type="url" class="grow" data-c="url" data-i="${i}" value="${esc(c.url)}" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics"><button class="icon" data-cdel="${i}" aria-label="Entfernen">✕</button></div>
-          <div class="row"><button data-ctest="${i}">Verbindung testen</button><span class="small muted grow" id="ctest${i}"></span></div></div>`).join('')}
-        <button id="cadd">＋ Kalender</button>
-        <p class="small muted">Google Kalender: Einstellungen des Kalenders › „Kalender integrieren“ › <b>Privatadresse im iCal-Format</b> kopieren. Die Adresse ist geheim wie ein Passwort und bleibt auf diesem Server.</p>
-        <details id="wfind"><summary>Abfuhrkalender nach Adresse suchen</summary>
-          <div class="stack" style="gap:6px;margin-top:8px">
-            <div class="row"><select id="wprov"></select><select id="wtown"><option value="">Ort …</option></select></div>
-            <div class="row"><select id="wstreet" class="grow" disabled><option value="">Straße …</option></select><input type="text" id="wnr" placeholder="Nr." style="max-width:80px"><button id="wgo" disabled>Kalender suchen</button></div>
-            <span class="small muted" id="wout"></span>
-          </div>
-          <p class="small muted">Für Landkreise, die ihre Abfuhrtermine als Kalender-Abo je Adresse anbieten. Der Kalender wird erkannt und steht als Zeile „Morgen: Restmüll“ in der Wetterkachel, nicht unter den Terminen.</p>
-        </details>
-      </section>
-      <div class="spread" id="jun"><h2 style="margin:0">Untis</h2><label class="field" style="flex-direction:row;align-items:center;gap:8px">Abruf um<input type="time" id="ftime" value="${esc(info.untis.fetch_time)}"></label></div>
-      ${info.untis.kids.map(kidCard).join('')}
-      <button id="kadd">＋ Kind</button>
-      <section class="card" id="jv"><h2>Vorschau</h2>
-        <p class="small muted">So sähe das rechte Viertel heute aus, morgens und nachmittags.</p>
-        <div class="frame landscape"><img id="pv1" src="/info-preview?layout=quarter&when=morning&t=${Date.now()}" alt="Vorschau morgens"></div>
-        <div class="frame landscape"><img id="pv2" src="/info-preview?layout=quarter&when=afternoon&t=${Date.now()}" alt="Vorschau nachmittags"></div>
-      </section>`;
-
-    const touch = () => { dirty = true; $('#save').disabled = false; };
-    $$('[data-jump]').forEach((b) => b.onclick = () => document.getElementById(b.dataset.jump).scrollIntoView({ behavior: 'smooth', block: 'start' }));
-    $('#geo').onclick = async () => {
-      const name = $('#place').value.trim(); if (!name) return;
-      try { places = (await api('/api/info/geocode', { method: 'POST', json: { name } })).places; if (!places.length) toast('Nichts gefunden'); render(); $('#place').value = name; } catch (e) { fail(e); }
-    };
-    $('#place').onkeydown = (e) => { if (e.key === 'Enter') $('#geo').click(); };
-    $$('[data-place]').forEach((b) => b.onclick = () => {
-      const p = places[b.dataset.place];
-      info.weather = { ...info.weather, place: [p.name, p.region].filter(Boolean).join(', '), lat: p.lat, lon: p.lon }; places = []; dirty = true; render();
-    });
-    $('#wmodel').onchange = (e) => { info.weather.model = e.target.value; touch(); };
-    $('#geo2').onclick = async () => {
-      const name = $('#place2').value.trim(); if (!name) return;
-      try { places2 = (await api('/api/info/geocode', { method: 'POST', json: { name } })).places; if (!places2.length) toast('Nichts gefunden'); render(); $('#place2').value = name; } catch (e) { fail(e); }
-    };
-    $('#place2').onkeydown = (e) => { if (e.key === 'Enter') $('#geo2').click(); };
-    $$('[data-place2]').forEach((b) => b.onclick = () => {
-      const p = places2[b.dataset.place2];
-      info.weather = { ...info.weather, place2: [p.name, p.region].filter(Boolean).join(', '), lat2: p.lat, lon2: p.lon }; places2 = []; dirty = true; render();
-    });
-    const del2 = $('#place2del');
-    if (del2) del2.onclick = () => { info.weather = { ...info.weather, place2: '', lat2: 0, lon2: 0 }; dirty = true; render(); };
-    $('#skigo').onclick = async () => {
-      const name = $('#skiq').value.trim(); if (!name) return;
-      try { skihits = (await api('/api/info/ski-search', { method: 'POST', json: { name } })).resorts; if (!skihits.length) toast('Kein Skigebiet dieses Namens bei bergfex'); render(); $('#skiq').value = name; } catch (e) { fail(e); }
-    };
-    $('#skiq').onkeydown = (e) => { if (e.key === 'Enter') $('#skigo').click(); };
-    $$('[data-skiadd]').forEach((b) => b.onclick = () => {
-      const r = skihits[b.dataset.skiadd];
-      info.ski = info.ski || [];
-      if (!info.ski.some((x) => x.url === r.url)) info.ski.push({ name: r.name, url: r.url });
-      skihits = []; dirty = true; render();
-    });
-    $$('[data-skidel]').forEach((b) => b.onclick = () => { info.ski.splice(b.dataset.skidel, 1); dirty = true; render(); });
-    // holidays
-    const keepTyped = (sel, v) => { const el = $(sel); if (el) el.value = v; };
-    $('#tadd').onclick = () => { info.trips.push({ name: '', from: today, to: today, place: '', lat: 0, lon: 0, ski: [] }); dirty = true; render(); };
-    $$('[data-tdel]').forEach((b) => b.onclick = () => { if (confirm('Diesen Urlaub entfernen?')) { info.trips.splice(b.dataset.tdel, 1); delete tripPlaces[b.dataset.tdel]; delete tripSki[b.dataset.tdel]; dirty = true; render(); } });
-    $$('[data-t]').forEach((i) => i.onchange = () => {
-      const t = info.trips[i.dataset.i];
-      t[i.dataset.t] = i.value.trim();
-      if (i.dataset.t === 'from' && (!t.to || t.to < t.from)) { t.to = t.from; $(`[data-t="to"][data-i="${i.dataset.i}"]`).value = t.to; }
-      touch();
-    });
-    $$('[data-tpgo]').forEach((b) => b.onclick = async () => {
-      const i = b.dataset.tpgo; const name = $(`[data-tpq="${i}"]`).value.trim(); if (!name) return;
-      try { tripPlaces[i] = (await api('/api/info/geocode', { method: 'POST', json: { name } })).places; if (!tripPlaces[i].length) toast('Nichts gefunden'); render(); keepTyped(`[data-tpq="${i}"]`, name); } catch (e) { fail(e); }
-    });
-    $$('[data-tsgo]').forEach((b) => b.onclick = async () => {
-      const i = b.dataset.tsgo; const name = $(`[data-tsq="${i}"]`).value.trim(); if (!name) return;
-      try { tripSki[i] = (await api('/api/info/ski-search', { method: 'POST', json: { name } })).resorts; if (!tripSki[i].length) toast('Kein Skigebiet dieses Namens bei bergfex'); render(); keepTyped(`[data-tsq="${i}"]`, name); } catch (e) { fail(e); }
-    });
-    $$('[data-tpq]').forEach((inp) => inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $(`[data-tpgo="${inp.dataset.tpq}"]`).click(); } });
-    $$('[data-tsq]').forEach((inp) => inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $(`[data-tsgo="${inp.dataset.tsq}"]`).click(); } });
-    $$('[data-tppick]').forEach((b) => b.onclick = () => {
-      const i = b.dataset.tppick; const p = tripPlaces[i][b.dataset.j];
-      Object.assign(info.trips[i], { place: [p.name, p.region].filter(Boolean).join(', '), lat: p.lat, lon: p.lon });
-      delete tripPlaces[i]; dirty = true; render();
-    });
-    $$('[data-tpdel]').forEach((b) => b.onclick = () => { Object.assign(info.trips[b.dataset.tpdel], { place: '', lat: 0, lon: 0 }); dirty = true; render(); });
-    $$('[data-tspick]').forEach((b) => b.onclick = () => {
-      const i = b.dataset.tspick; const r = tripSki[i][b.dataset.j]; const t = info.trips[i];
-      t.ski = t.ski || [];
-      if (!t.ski.some((x) => x.url === r.url)) t.ski.push({ name: r.name, url: r.url });
-      delete tripSki[i]; dirty = true; render();
-    });
-    $$('[data-tsdel]').forEach((b) => b.onclick = () => { info.trips[b.dataset.tsdel].ski.splice(b.dataset.j, 1); dirty = true; render(); });
-    $$('[data-c]').forEach((i) => i.onchange = () => { info.calendars[i.dataset.i][i.dataset.c] = i.value.trim(); touch(); });
-    $$('[data-cdel]').forEach((b) => b.onclick = () => { info.calendars.splice(b.dataset.cdel, 1); dirty = true; render(); });
-    $('#cadd').onclick = () => { info.calendars.push({ name: '', url: '' }); dirty = true; render(); };
-    $$('[data-ctest]').forEach((b) => b.onclick = async () => {
-      const c = info.calendars[b.dataset.ctest]; const out = $('#ctest' + b.dataset.ctest);
-      if (!c.url.trim()) { out.textContent = 'Adresse fehlt'; out.style.color = 'var(--red)'; return; }
-      b.disabled = true; out.textContent = 'Hole …'; out.style.color = '';
-      try { const r = await api('/api/info/calendar-test', { method: 'POST', json: { url: c.url } }); out.textContent = r.message; out.style.color = r.ok ? 'var(--green, #1E6B2E)' : 'var(--red)'; } catch (e) { out.textContent = e.message; out.style.color = 'var(--red)'; }
-      b.disabled = false;
-    });
-    // the waste calendar finder: provider → town → street + number → iCal link as a new calendar
-    {
-      const prov = $('#wprov'), town = $('#wtown'), street = $('#wstreet'), nr = $('#wnr'), go = $('#wgo'), out = $('#wout');
-      const say = (t, bad) => { out.textContent = t; out.style.color = bad ? 'var(--red)' : ''; };
-      const fill = (sel, items, first) => { sel.innerHTML = `<option value="">${first}</option>` + items.map((i) => `<option value="${esc(i)}">${esc(i)}</option>`).join(''); };
-      let loaded = false;
-      $('#wfind').ontoggle = async () => {
-        if (!$('#wfind').open || loaded) return;
-        loaded = true;
-        try {
-          const p = await api('/api/info/waste-providers');
-          prov.innerHTML = p.providers.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('');
-          say('Hole Orte …');
-          const t = await api('/api/info/waste-towns', { method: 'POST', json: { provider: prov.value } });
-          fill(town, t.items, 'Ort …'); say('');
-        } catch (e) { say(e.message, true); loaded = false; }
+  return infoPage({
+    title: 'Schule', status: (x) => x.source === 'untis',
+    intro: 'Stundenplan, Vertretungen und Hausaufgaben je Kind aus WebUntis. Schule reicht: Server und Anmeldename ermittelt rahmen beim Testen und Speichern selbst.',
+    body: ({ s }) => `
+      <label class="field" style="flex-direction:row;align-items:center;gap:8px">Abruf um<input type="time" id="ftime" value="${esc(s.info.untis.fetch_time)}"></label>
+      ${s.info.untis.kids.map(kidCard).join('')}
+      <button id="kadd">＋ Kind</button>`,
+    wire: (ctx) => {
+      const u = ctx.s.info.untis;
+      $('#ftime').onchange = (e) => { u.fetch_time = e.target.value; ctx.touch(); };
+      $$('[data-k]').forEach((i) => i.onchange = () => {
+        const k = u.kids[i.dataset.i];
+        k[i.dataset.k] = i.dataset.k.startsWith('element') ? Number(i.value || 0) : (i.dataset.k === 'password' ? i.value : i.value.trim());
+        ctx.touch();
+        if (i.dataset.k === 'name') $('h2', i.closest('[data-kid]')).textContent = k.name || 'Kind';
+      });
+      $$('[data-kdel]').forEach((b) => b.onclick = () => { if (confirm('Dieses Kind entfernen?')) { u.kids.splice(b.dataset.kdel, 1); ctx.redraw(); } });
+      $('#kadd').onclick = () => {
+        const last = u.kids[u.kids.length - 1] || { server: '', school: '' }; // siblings: same school
+        u.kids.push({ name: '', server: last.server, school: last.school, user: '', password: '', element_type: 0, element_id: 0 }); ctx.redraw();
       };
-      town.onchange = async () => {
-        street.disabled = true; go.disabled = true; fill(street, [], 'Straße …');
-        if (!town.value) return;
-        say('Hole Straßen …');
-        try {
-          const s = await api('/api/info/waste-streets', { method: 'POST', json: { provider: prov.value, town: town.value } });
-          fill(street, s.items, 'Straße …'); street.disabled = false; say('');
-        } catch (e) { say(e.message, true); }
-      };
-      street.onchange = () => { go.disabled = !street.value; };
-      go.onclick = async () => {
-        if (!nr.value.trim()) { say('Hausnummer fehlt', true); return; }
-        go.disabled = true; say('Suche …');
-        try {
-          const r = await api('/api/info/waste-feed', { method: 'POST', json: { provider: prov.value, town: town.value, street: street.value, number: nr.value } });
-          if (!info.calendars.some((c) => c.url === r.url)) info.calendars.push({ name: 'Abfuhrtermine', url: r.url });
-          dirty = true; render();
-          toast('Abfuhrkalender eingetragen. Oben speichern, dann wird er geholt.');
-        } catch (e) { say(e.message, true); go.disabled = false; }
-      };
-    }
-    $('#ftime').onchange = (e) => { info.untis.fetch_time = e.target.value; touch(); };
-    $$('[data-k]').forEach((i) => i.onchange = () => {
-      const k = info.untis.kids[i.dataset.i];
-      k[i.dataset.k] = i.dataset.k.startsWith('element') ? Number(i.value || 0) : (i.dataset.k === 'password' ? i.value : i.value.trim());
-      touch();
-      if (i.dataset.k === 'name') $('h2', i.closest('[data-kid]')).textContent = k.name || 'Kind';
-    });
-    $$('[data-kdel]').forEach((b) => b.onclick = () => { if (confirm('Dieses Kind entfernen?')) { info.untis.kids.splice(b.dataset.kdel, 1); dirty = true; render(); } });
-    $('#kadd').onclick = () => {
-      const last = info.untis.kids[info.untis.kids.length - 1] || { server: '', school: '' }; // siblings: same school
-      info.untis.kids.push({ name: '', server: last.server, school: last.school, user: '', password: '', element_type: 0, element_id: 0 }); dirty = true; render();
-    };
-    $$('[data-kfind]').forEach((b) => b.onclick = async () => {
-      const i = b.dataset.kfind; const inp = $(`[data-ksearch="${i}"]`); const name = inp.value.trim(); if (!name) return;
-      b.disabled = true;
-      try { schools[i] = (await api('/api/info/untis-schools', { method: 'POST', json: { name } })).schools; if (!schools[i].length) toast('Keine Schule gefunden'); render(); $(`[data-ksearch="${i}"]`).value = name; } catch (e) { fail(e); b.disabled = false; }
-    });
-    $$('[data-ksearch]').forEach((inp) => inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $(`[data-kfind="${inp.dataset.ksearch}"]`).click(); } });
-    $$('[data-kpick]').forEach((b) => b.onclick = () => {
-      const sc = schools[b.dataset.kpick][b.dataset.j]; const k = info.untis.kids[b.dataset.kpick];
-      k.server = sc.server; k.school = sc.login_name; delete schools[b.dataset.kpick]; dirty = true; render();
-    });
-    $$('[data-ktest]').forEach((b) => b.onclick = async () => {
-      const out = $(`#ktest${b.dataset.ktest}`); out.textContent = 'Prüfe …'; b.disabled = true;
-      try { const r = await api('/api/info/untis-test', { method: 'POST', json: { kid: info.untis.kids[b.dataset.ktest] } }); out.textContent = r.message; out.style.color = r.ok ? 'var(--green, #1E6B2E)' : 'var(--red)'; } catch (e) { out.textContent = e.message; out.style.color = 'var(--red)'; }
-      b.disabled = false;
-    });
-    $('#refresh').onclick = async () => {
-      const b = $('#refresh'); b.disabled = true; b.textContent = 'Hole …';
-      try { const r = await api('/api/info/refresh', { method: 'POST' }); status.sources = r.sources; toast('Abgerufen'); render(); } catch (e) { fail(e); b.disabled = false; b.textContent = 'Jetzt abrufen'; }
-    };
-    $('#save').onclick = async () => {
-      try {
-        const r = await api('/api/settings', { method: 'PUT', json: s });
-        // keep `info` the same object the handlers write to, else a second save sends stale data
-        Object.assign(info, r.settings.info); Object.assign(s, { ...r.settings, info }); dirty = false; toast('Gespeichert. Die Daten werden gleich geholt.');
-        setTimeout(async () => { try { status.sources = (await api('/api/info/status')).sources; } catch (_) {} render(); }, 4000);
-        render();
-      } catch (e) { fail(e); }
-    };
-  };
-  render();
+      $$('[data-kfind]').forEach((b) => b.onclick = async () => {
+        const i = b.dataset.kfind; const name = $(`[data-ksearch="${i}"]`).value.trim(); if (!name) return;
+        b.disabled = true;
+        try { schools[i] = (await api('/api/info/untis-schools', { method: 'POST', json: { name } })).schools; if (!schools[i].length) toast('Keine Schule gefunden'); ctx.draw(); $(`[data-ksearch="${i}"]`).value = name; } catch (e) { fail(e); b.disabled = false; }
+      });
+      onEnter('[data-ksearch]', (inp) => $(`[data-kfind="${inp.dataset.ksearch}"]`));
+      $$('[data-kpick]').forEach((b) => b.onclick = () => {
+        const sc = schools[b.dataset.kpick][b.dataset.j]; const k = u.kids[b.dataset.kpick];
+        k.server = sc.server; k.school = sc.login_name; delete schools[b.dataset.kpick]; ctx.redraw();
+      });
+      $$('[data-ktest]').forEach((b) => b.onclick = async () => {
+        const out = $(`#ktest${b.dataset.ktest}`); out.textContent = 'Prüfe …'; b.disabled = true;
+        try { const r = await api('/api/info/untis-test', { method: 'POST', json: { kid: u.kids[b.dataset.ktest] } }); out.textContent = r.message; out.style.color = r.ok ? 'var(--green)' : 'var(--red)'; } catch (e) { out.textContent = e.message; out.style.color = 'var(--red)'; }
+        b.disabled = false;
+      });
+    },
+  });
 };
 
 // last: every route above must exist before the first one runs (a direct link to #/infos)

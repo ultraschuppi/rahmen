@@ -66,12 +66,12 @@ stehen im Repository von tesserae.em32dx. Kurz gefasst:
 4. tesserae.em32dx klonen, in `app/config.json` eintragen:
    `"serverUrl": "http://<pi-adresse>:8765"` und `"installUrl": "http://<pi-adresse>:8765/install"`.
    Dann das Paket mit deinem Zertifikat bauen (`.wgt`).
-5. In der Web-App unter **Zeitplan › Rahmen › .wgt hochladen** das Paket hochladen.
+5. In der Web-App unter **Einstellungen › Rahmen-App › .wgt hochladen** das Paket hochladen.
 6. Am Rahmen in der E-Paper-App als Inhaltsquelle **Benutzerdefiniert** wählen und
    `http://<pi-adresse>:8765/install` eintragen.
 7. Der Rahmen startet neu, installiert die App und meldet sich. In der Web-App erscheint
    „Ein Rahmen meldet sich“ → **Verbinden**.
-8. Unter **Zeitplan › Rahmen** das **Testbild** einschalten und prüfen, ob der Pfeil an der Wand
+8. Unter **Einstellungen › Rahmen** das **Testbild** einschalten und prüfen, ob der Pfeil an der Wand
    nach oben zeigt. Sonst die Ausrichtung umstellen.
 
 ## Selbst bauen

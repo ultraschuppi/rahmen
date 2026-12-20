@@ -169,6 +169,16 @@ impl Default for Selection {
     }
 }
 
+impl Settings {
+    /// The schedule's old vacation list became the holidays under Infos (with "weekend" on):
+    /// one list instead of two. Runs on every load; a save then stores the moved entries.
+    pub fn migrate(&mut self) {
+        for v in std::mem::take(&mut self.schedule.vacations) {
+            self.info.trips.push(Trip { name: v.name, from: v.from, to: v.to, ..Default::default() });
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
@@ -309,7 +319,7 @@ pub struct Info {
 }
 
 /// A holiday planned ahead: where, when, and which ski resorts belong to it.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Trip {
     /// "Skiurlaub Sölden"; empty: the place's name.
@@ -323,9 +333,21 @@ pub struct Trip {
     pub lat: f64,
     pub lon: f64,
     pub ski: Vec<SkiResort>,
+    /// Its days use the weekend plan (the schedule's slots, the programme's badge).
+    pub weekend: bool,
+}
+
+impl Default for Trip {
+    fn default() -> Self {
+        Trip { name: String::new(), from: String::new(), to: String::new(), place: String::new(), lat: 0.0, lon: 0.0, ski: vec![], weekend: true }
+    }
 }
 
 impl Trip {
+    /// Whether `d` (YYYY-MM-DD) lies within it.
+    pub fn covers(&self, d: chrono::NaiveDate) -> bool {
+        self.dates().is_some_and(|(f, t)| f <= d && d <= t)
+    }
     pub fn located(&self) -> bool {
         self.lat != 0.0 || self.lon != 0.0
     }

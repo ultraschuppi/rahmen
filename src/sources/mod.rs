@@ -299,7 +299,7 @@ fn weather_for(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool) -> Weath
 }
 
 /// The holiday under way or next to come: countdown, the weather there, its resorts' snow.
-fn trip_view(db: &Db, s: &Settings, date: NaiveDate) -> Option<info::TripView> {
+pub fn trip_view(db: &Db, s: &Settings, date: NaiveDate) -> Option<info::TripView> {
     let t = s.info.next_trip(date)?;
     let (from, to) = t.dates()?;
     let days: Vec<weather::Day> = if t.located() { parsed(db, WEATHER, &trip_key(t)).unwrap_or_default() } else { vec![] };
@@ -754,5 +754,24 @@ mod trip_tests {
         let v = trip_view_of("Sölden", from, to, d("2027-01-04"), &[], vec![]);
         assert_eq!((v.when.as_str(), v.weather.is_none()), ("Tag 3 von 8", true));
         assert_eq!(trip_view_of("x", from, to, to, &[], vec![]).when, "letzter Tag");
+    }
+}
+
+#[cfg(test)]
+mod migrate_tests {
+    use crate::settings::{Settings, Vacation};
+
+    #[test]
+    fn old_vacations_become_holidays_on_the_weekend_plan() {
+        let mut s = Settings::default();
+        s.schedule.vacations.push(Vacation { from: "2027-02-15".into(), to: "2027-02-19".into(), name: "Fasching".into() });
+        s.migrate();
+        assert!(s.schedule.vacations.is_empty());
+        assert_eq!(s.info.trips.len(), 1);
+        assert!(s.info.trips[0].weekend);
+        assert_eq!(s.info.trips[0].title(), "Fasching");
+        // a holiday stored before the switch existed runs as weekend
+        let t: crate::settings::Trip = serde_json::from_str(r#"{"name":"x","from":"2027-01-02","to":"2027-01-09"}"#).unwrap();
+        assert!(t.weekend);
     }
 }
