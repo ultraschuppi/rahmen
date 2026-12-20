@@ -6,6 +6,9 @@ in Web-App, Logs, README und Commits Deutsch. Das Repo ist privat.
 
 ## Bauen und laufen lassen (Windows-PC von Tim)
 
+Das Projekt liegt in `C:\Users\<user>\rahmen`, die Quelle der Rahmen-App daneben in `C:\Users\<user>\tesserae.em32dx`.
+Der Server wird aus dem Projektordner gestartet, damit `.\rahmen-data` gefunden wird.
+
 ```powershell
 cargo build --release          # web/ ist per include_str! eingebettet: nach JS/CSS-Änderungen neu bauen
 cargo test --release           # 25 Tests + 2 ignorierte (echte bergfex-Seite, Länderindex)
@@ -15,8 +18,8 @@ cargo test --release           # 25 Tests + 2 ignorierte (echte bergfex-Seite, L
 - Liegt der Ordner unter einem sehr langen Pfad, bricht der Linker: `CARGO_TARGET_DIR` auf einen kurzen
   Pfad setzen und die fertige exe daneben kopieren. `git clone -c core.longpaths=true`.
 - `rahmen.exe`, `rahmen-data/` und `target/` sind in .gitignore. `layouts/` (Vorschau-JPGs) bleibt untracked.
-- Die Windows-Firewall hat eine programmbezogene Regel (rahmen.exe, Profil Öffentlich, eingehend TCP+UDP).
-  Nach einem Umzug der exe in einen anderen Ordner braucht es eine neue Regel.
+- Die Windows-Firewall hat eine programmbezogene Regel „rahmen“ für `C:\Users\<user>\rahmen\rahmen.exe` (eingehend
+  TCP 8765, Profile Öffentlich und Privat). Nach einem Umzug der exe braucht es eine neue Regel (netsh, als Admin).
 - Server-Logs in UTC; lokal ist UTC+1.
 - Vorschau der Info-Bilder ohne Rahmen: `GET /info-preview?layout=quarter|photo&when=morning|afternoon[&date=YYYY-MM-DD]`
   (`quarter` = Spalte rechts, `photo` = Bild mit Wetter-Overlay). Nutzt die echten Daten.
