@@ -712,6 +712,7 @@ routes.infos = async () => {
   let dirty = false;
   let places = [];
   let places2 = [];
+  let skihits = []; // ski resort search hits
   const schools = {}; // kid index → school search hits
 
   const srcLine = (x) => {
@@ -755,8 +756,6 @@ routes.infos = async () => {
         <div class="small" style="margin-top:10px">Zweiter Ort, etwa das Urlaubsziel: ${info.weather.place2 ? `<b>${esc(info.weather.place2)}</b> <button class="small" id="place2del">entfernen</button>` : '<span class="muted">keiner</span>'}</div>
         <div class="row"><input type="text" id="place2" class="grow" placeholder="Ort suchen, z. B. Palma"><button id="geo2">Suchen</button></div>
         <div class="list small" id="places2">${places2.map((p, i) => `<button class="spread" style="width:100%;text-align:left" data-place2="${i}"><span>${esc(p.name)}<span class="muted"> · ${esc([p.region, p.country].filter(Boolean).join(', '))}</span></span><span class="muted">wählen</span></button>`).join('')}</div>
-        ${info.weather.place2 ? `<label class="field">Ist der zweite Ort ein Skigebiet: Link zu seinem Schneebericht bei bergfex<input type="text" id="ski2" value="${esc(info.weather.ski2 || '')}" placeholder="https://www.bergfex.at/soelden/schneebericht/"></label>
-        <div class="row"><button id="skitest" class="small" ${info.weather.ski2 ? '' : 'disabled'}>Schneebericht testen</button><span class="small" id="skiout"></span></div>` : ''}
         <label class="field">Wettermodell
           <select id="wmodel">
             <option value="dwd" ${info.weather.model === 'dwd' ? 'selected' : ''}>Deutscher Wetterdienst (ICON-D2 / ICON-EU)</option>
@@ -764,6 +763,12 @@ routes.infos = async () => {
           </select>
         </label>
         <p class="small muted">Abruf über Open-Meteo, ohne Konto. Die Kachel zeigt Tageshöchstwert und eine Zeile zum Regen, darunter die nächsten Stunden mit Symbol und Temperatur, zuletzt in einer Zeile das Wetter am zweiten Ort. Außerhalb Europas wählt Open-Meteo das Modell.</p>
+      </section>
+      <section class="card"><h2>Skigebiete</h2>
+        <p class="small muted">Aus dem Schneebericht bei bergfex: Schneehöhe Berg und Tal, Neuschnee, offene Lifte. Jedes Gebiet bekommt eine Zeile in der Wetterkachel.</p>
+        <div class="list small">${(info.ski || []).length ? info.ski.map((r, i) => `<div class="spread"><span><b>${esc(r.name)}</b></span><button class="small" data-skidel="${i}">entfernen</button></div>`).join('') : '<span class="muted">Noch keins.</span>'}</div>
+        <div class="row"><input type="text" id="skiq" class="grow" placeholder="Skigebiet suchen, z. B. Sölden"><button id="skigo">Suchen</button></div>
+        <div class="list small" id="skihits">${skihits.map((r, i) => `<button class="spread" style="width:100%;text-align:left" data-skiadd="${i}"><span>${esc(r.name)}<span class="muted"> · ${esc(r.country)}</span></span><span class="muted">hinzufügen</span></button>`).join('')}</div>
       </section>
       <section class="card"><h2>Kalender</h2>
         ${info.calendars.map((c, i) => `<div class="stack" style="gap:6px"><div class="row"><input type="text" data-c="name" data-i="${i}" value="${esc(c.name)}" placeholder="Name (sonst aus dem Kalender)" style="max-width:150px"><input type="url" class="grow" data-c="url" data-i="${i}" value="${esc(c.url)}" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics"><button class="icon" data-cdel="${i}" aria-label="Entfernen">✕</button></div>
@@ -809,15 +814,19 @@ routes.infos = async () => {
       info.weather = { ...info.weather, place2: [p.name, p.region].filter(Boolean).join(', '), lat2: p.lat, lon2: p.lon }; places2 = []; dirty = true; render();
     });
     const del2 = $('#place2del');
-    if (del2) del2.onclick = () => { info.weather = { ...info.weather, place2: '', lat2: 0, lon2: 0, ski2: '' }; dirty = true; render(); };
-    const ski2 = $('#ski2');
-    if (ski2) {
-      ski2.onchange = () => { info.weather.ski2 = ski2.value.trim(); $('#skitest').disabled = !info.weather.ski2; touch(); };
-      $('#skitest').onclick = async () => {
-        const out = $('#skiout'); out.textContent = 'Lade …'; out.style.color = '';
-        try { const r = await api('/api/info/ski-test', { method: 'POST', json: { url: ski2.value.trim() } }); out.textContent = r.message; out.style.color = r.ok ? 'var(--green, #1E6B2E)' : 'var(--red)'; } catch (e) { out.textContent = e.message; out.style.color = 'var(--red)'; }
-      };
-    }
+    if (del2) del2.onclick = () => { info.weather = { ...info.weather, place2: '', lat2: 0, lon2: 0 }; dirty = true; render(); };
+    $('#skigo').onclick = async () => {
+      const name = $('#skiq').value.trim(); if (!name) return;
+      try { skihits = (await api('/api/info/ski-search', { method: 'POST', json: { name } })).resorts; if (!skihits.length) toast('Kein Skigebiet dieses Namens bei bergfex'); render(); $('#skiq').value = name; } catch (e) { fail(e); }
+    };
+    $('#skiq').onkeydown = (e) => { if (e.key === 'Enter') $('#skigo').click(); };
+    $$('[data-skiadd]').forEach((b) => b.onclick = () => {
+      const r = skihits[b.dataset.skiadd];
+      info.ski = info.ski || [];
+      if (!info.ski.some((x) => x.url === r.url)) info.ski.push({ name: r.name, url: r.url });
+      skihits = []; dirty = true; render();
+    });
+    $$('[data-skidel]').forEach((b) => b.onclick = () => { info.ski.splice(b.dataset.skidel, 1); dirty = true; render(); });
     $$('[data-c]').forEach((i) => i.onchange = () => { info.calendars[i.dataset.i][i.dataset.c] = i.value.trim(); touch(); });
     $$('[data-cdel]').forEach((b) => b.onclick = () => { info.calendars.splice(b.dataset.cdel, 1); dirty = true; render(); });
     $('#cadd').onclick = () => { info.calendars.push({ name: '', url: '' }); dirty = true; render(); };

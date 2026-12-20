@@ -233,13 +233,11 @@ pub struct WeatherCfg {
     pub place2: String,
     pub lat2: f64,
     pub lon2: f64,
-    /// When the second place is a ski resort: the address of its snow report at bergfex.
-    pub ski2: String,
 }
 
 impl Default for WeatherCfg {
     fn default() -> Self {
-        WeatherCfg { place: String::new(), lat: 0.0, lon: 0.0, model: "dwd".into(), place2: String::new(), lat2: 0.0, lon2: 0.0, ski2: String::new() }
+        WeatherCfg { place: String::new(), lat: 0.0, lon: 0.0, model: "dwd".into(), place2: String::new(), lat2: 0.0, lon2: 0.0 }
     }
 }
 
@@ -249,11 +247,6 @@ impl WeatherCfg {
     }
     pub fn configured2(&self) -> bool {
         self.configured() && (self.lat2 != 0.0 || self.lon2 != 0.0)
-    }
-
-    /// The second place is a ski resort with a snow report to show.
-    pub fn ski(&self) -> bool {
-        self.configured2() && !self.ski2.trim().is_empty()
     }
 }
 
@@ -307,6 +300,25 @@ pub struct Info {
     pub weather: WeatherCfg,
     pub calendars: Vec<Calendar>,
     pub untis: Untis,
+    /// Ski resorts whose bergfex snow report goes into the weather tile, one line each.
+    #[serde(default)]
+    pub ski: Vec<SkiResort>,
+}
+
+/// A ski resort picked from bergfex's index in the web app.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SkiResort {
+    pub name: String,
+    /// "https://www.bergfex.at/soelden/schneebericht/"
+    pub url: String,
+}
+
+impl SkiResort {
+    /// The name as the tile shows it: "Stuhleck - Spital am Semmering" → "Stuhleck".
+    pub fn short(&self) -> String {
+        self.name.split(" - ").next().unwrap_or("").split(" / ").next().unwrap_or("").trim().to_string()
+    }
 }
 
 impl Info {

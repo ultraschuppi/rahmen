@@ -20,9 +20,9 @@ Raspberry Pi im Heimnetz läuft. Es
   der Erwachsenen aus iCal-Kalendern (etwa die private iCal-Adresse eines Google-Kalenders, mit
   Verbindungsprüfung) und das Wetter (Modelle des Deutschen Wetterdienstes oder Open-Meteos Auswahl,
   abgerufen über Open-Meteo; Tageswert plus die nächsten Stunden mit Symbol, Sonnenauf- und -untergang,
-  dazu wahlweise ein zweiter Ort, etwa das Urlaubsziel; ist er ein Skigebiet, kommt aus dessen
-  bergfex-Schneebericht eine Zeile mit Schneehöhe Berg und Tal, Neuschnee und offenen Liften dazu).
-  Ein Abfuhrkalender (viele Landkreise bieten ein
+  dazu wahlweise ein zweiter Ort, etwa das Urlaubsziel). Skigebiete lassen sich in der Web-App bei
+  bergfex suchen und hinzufügen; jedes bekommt aus seinem Schneebericht eine Zeile in der Wetterkachel
+  mit Schneehöhe Berg und Tal, Neuschnee und offenen Liften. Ein Abfuhrkalender (viele Landkreise bieten ein
   iCal-Abo je Adresse; für den AWB Landkreis Karlsruhe sucht die Web-App ihn nach Ort, Straße und
   Hausnummer) wird erkannt und landet als Zeile in der Wetterkachel statt unter den Terminen: der
   nächste Termin jeder Tonne, „Morgen: Restmüll · Wertstoff Do 7.1.“; nachmittags Hausaufgaben und der

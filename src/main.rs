@@ -94,7 +94,7 @@ pub fn app(state: Shared) -> Router {
         .route("/api/info/geocode", post(api::info_geocode))
         .route("/api/info/untis-test", post(api::info_untis_test))
         .route("/api/info/calendar-test", post(api::info_calendar_test))
-        .route("/api/info/ski-test", post(api::info_ski_test))
+        .route("/api/info/ski-search", post(api::info_ski_search))
         .route("/api/info/untis-schools", post(api::info_untis_schools))
         .route("/api/info/waste-providers", get(api::info_waste_providers))
         .route("/api/info/waste-towns", post(api::info_waste_towns))

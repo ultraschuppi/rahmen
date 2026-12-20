@@ -263,3 +263,149 @@ mod live_tests {
         println!("SNOW {} | {}", s.summary(), s.line().unwrap_or_default());
     }
 }
+
+// -- finding a resort --------------------------------------------------------------------
+
+/// One entry of bergfex's resort index.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Resort {
+    pub name: String,
+    /// The snow report's address: "https://www.bergfex.at/soelden/schneebericht/"
+    pub url: String,
+    pub country: String,
+}
+
+/// The country pages that list every resort with a snow report. Each is one request.
+pub const INDEX: &[(&str, &str)] = &[
+    ("Österreich", "https://www.bergfex.at/oesterreich/schneebericht/"),
+    ("Deutschland", "https://www.bergfex.de/deutschland/schneebericht/"),
+    ("Schweiz", "https://www.bergfex.ch/schweiz/schneebericht/"),
+    ("Südtirol", "https://www.bergfex.it/suedtirol/schneebericht/"),
+    ("Italien", "https://www.bergfex.it/italien/schneebericht/"),
+    ("Frankreich", "https://www.bergfex.at/frankreich/schneebericht/"),
+    ("Liechtenstein", "https://www.bergfex.at/liechtenstein/schneebericht/"),
+    ("Spanien", "https://www.bergfex.at/spanien/schneebericht/"),
+];
+
+/// Loads the whole index: every country page that answers. Slow (a dozen requests), so the
+/// caller keeps the result for a day.
+pub fn index() -> Vec<Resort> {
+    let mut out: Vec<Resort> = vec![];
+    for (country, url) in INDEX {
+        if let Ok(body) = super::get(url) {
+            let base = url.split('/').take(3).collect::<Vec<_>>().join("/");
+            for r in index_links(&body, &base, country) {
+                if !out.iter().any(|o| o.url == r.url) {
+                    out.push(r);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The resort links of one country page: `<a href="/soelden/schneebericht/">Sölden</a>`.
+/// The page's own link and region pages carry other texts and drop out.
+pub fn index_links(html: &str, base: &str, country: &str) -> Vec<Resort> {
+    let mut out = vec![];
+    for part in html.split("<a ").skip(1) {
+        let Some(href) = part.split_once("href=\"").and_then(|(_, r)| r.split('"').next()) else { continue };
+        let Some(slug) = href.strip_prefix('/').and_then(|h| h.strip_suffix("/schneebericht/")) else { continue };
+        if slug.contains('/') || slug.is_empty() {
+            continue;
+        }
+        let Some(inner) = part.split_once('>').map(|(_, r)| r) else { continue };
+        let name = text(inner.split("</a>").next().unwrap_or(""));
+        if name.is_empty() || name == "Schneeberichte" || name.starts_with("Schneebericht") {
+            continue;
+        }
+        let url = format!("{base}/{slug}/schneebericht/");
+        if !out.iter().any(|r: &Resort| r.url == url) {
+            out.push(Resort { name, url, country: country.to_string() });
+        }
+    }
+    out
+}
+
+/// Case- and umlaut-insensitive: "soelden" finds "Sölden", "st anton" finds "St. Anton".
+pub fn fold(s: &str) -> String {
+    s.to_lowercase()
+        .replace('ä', "ae")
+        .replace('ö', "oe")
+        .replace('ü', "ue")
+        .replace('ß', "ss")
+        .replace(['.', '-', '/', ','], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The resorts whose name holds every word of the query, best matches first.
+pub fn search<'a>(index: &'a [Resort], q: &str) -> Vec<&'a Resort> {
+    let q = fold(q);
+    let words: Vec<&str> = q.split(' ').filter(|w| !w.is_empty()).collect();
+    if words.is_empty() {
+        return vec![];
+    }
+    let mut hits: Vec<(usize, &Resort)> = index
+        .iter()
+        .filter_map(|r| {
+            let n = fold(&r.name);
+            if words.iter().all(|w| n.contains(w)) {
+                // a name that starts with the query ranks first, then shorter names
+                Some((if n.starts_with(&q) { 0 } else { 1000 } + n.len(), r))
+            } else {
+                None
+            }
+        })
+        .collect();
+    hits.sort_by_key(|(k, _)| *k);
+    hits.into_iter().map(|(_, r)| r).take(12).collect()
+}
+
+#[cfg(test)]
+mod index_tests {
+    use super::*;
+
+    #[test]
+    fn index_links_keep_resorts_only() {
+        let html = r#"<a href="/oesterreich/schneebericht/" class="x">Schneeberichte</a>
+<tr><td><a href="/achensee/schneebericht/">Achensee</a></td></tr>
+<a href="/tirol/wetter/">Tirol</a><a href="/soelden/schneebericht/"><b>S&ouml;lden</b></a>
+<a href="/soelden/schneebericht/">Sölden</a>"#;
+        let r = index_links(html, "https://www.bergfex.at", "Österreich");
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[1].name, "Sölden");
+        assert_eq!(r[1].url, "https://www.bergfex.at/soelden/schneebericht/");
+    }
+
+    #[test]
+    fn search_ignores_case_and_umlauts() {
+        let idx = vec![
+            Resort { name: "Sölden".into(), url: "u1".into(), country: "Österreich".into() },
+            Resort { name: "St. Anton am Arlberg".into(), url: "u2".into(), country: "Österreich".into() },
+            Resort { name: "Stuhleck - Spital am Semmering".into(), url: "u3".into(), country: "Österreich".into() },
+        ];
+        assert_eq!(search(&idx, "soelden")[0].url, "u1");
+        assert_eq!(search(&idx, "st anton")[0].url, "u2");
+        assert_eq!(search(&idx, "Semmering")[0].url, "u3");
+        assert!(search(&idx, "   ").is_empty());
+        assert!(search(&idx, "zermatt").is_empty());
+    }
+}
+
+#[cfg(test)]
+mod live_index_tests {
+    /// `cargo test live_index -- --ignored --nocapture`: how many resorts each country page gives.
+    #[test]
+    #[ignore]
+    fn live_index() {
+        for (country, url) in super::INDEX {
+            let n = match super::super::get(url) {
+                Ok(b) => super::index_links(&b, &url.split('/').take(3).collect::<Vec<_>>().join("/"), country).len().to_string(),
+                Err(e) => format!("ERR {e}"),
+            };
+            println!("INDEX {country}: {n}");
+        }
+    }
+}

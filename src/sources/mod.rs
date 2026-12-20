@@ -60,6 +60,10 @@ pub fn cal_key(url: &str) -> String {
     short_hash(url.trim())
 }
 
+pub fn ski_key(url: &str) -> String {
+    format!("ski-{}", short_hash(url.trim()))
+}
+
 pub fn kid_key(k: &UntisKid) -> String {
     short_hash(&format!("{}|{}|{}", k.server.trim(), k.school.trim(), k.user.trim()))
 }
@@ -130,9 +134,11 @@ pub fn refresh(db: &Db, s: &Settings, tz: Tz, force: bool) {
         let r = weather::fetch(i.weather.lat2, i.weather.lon2, &s.schedule.timezone, model);
         note(db, WEATHER, "forecast2", &format!("Wetter {}", i.weather.place2), r.and_then(|d| Ok(serde_json::to_string(&d)?)));
     }
-    if i.weather.ski() && stale(db, WEATHER, "ski2", WEATHER_TTL, force) {
-        let r = ski::fetch(&i.weather.ski2);
-        note(db, WEATHER, "ski2", "Schneebericht", r.and_then(|d| Ok(serde_json::to_string(&d)?)));
+    for r in i.ski.iter().filter(|r| !r.url.trim().is_empty()) {
+        if stale(db, WEATHER, &ski_key(&r.url), WEATHER_TTL, force) {
+            let got = ski::fetch(&r.url);
+            note(db, WEATHER, &ski_key(&r.url), &format!("Schneebericht {}", r.short()), got.and_then(|d| Ok(serde_json::to_string(&d)?)));
+        }
     }
     // calendars
     let today = tz.timestamp_opt(now(), 0).unwrap().date_naive();
@@ -209,10 +215,9 @@ pub fn status(db: &Db, s: &Settings, tz: Tz) -> Vec<SourceStatus> {
         let sum = days.iter().find(|d| d.date == today).map(|d| format!("heute {}° bis {}°, {}", d.tmin.round() as i32, d.tmax.round() as i32, weather::describe(d.code))).unwrap_or_default();
         out.push(row(WEATHER, "forecast2".into(), format!("Wetter · {}", s.info.weather.place2), sum));
     }
-    if s.info.weather.ski() {
-        let snow: Option<ski::Snow> = parsed(db, WEATHER, "ski2");
-        let name = snow.as_ref().map(|x| x.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| s.info.weather.place2.clone());
-        out.push(row(WEATHER, "ski2".into(), format!("Schneebericht · {name}"), snow.map(|x| x.summary()).unwrap_or_default()));
+    for r in s.info.ski.iter().filter(|r| !r.url.trim().is_empty()) {
+        let snow: Option<ski::Snow> = parsed(db, WEATHER, &ski_key(&r.url));
+        out.push(row(WEATHER, ski_key(&r.url), format!("Schneebericht · {}", r.short()), snow.map(|x| x.summary()).unwrap_or_default()));
     }
     for c in s.info.calendars.iter().filter(|c| !c.url.trim().is_empty()) {
         let ev: Vec<ical::CalEvent> = parsed(db, CALENDAR, &cal_key(&c.url)).unwrap_or_default();
@@ -241,7 +246,7 @@ pub fn status(db: &Db, s: &Settings, tz: Tz) -> Vec<SourceStatus> {
 
 fn weather_for(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool) -> Weather {
     if !s.info.weather.configured() {
-        return Weather { sky: info::Sky::Cloud, temp: 0, line: "Wetter nicht eingerichtet".into(), hours: vec![], away: None, sun: None, waste: None };
+        return Weather { sky: info::Sky::Cloud, temp: 0, line: "Wetter nicht eingerichtet".into(), hours: vec![], away: None, sun: None, waste: None, ski: ski_lines(db, s) };
     }
     let days: Vec<weather::Day> = parsed(db, WEATHER, "forecast").unwrap_or_default();
     match days.iter().find(|d| d.date == date) {
@@ -249,9 +254,9 @@ fn weather_for(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool) -> Weath
             let (from, to) = if afternoon { (13, 21) } else { (7, 19) };
             // the strip: morning 8–18 h, afternoon 14–22 h, every two hours
             let hours = weather::hours(d, from + 1, 2, if afternoon { 5 } else { 6 });
-            Weather { sky: weather::sky(d.code), temp: d.tmax.round() as i32, line: weather::line(d, from, to), hours, away: away_for(db, s, date), sun: d.sunrise.clone().zip(d.sunset.clone()), waste: None }
+            Weather { sky: weather::sky(d.code), temp: d.tmax.round() as i32, line: weather::line(d, from, to), hours, away: away_for(db, s, date), sun: d.sunrise.clone().zip(d.sunset.clone()), waste: None, ski: ski_lines(db, s) }
         }
-        None => Weather { sky: info::Sky::Cloud, temp: 0, line: "keine Wetterdaten".into(), hours: vec![], away: None, sun: None, waste: None },
+        None => Weather { sky: info::Sky::Cloud, temp: 0, line: "keine Wetterdaten".into(), hours: vec![], away: None, sun: None, waste: None, ski: ski_lines(db, s) },
     }
 }
 
@@ -264,9 +269,30 @@ fn away_for(db: &Db, s: &Settings, date: NaiveDate) -> Option<info::Away> {
     let d = days.iter().find(|d| d.date == date)?;
     // the place as picked, without the region: "Palma de Mallorca"
     let place = s.info.weather.place2.split(',').next().unwrap_or("").trim().to_string();
-    // the resort's latest snow report, when the second place is one
-    let ski = if s.info.weather.ski() { parsed::<ski::Snow>(db, WEATHER, "ski2").and_then(|x| x.line()) } else { None };
-    Some(info::Away { place, sky: weather::sky(d.code), temp: d.tmax.round() as i32, line: weather::describe(d.code).to_string(), ski })
+    Some(info::Away { place, sky: weather::sky(d.code), temp: d.tmax.round() as i32, line: weather::describe(d.code).to_string() })
+}
+
+/// One line per ski resort from its latest snow report: ("Sölden", "130 cm Berg · …").
+fn ski_lines(db: &Db, s: &Settings) -> Vec<(String, String)> {
+    s.info
+        .ski
+        .iter()
+        .filter(|r| !r.url.trim().is_empty())
+        .filter_map(|r| parsed::<ski::Snow>(db, WEATHER, &ski_key(&r.url)).and_then(|x| x.line()).map(|l| (r.short(), l)))
+        .collect()
+}
+
+/// Finds resorts by name in bergfex's index, which is loaded once a day.
+pub fn ski_search(db: &Db, q: &str) -> Result<Vec<ski::Resort>> {
+    if stale(db, WEATHER, "ski-index", 24 * 3600, false) {
+        let idx = ski::index();
+        if idx.is_empty() {
+            anyhow::bail!("bergfex ist gerade nicht erreichbar.");
+        }
+        note(db, WEATHER, "ski-index", "Skigebiete", Ok(serde_json::to_string(&idx)?));
+    }
+    let idx: Vec<ski::Resort> = parsed(db, WEATHER, "ski-index").unwrap_or_default();
+    Ok(ski::search(&idx, q).into_iter().cloned().collect())
 }
 
 fn lesson_status(p: &untis::Period) -> Status {
