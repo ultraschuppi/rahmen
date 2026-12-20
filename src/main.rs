@@ -95,6 +95,10 @@ pub fn app(state: Shared) -> Router {
         .route("/api/info/untis-test", post(api::info_untis_test))
         .route("/api/info/calendar-test", post(api::info_calendar_test))
         .route("/api/info/untis-schools", post(api::info_untis_schools))
+        .route("/api/info/waste-providers", get(api::info_waste_providers))
+        .route("/api/info/waste-towns", post(api::info_waste_towns))
+        .route("/api/info/waste-streets", post(api::info_waste_streets))
+        .route("/api/info/waste-feed", post(api::info_waste_feed))
         .route("/api/occasions", get(api::occasions).post(|s, b| api::occasion_save(s, None, b)))
         .route(
             "/api/occasions/{id}",

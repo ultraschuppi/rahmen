@@ -962,3 +962,43 @@ pub async fn info_preview(State(st): State<Shared>, Query(q): Query<InfoPreviewQ
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
+
+// -- waste collection calendar by address -----------------------------------------------
+
+#[derive(Deserialize)]
+pub struct WasteBody {
+    pub provider: String,
+    #[serde(default)]
+    pub town: String,
+    #[serde(default)]
+    pub street: String,
+    #[serde(default)]
+    pub number: String,
+}
+
+/// The providers whose address form rahmen can work through.
+pub async fn info_waste_providers() -> R {
+    Ok(Json(json!({ "providers": sources::waste::PROVIDERS })).into_response())
+}
+
+pub async fn info_waste_towns(Json(b): Json<WasteBody>) -> R {
+    let r = blocking(move || sources::waste::provider(&b.provider).and_then(sources::waste::towns)).await?;
+    r.map(|items| Json(json!({ "items": items })).into_response()).map_err(|e| bad(&e.to_string()))
+}
+
+pub async fn info_waste_streets(Json(b): Json<WasteBody>) -> R {
+    if b.town.trim().is_empty() {
+        return Err(bad("Erst den Ort wählen."));
+    }
+    let r = blocking(move || sources::waste::provider(&b.provider).and_then(|p| sources::waste::streets(p, &b.town))).await?;
+    r.map(|items| Json(json!({ "items": items })).into_response()).map_err(|e| bad(&e.to_string()))
+}
+
+/// The iCal link for one address, to be added as a calendar.
+pub async fn info_waste_feed(Json(b): Json<WasteBody>) -> R {
+    if b.town.trim().is_empty() || b.street.trim().is_empty() || b.number.trim().is_empty() {
+        return Err(bad("Ort, Straße und Hausnummer, bitte."));
+    }
+    let r = blocking(move || sources::waste::provider(&b.provider).and_then(|p| sources::waste::feed(p, &b.town, &b.street, &b.number))).await?;
+    r.map(|url| Json(json!({ "url": url })).into_response()).map_err(|e| bad(&e.to_string()))
+}

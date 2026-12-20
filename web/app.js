@@ -766,6 +766,14 @@ routes.infos = async () => {
           <div class="row"><button data-ctest="${i}">Verbindung testen</button><span class="small muted grow" id="ctest${i}"></span></div></div>`).join('')}
         <button id="cadd">＋ Kalender</button>
         <p class="small muted">Google Kalender: Einstellungen des Kalenders › „Kalender integrieren“ › <b>Privatadresse im iCal-Format</b> kopieren. Die Adresse ist geheim wie ein Passwort und bleibt auf diesem Server.</p>
+        <details id="wfind"><summary>Abfuhrkalender nach Adresse suchen</summary>
+          <div class="stack" style="gap:6px;margin-top:8px">
+            <div class="row"><select id="wprov"></select><select id="wtown"><option value="">Ort …</option></select></div>
+            <div class="row"><select id="wstreet" class="grow" disabled><option value="">Straße …</option></select><input type="text" id="wnr" placeholder="Nr." style="max-width:80px"><button id="wgo" disabled>Kalender suchen</button></div>
+            <span class="small muted" id="wout"></span>
+          </div>
+          <p class="small muted">Für Landkreise, die ihre Abfuhrtermine als Kalender-Abo je Adresse anbieten. Der Kalender wird erkannt und steht als Zeile „Morgen: Restmüll“ in der Wetterkachel, nicht unter den Terminen.</p>
+        </details>
       </section>
       <div class="spread"><h2 style="margin:0">Untis</h2><label class="field" style="flex-direction:row;align-items:center;gap:8px">Abruf um<input type="time" id="ftime" value="${esc(info.untis.fetch_time)}"></label></div>
       ${info.untis.kids.map(kidCard).join('')}
@@ -808,6 +816,44 @@ routes.infos = async () => {
       try { const r = await api('/api/info/calendar-test', { method: 'POST', json: { url: c.url } }); out.textContent = r.message; out.style.color = r.ok ? 'var(--green, #1E6B2E)' : 'var(--red)'; } catch (e) { out.textContent = e.message; out.style.color = 'var(--red)'; }
       b.disabled = false;
     });
+    // the waste calendar finder: provider → town → street + number → iCal link as a new calendar
+    {
+      const prov = $('#wprov'), town = $('#wtown'), street = $('#wstreet'), nr = $('#wnr'), go = $('#wgo'), out = $('#wout');
+      const say = (t, bad) => { out.textContent = t; out.style.color = bad ? 'var(--red)' : ''; };
+      const fill = (sel, items, first) => { sel.innerHTML = `<option value="">${first}</option>` + items.map((i) => `<option value="${esc(i)}">${esc(i)}</option>`).join(''); };
+      let loaded = false;
+      $('#wfind').ontoggle = async () => {
+        if (!$('#wfind').open || loaded) return;
+        loaded = true;
+        try {
+          const p = await api('/api/info/waste-providers');
+          prov.innerHTML = p.providers.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('');
+          say('Hole Orte …');
+          const t = await api('/api/info/waste-towns', { method: 'POST', json: { provider: prov.value } });
+          fill(town, t.items, 'Ort …'); say('');
+        } catch (e) { say(e.message, true); loaded = false; }
+      };
+      town.onchange = async () => {
+        street.disabled = true; go.disabled = true; fill(street, [], 'Straße …');
+        if (!town.value) return;
+        say('Hole Straßen …');
+        try {
+          const s = await api('/api/info/waste-streets', { method: 'POST', json: { provider: prov.value, town: town.value } });
+          fill(street, s.items, 'Straße …'); street.disabled = false; say('');
+        } catch (e) { say(e.message, true); }
+      };
+      street.onchange = () => { go.disabled = !street.value; };
+      go.onclick = async () => {
+        if (!nr.value.trim()) { say('Hausnummer fehlt', true); return; }
+        go.disabled = true; say('Suche …');
+        try {
+          const r = await api('/api/info/waste-feed', { method: 'POST', json: { provider: prov.value, town: town.value, street: street.value, number: nr.value } });
+          if (!info.calendars.some((c) => c.url === r.url)) info.calendars.push({ name: 'Abfuhrtermine', url: r.url });
+          dirty = true; render();
+          toast('Abfuhrkalender eingetragen. Oben speichern, dann wird er geholt.');
+        } catch (e) { say(e.message, true); go.disabled = false; }
+      };
+    }
     $('#ftime').onchange = (e) => { info.untis.fetch_time = e.target.value; touch(); };
     $$('[data-k]').forEach((i) => i.onchange = () => {
       const k = info.untis.kids[i.dataset.i];

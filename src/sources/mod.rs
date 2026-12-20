@@ -8,6 +8,7 @@
 
 pub mod ical;
 pub mod untis;
+pub mod waste;
 pub mod weather;
 
 use anyhow::Result;
@@ -26,6 +27,8 @@ pub const UNTIS: &str = "untis";
 /// How long cached data is good for.
 const WEATHER_TTL: i64 = 60 * 60;
 const CALENDAR_TTL: i64 = 30 * 60;
+/// How far ahead calendars are read: four weeks, so the next pickup of every bin is known.
+const CAL_DAYS: i64 = 28;
 /// Untis: at the fetch time, then every four hours until the evening.
 const UNTIS_REPEAT_H: i64 = 4;
 /// After a failed fetch, try again this much later.
@@ -134,7 +137,7 @@ pub fn refresh(db: &Db, s: &Settings, tz: Tz, force: bool) {
         let key = cal_key(&c.url);
         if stale(db, CALENDAR, &key, CALENDAR_TTL, force) {
             let r = ical::fetch(&c.url)
-                .and_then(|ics| ical::events(&ics, &c.name, tz, today - Duration::days(1), today + Duration::days(14)))
+                .and_then(|ics| ical::events(&ics, &c.name, tz, today - Duration::days(1), today + Duration::days(CAL_DAYS)))
                 .and_then(|ev| Ok(serde_json::to_string(&ev)?));
             note(db, CALENDAR, &key, &format!("Kalender {}", c.name), r);
         }
@@ -393,28 +396,38 @@ pub fn waste_label(title: &str) -> String {
     waste_kind(title).map(str::to_string).unwrap_or_else(|| title.split(" (").next().unwrap_or(title).trim().to_string())
 }
 
-/// The bins collected on `date`, each once, in calendar order.
-fn waste_for(db: &Db, s: &Settings, date: NaiveDate) -> Vec<String> {
-    let mut out: Vec<String> = vec![];
-    for (_, e) in cal_events(db, s, date).into_iter().filter(|(w, _)| *w) {
-        let l = waste_label(&e.title);
-        if !out.contains(&l) {
-            out.push(l);
+/// The next pickup of every bin from `from` on, within the calendar window, soonest first.
+/// The mobile hazardous-waste collection is no bin and is left out.
+fn waste_next(db: &Db, s: &Settings, from: NaiveDate) -> Vec<(String, NaiveDate)> {
+    let mut out: Vec<(String, NaiveDate)> = vec![];
+    for i in 0..CAL_DAYS {
+        let date = from + Duration::days(i);
+        for (_, e) in cal_events(db, s, date).into_iter().filter(|(w, _)| *w) {
+            let l = waste_label(&e.title);
+            if l != "Schadstoffmobil" && !out.iter().any(|(k, _)| *k == l) {
+                out.push((l, date));
+            }
         }
     }
     out
 }
 
-/// "Heute: Restmüll" on a pickup morning, else "Morgen: Wertstoff" (the bins go out the
-/// evening before); None when neither day has one.
-fn waste_line(today: &[String], tomorrow: &[String], afternoon: bool) -> Option<String> {
-    if !afternoon && !today.is_empty() {
-        Some(format!("Heute: {}", today.join(", ")))
-    } else if !tomorrow.is_empty() {
-        Some(format!("Morgen: {}", tomorrow.join(", ")))
-    } else {
-        None
+/// "Morgen: Restmüll · Wertstoff Mo 5.1.": the next date of every bin; today's (in the
+/// morning) and tomorrow's by name, since the bin goes out the evening before.
+fn waste_line(next: &[(String, NaiveDate)], today: NaiveDate) -> Option<String> {
+    const WD: [&str; 7] = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
+    if next.is_empty() {
+        return None;
     }
+    let parts: Vec<String> = next
+        .iter()
+        .map(|(bin, d)| match (*d - today).num_days() {
+            0 => format!("Heute: {bin}"),
+            1 => format!("Morgen: {bin}"),
+            _ => format!("{bin} {} {}.{}.", WD[d.weekday().num_days_from_monday() as usize], d.day(), d.month()),
+        })
+        .collect();
+    Some(parts.join(" · "))
 }
 
 fn events_for(db: &Db, s: &Settings, date: NaiveDate) -> Vec<Event> {
@@ -461,8 +474,9 @@ pub fn day_data(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool) -> Opti
     let mut d = one_day(db, s, date, afternoon, afternoon);
     // the next day too: the afternoon shows it, and so does a free day before a school day
     d.tomorrow = Some(Box::new(one_day(db, s, date + Duration::days(1), false, false)));
-    let (today, next) = (waste_for(db, s, date), waste_for(db, s, date + Duration::days(1)));
-    d.weather.waste = waste_line(&today, &next, afternoon);
+    // the bins: in the afternoon today's pickup is done, so from tomorrow on
+    let from = if afternoon { date + Duration::days(1) } else { date };
+    d.weather.waste = waste_line(&waste_next(db, s, from), date);
     Some(d)
 }
 
@@ -571,11 +585,12 @@ mod waste_tests {
     }
 
     #[test]
-    fn bins_line_prefers_today_in_the_morning_and_tomorrow_later() {
-        let (r, w) = (vec!["Restmüll".to_string()], vec!["Wertstoff".to_string(), "Papier".to_string()]);
-        assert_eq!(waste_line(&r, &w, false).as_deref(), Some("Heute: Restmüll"));
-        assert_eq!(waste_line(&r, &w, true).as_deref(), Some("Morgen: Wertstoff, Papier"));
-        assert_eq!(waste_line(&[], &w, false).as_deref(), Some("Morgen: Wertstoff, Papier"));
-        assert_eq!(waste_line(&r, &[], true), None);
+    fn bins_line_names_today_and_tomorrow_and_dates_the_rest() {
+        let d = |m: u32, day: u32| NaiveDate::from_ymd_opt(if m == 1 { 2027 } else { 2026 }, m, day).unwrap();
+        let today = d(12, 28);
+        let next = vec![("Restmüll".to_string(), d(12, 29)), ("Wertstoff".to_string(), d(1, 5))];
+        assert_eq!(waste_line(&next, today).as_deref(), Some("Morgen: Restmüll · Wertstoff Di 5.1."));
+        assert_eq!(waste_line(&next, d(12, 29)).as_deref(), Some("Heute: Restmüll · Wertstoff Di 5.1."));
+        assert_eq!(waste_line(&[], today), None);
     }
 }

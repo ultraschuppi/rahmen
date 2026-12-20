@@ -222,10 +222,10 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
     let hc = |hour: u32, sky: Sky, temp: i32| HourCast { hour, sky, temp };
     let weather = if afternoon {
         let hours = vec![hc(14, Sky::Rain, 4), hc(16, Sky::Cloud, 3), hc(18, Sky::Cloud, 2), hc(20, Sky::Moon, 1), hc(22, Sky::Snow, 0)];
-        Weather { sky: Sky::Cloud, temp: 4, line: "abends trocken".into(), hours, away: None, sun: Some(("8:12".into(), "16:30".into())), waste: Some("Morgen: Wertstoff, Papier".into()) }
+        Weather { sky: Sky::Cloud, temp: 4, line: "abends trocken".into(), hours, away: None, sun: Some(("8:12".into(), "16:30".into())), waste: Some("Morgen: Wertstoff · Restmüll Fr 9.1.".into()) }
     } else {
         let hours = vec![hc(8, Sky::Sun, -1), hc(10, Sky::SunCloud, 1), hc(12, Sky::Cloud, 3), hc(14, Sky::Rain, 3), hc(16, Sky::Rain, 2), hc(18, Sky::Cloud, 1)];
-        Weather { sky: Sky::Rain, temp: 3, line: "Regen ab 14 Uhr · Schirm".into(), hours, away: None, sun: Some(("8:12".into(), "16:30".into())), waste: Some("Heute: Restmüll".into()) }
+        Weather { sky: Sky::Rain, temp: 3, line: "Regen ab 14 Uhr · Schirm".into(), hours, away: None, sun: Some(("8:12".into(), "16:30".into())), waste: Some("Heute: Restmüll · Papier Mi 7.1.".into()) }
     };
     let events = vec![
         Event { time: "12:30".into(), text: "Zahnarzt Tim".into() },
@@ -565,7 +565,8 @@ pub fn render_overlay(w: &Weather, path: &Path, crop: Option<Crop>, fit: &str, d
     {
         let tw = canvas.width() as f32;
         let mut pen = Pen::new(&mut canvas);
-        let lw = pen.width(false, 28.0, &w.line) + 48.0;
+        let ww = w.waste.as_deref().map(|t| pen.width(false, 26.0, t) + 96.0).unwrap_or(0.0);
+        let lw = (pen.width(false, 28.0, &w.line) + 48.0).max(ww);
         let bw = lw.max(if w.hours.is_empty() { 300.0 } else { 480.0 }).min(tw * 0.45);
         let bh = 150.0 + weather_extra(w);
         let (ix, iy, iw) = tile(&mut pen, &ink, tw - 36.0 - bw, 36.0, bw, bh);
@@ -602,7 +603,8 @@ fn marked_line(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, color: [u8; 3]
 /// the second place's line.
 fn weather_extra(w: &Weather) -> f32 {
     (if w.hours.is_empty() { 0.0 } else { 118.0 })
-        + (if w.sun.is_some() || w.waste.is_some() { 52.0 } else { 0.0 })
+        + (if w.sun.is_some() { 52.0 } else { 0.0 })
+        + (if w.waste.is_some() { 52.0 } else { 0.0 })
         + (if w.away.is_some() { 52.0 } else { 0.0 })
 }
 
@@ -620,17 +622,29 @@ fn weather_body(pen: &mut Pen, ink: &Inks, w: &Weather, ix: f32, iy: f32, iw: f3
         pen.hours(&w.hours, ix, y + 6.0, iw, ink);
         y += 118.0;
     }
-    // the day's light, and which bin goes out
-    if w.sun.is_some() || w.waste.is_some() {
+    // the day's light
+    if let Some((up, down)) = &w.sun {
         pen.rect(ix as i32, y as i32, iw as i32, 2, ink.black);
-        let mut x = ix;
-        if let Some((up, down)) = &w.sun {
-            pen.sun((ix + 20.0) as i32, (y + 28.0) as i32, 40, ink);
-            x += 48.0 + pen.text(false, 26.0, ix + 48.0, y + 38.0, ink.black, &format!("{up} – {down}")) + 30.0;
+        pen.sun((ix + 20.0) as i32, (y + 28.0) as i32, 40, ink);
+        pen.text(false, 26.0, ix + 48.0, y + 38.0, ink.black, &format!("{up} – {down}"));
+        y += 52.0;
+    }
+    // the bins: "Morgen: Restmüll · Wertstoff Mo 5.1.", the first part bold when it is a day's name
+    if let Some(t) = &w.waste {
+        pen.rect(ix as i32, y as i32, iw as i32, 2, ink.black);
+        pen.bin((ix + 4.0) as i32, (y + 10.0) as i32, 36, ink);
+        let (bold, rest) = match t.split_once(" · ") {
+            Some((a, b)) if a.starts_with("Heute:") || a.starts_with("Morgen:") => (a, Some(b)),
+            None if t.starts_with("Heute:") || t.starts_with("Morgen:") => (t.as_str(), None),
+            _ => ("", Some(t.as_str())),
+        };
+        let mut x = ix + 48.0;
+        if !bold.is_empty() {
+            x += pen.text(true, 26.0, x, y + 38.0, ink.black, bold);
         }
-        if let Some(t) = &w.waste {
-            pen.bin(x as i32, (y + 10.0) as i32, 36, ink);
-            pen.text_fit(true, 26.0, x + 46.0, y + 38.0, ix + iw - x - 46.0, ink.black, t);
+        if let Some(r) = rest {
+            let r = if bold.is_empty() { r.to_string() } else { format!(" · {r}") };
+            pen.text_fit(false, 26.0, x, y + 38.0, ix + iw - x, ink.black, &r);
         }
         y += 52.0;
     }
