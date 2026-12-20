@@ -27,7 +27,7 @@ static REGULAR: &[u8] = include_bytes!("../fonts/FiraSans-Regular.ttf");
 static BOLD: &[u8] = include_bytes!("../fonts/FiraSans-Bold.ttf");
 
 /// Bump when the placeholder data or the drawing changes, so cached renders are redone.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// Where the information goes: a 640 px column of tiles beside a 4:3 photo. The one layout
 /// there is; whether a picture gets it at all is `layout_for`'s answer.
@@ -128,6 +128,10 @@ pub struct Weather {
     pub hours: Vec<HourCast>,
     /// The second place (the holiday's), one line.
     pub away: Option<Away>,
+    /// Sunrise and sunset, "8:12" and "16:30".
+    pub sun: Option<(String, String)>,
+    /// The bins: "Heute: Restmüll" or "Morgen: Wertstoff, Papier".
+    pub waste: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -218,10 +222,10 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
     let hc = |hour: u32, sky: Sky, temp: i32| HourCast { hour, sky, temp };
     let weather = if afternoon {
         let hours = vec![hc(14, Sky::Rain, 4), hc(16, Sky::Cloud, 3), hc(18, Sky::Cloud, 2), hc(20, Sky::Moon, 1), hc(22, Sky::Snow, 0)];
-        Weather { sky: Sky::Cloud, temp: 4, line: "abends trocken".into(), hours, away: None }
+        Weather { sky: Sky::Cloud, temp: 4, line: "abends trocken".into(), hours, away: None, sun: Some(("8:12".into(), "16:30".into())), waste: Some("Morgen: Wertstoff, Papier".into()) }
     } else {
         let hours = vec![hc(8, Sky::Sun, -1), hc(10, Sky::SunCloud, 1), hc(12, Sky::Cloud, 3), hc(14, Sky::Rain, 3), hc(16, Sky::Rain, 2), hc(18, Sky::Cloud, 1)];
-        Weather { sky: Sky::Rain, temp: 3, line: "Regen ab 14 Uhr · Schirm".into(), hours, away: None }
+        Weather { sky: Sky::Rain, temp: 3, line: "Regen ab 14 Uhr · Schirm".into(), hours, away: None, sun: Some(("8:12".into(), "16:30".into())), waste: Some("Heute: Restmüll".into()) }
     };
     let events = vec![
         Event { time: "12:30".into(), text: "Zahnarzt Tim".into() },
@@ -233,7 +237,7 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
         let l = |v: Vec<Lesson>| if school_t { v } else { vec![] };
         Box::new(DayData {
             date: t,
-            weather: Weather { sky: Sky::Sun, temp: 8, line: "sonnig, kalt".into(), hours: vec![], away: None },
+            weather: Weather { sky: Sky::Sun, temp: 8, line: "sonnig, kalt".into(), hours: vec![], away: None, sun: None, waste: None },
             kids: vec![
                 Kid {
                     name: "Mia".into(),
@@ -435,6 +439,20 @@ impl<'a> Pen<'a> {
         self.ring(cx, cy, r, st, ink.black, ink.yellow);
     }
 
+    /// A dustbin with its lid and two ribs, `s` px tall from (x, y), three quarters as wide.
+    fn bin(&mut self, x: i32, y: i32, s: i32, ink: &Inks) {
+        let w = s * 3 / 4;
+        let st = (s / 12).max(2);
+        let top = y + s / 6;
+        self.rect(x + w / 2 - s / 8, y + s / 12, s / 4, st, ink.black);
+        self.rect(x, top, w, st, ink.black);
+        self.rect(x + st, top + st, w - 2 * st, s - s / 6 - st, ink.black);
+        self.rect(x + 2 * st, top + 2 * st, w - 4 * st, s - s / 6 - 3 * st, ink.white);
+        for k in 1..=2 {
+            self.rect(x + k * w / 3, top + 3 * st, st, s - s / 6 - 5 * st, ink.black);
+        }
+    }
+
     /// A crescent moon, centred at (cx, cy), about `s` px across.
     fn moon(&mut self, cx: i32, cy: i32, s: i32, ink: &Inks) {
         let r = s * 2 / 5;
@@ -580,9 +598,12 @@ fn marked_line(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, color: [u8; 3]
     y + 44.0
 }
 
-/// What the weather adds below its first 150 px: the hours strip, the second place's line.
+/// What the weather adds below its first 150 px: the hours strip, the sun and bins line,
+/// the second place's line.
 fn weather_extra(w: &Weather) -> f32 {
-    (if w.hours.is_empty() { 0.0 } else { 118.0 }) + (if w.away.is_some() { 52.0 } else { 0.0 })
+    (if w.hours.is_empty() { 0.0 } else { 118.0 })
+        + (if w.sun.is_some() || w.waste.is_some() { 52.0 } else { 0.0 })
+        + (if w.away.is_some() { 52.0 } else { 0.0 })
 }
 
 /// Temperature and symbol at the right of the first line (the date goes left of them), the
@@ -598,6 +619,20 @@ fn weather_body(pen: &mut Pen, ink: &Inks, w: &Weather, ix: f32, iy: f32, iw: f3
         pen.rect(ix as i32, y as i32, iw as i32, 2, ink.black);
         pen.hours(&w.hours, ix, y + 6.0, iw, ink);
         y += 118.0;
+    }
+    // the day's light, and which bin goes out
+    if w.sun.is_some() || w.waste.is_some() {
+        pen.rect(ix as i32, y as i32, iw as i32, 2, ink.black);
+        let mut x = ix;
+        if let Some((up, down)) = &w.sun {
+            pen.sun((ix + 20.0) as i32, (y + 28.0) as i32, 40, ink);
+            x += 48.0 + pen.text(false, 26.0, ix + 48.0, y + 38.0, ink.black, &format!("{up} – {down}")) + 30.0;
+        }
+        if let Some(t) = &w.waste {
+            pen.bin(x as i32, (y + 10.0) as i32, 36, ink);
+            pen.text_fit(true, 26.0, x + 46.0, y + 38.0, ix + iw - x - 46.0, ink.black, t);
+        }
+        y += 52.0;
     }
     if let Some(a) = &w.away {
         pen.rect(ix as i32, y as i32, iw as i32, 2, ink.black);

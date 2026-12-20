@@ -228,7 +228,7 @@ pub fn status(db: &Db, s: &Settings, tz: Tz) -> Vec<SourceStatus> {
 
 fn weather_for(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool) -> Weather {
     if !s.info.weather.configured() {
-        return Weather { sky: info::Sky::Cloud, temp: 0, line: "Wetter nicht eingerichtet".into(), hours: vec![], away: None };
+        return Weather { sky: info::Sky::Cloud, temp: 0, line: "Wetter nicht eingerichtet".into(), hours: vec![], away: None, sun: None, waste: None };
     }
     let days: Vec<weather::Day> = parsed(db, WEATHER, "forecast").unwrap_or_default();
     match days.iter().find(|d| d.date == date) {
@@ -236,9 +236,9 @@ fn weather_for(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool) -> Weath
             let (from, to) = if afternoon { (13, 21) } else { (7, 19) };
             // the strip: morning 8–18 h, afternoon 14–22 h, every two hours
             let hours = weather::hours(d, from + 1, 2, if afternoon { 5 } else { 6 });
-            Weather { sky: weather::sky(d.code), temp: d.tmax.round() as i32, line: weather::line(d, from, to), hours, away: away_for(db, s, date) }
+            Weather { sky: weather::sky(d.code), temp: d.tmax.round() as i32, line: weather::line(d, from, to), hours, away: away_for(db, s, date), sun: d.sunrise.clone().zip(d.sunset.clone()), waste: None }
         }
-        None => Weather { sky: info::Sky::Cloud, temp: 0, line: "keine Wetterdaten".into(), hours: vec![], away: None },
+        None => Weather { sky: info::Sky::Cloud, temp: 0, line: "keine Wetterdaten".into(), hours: vec![], away: None, sun: None, waste: None },
     }
 }
 
@@ -351,11 +351,76 @@ fn next_school_day(d: &untis::KidData, date: NaiveDate) -> Option<NaiveDate> {
     d.periods.iter().map(|p| p.date).filter(|x| *x > date && *x <= date + Duration::days(7)).min()
 }
 
-fn events_for(db: &Db, s: &Settings, date: NaiveDate) -> Vec<Event> {
+/// The day's entries of every calendar, each marked whether its calendar is a waste
+/// collection schedule (those go to the weather tile, not the appointments).
+fn cal_events(db: &Db, s: &Settings, date: NaiveDate) -> Vec<(bool, ical::CalEvent)> {
     let mut out = vec![];
     for c in s.info.calendars.iter().filter(|c| !c.url.trim().is_empty()) {
         let ev: Vec<ical::CalEvent> = parsed(db, CALENDAR, &cal_key(&c.url)).unwrap_or_default();
-        for e in ev.into_iter().filter(|e| e.date == date) {
+        let waste = waste_calendar(c, &ev);
+        out.extend(ev.into_iter().filter(|e| e.date == date).map(|e| (waste, e)));
+    }
+    out
+}
+
+/// A waste collection feed (the county's pickup calendar), by its name or address, or
+/// because every entry in it is a bin.
+fn waste_calendar(c: &crate::settings::Calendar, ev: &[ical::CalEvent]) -> bool {
+    let tag = format!("{} {}", c.name, c.url).to_lowercase();
+    ["abfuhr", "abfall", "müll", "muell", "wastemanagement", "entsorgung"].iter().any(|k| tag.contains(k))
+        || (!ev.is_empty() && ev.iter().all(|e| waste_kind(&e.title).is_some()))
+}
+
+/// The bin behind a pickup entry: "Restabfall (privat) 2-Rad 02-woechentl." → "Restmüll".
+fn waste_kind(title: &str) -> Option<&'static str> {
+    let t = title.to_lowercase();
+    let kinds: &[(&[&str], &str)] = &[
+        (&["restabfall", "restmüll", "restmuell", "hausmüll", "hausmuell"], "Restmüll"),
+        (&["bio"], "Bio"),
+        (&["gelbe", "gelber"], "Gelber Sack"),
+        (&["wertstoff", "verpackung"], "Wertstoff"),
+        (&["papier", "pappe"], "Papier"),
+        (&["schadstoff"], "Schadstoffmobil"),
+        (&["sperrmüll", "sperrmuell"], "Sperrmüll"),
+        (&["glas"], "Glas"),
+        (&["grünabfall", "gruenabfall", "grünschnitt", "gruenschnitt", "gartenabfall"], "Grünabfall"),
+    ];
+    kinds.iter().find(|(words, _)| words.iter().any(|w| t.contains(w))).map(|(_, k)| *k)
+}
+
+/// The short name on the frame: the bin, or the title up to its first bracket.
+pub fn waste_label(title: &str) -> String {
+    waste_kind(title).map(str::to_string).unwrap_or_else(|| title.split(" (").next().unwrap_or(title).trim().to_string())
+}
+
+/// The bins collected on `date`, each once, in calendar order.
+fn waste_for(db: &Db, s: &Settings, date: NaiveDate) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for (_, e) in cal_events(db, s, date).into_iter().filter(|(w, _)| *w) {
+        let l = waste_label(&e.title);
+        if !out.contains(&l) {
+            out.push(l);
+        }
+    }
+    out
+}
+
+/// "Heute: Restmüll" on a pickup morning, else "Morgen: Wertstoff" (the bins go out the
+/// evening before); None when neither day has one.
+fn waste_line(today: &[String], tomorrow: &[String], afternoon: bool) -> Option<String> {
+    if !afternoon && !today.is_empty() {
+        Some(format!("Heute: {}", today.join(", ")))
+    } else if !tomorrow.is_empty() {
+        Some(format!("Morgen: {}", tomorrow.join(", ")))
+    } else {
+        None
+    }
+}
+
+fn events_for(db: &Db, s: &Settings, date: NaiveDate) -> Vec<Event> {
+    let mut out = vec![];
+    {
+        for (_, e) in cal_events(db, s, date).into_iter().filter(|(w, _)| !*w) {
             let time = match (&e.start, e.all_day, e.day_of) {
                 (Some(t), _, _) => t.trim_start_matches('0').to_string(),
                 (None, true, (1, 1)) => String::new(),
@@ -396,6 +461,8 @@ pub fn day_data(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool) -> Opti
     let mut d = one_day(db, s, date, afternoon, afternoon);
     // the next day too: the afternoon shows it, and so does a free day before a school day
     d.tomorrow = Some(Box::new(one_day(db, s, date + Duration::days(1), false, false)));
+    let (today, next) = (waste_for(db, s, date), waste_for(db, s, date + Duration::days(1)));
+    d.weather.waste = waste_line(&today, &next, afternoon);
     Some(d)
 }
 
@@ -467,5 +534,48 @@ mod tests {
         assert_eq!(k.lessons[0].status, Status::Cancelled);
         assert_eq!(k.note.as_ref().unwrap().1, "erst 9:55 los · schon 11:30 Schluss");
         assert_eq!(k.homework, vec!["M S. 42".to_string()]);
+    }
+}
+
+#[cfg(test)]
+mod waste_tests {
+    use super::*;
+
+    #[test]
+    fn pickup_titles_get_short_names() {
+        assert_eq!(waste_label("Restabfall (privat) 2-Rad 02-woechentl."), "Restmüll");
+        assert_eq!(waste_label("Wertstoff (privat) 2-Rad 02-woechentl."), "Wertstoff");
+        assert_eq!(waste_label("Mobile Schadstoffsammlung "), "Schadstoffmobil");
+        assert_eq!(waste_label("Biotonne"), "Bio");
+        assert_eq!(waste_label("Altpapier (4-wöchentl.)"), "Papier");
+        assert_eq!(waste_label("Weihnachtsbaum-Abholung"), "Weihnachtsbaum-Abholung");
+    }
+
+    #[test]
+    fn waste_calendar_by_name_address_or_content() {
+        let c = |name: &str, url: &str| crate::settings::Calendar { name: name.into(), url: url.into() };
+        let ev = |title: &str| ical::CalEvent {
+            date: NaiveDate::from_ymd_opt(2026, 12, 29).unwrap(),
+            start: None,
+            end: None,
+            all_day: true,
+            day_of: (1, 1),
+            title: title.into(),
+            calendar: String::new(),
+        };
+        assert!(waste_calendar(&c("Abfuhrtermine", "https://x/feed.ics"), &[]));
+        assert!(waste_calendar(&c("", "https://waste.awb-landkreis-karlsruhe.de/WasteManagementKarlsruheHaushalteBlank/x"), &[]));
+        assert!(waste_calendar(&c("Stadt", "https://x/a.ics"), &[ev("Restabfall"), ev("Bio")]));
+        assert!(!waste_calendar(&c("Familie", "https://x/a.ics"), &[ev("Zahnarzt"), ev("Biotonne rausstellen")]));
+        assert!(!waste_calendar(&c("Familie", "https://x/a.ics"), &[]));
+    }
+
+    #[test]
+    fn bins_line_prefers_today_in_the_morning_and_tomorrow_later() {
+        let (r, w) = (vec!["Restmüll".to_string()], vec!["Wertstoff".to_string(), "Papier".to_string()]);
+        assert_eq!(waste_line(&r, &w, false).as_deref(), Some("Heute: Restmüll"));
+        assert_eq!(waste_line(&r, &w, true).as_deref(), Some("Morgen: Wertstoff, Papier"));
+        assert_eq!(waste_line(&[], &w, false).as_deref(), Some("Morgen: Wertstoff, Papier"));
+        assert_eq!(waste_line(&r, &[], true), None);
     }
 }

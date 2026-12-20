@@ -19,8 +19,11 @@ Raspberry Pi im Heimnetz läuft. Es
   8:50 los“; nachmittags und an freien Tagen vor einem Schultag der Plan des nächsten Tages), die Termine
   der Erwachsenen aus iCal-Kalendern (etwa die private iCal-Adresse eines Google-Kalenders, mit
   Verbindungsprüfung) und das Wetter (Modelle des Deutschen Wetterdienstes oder Open-Meteos Auswahl,
-  abgerufen über Open-Meteo; Tageswert plus die nächsten Stunden mit Symbol, dazu wahlweise ein zweiter
-  Ort, etwa das Urlaubsziel); nachmittags Hausaufgaben und der Blick auf morgen. Zugangsdaten bleiben in
+  abgerufen über Open-Meteo; Tageswert plus die nächsten Stunden mit Symbol, Sonnenauf- und -untergang,
+  dazu wahlweise ein zweiter Ort, etwa das Urlaubsziel). Ein Abfuhrkalender (viele Landkreise bieten ein
+  iCal-Abo je Adresse, etwa der AWB Landkreis Karlsruhe) wird erkannt und landet als Zeile „Morgen:
+  Restmüll“ in der Wetterkachel statt unter den Terminen; nachmittags Hausaufgaben und der Blick auf
+  morgen. Zugangsdaten bleiben in
   der lokalen Datenbank. Untis wird um 06:00 geholt (einstellbar) und danach alle vier Stunden, Kalender
   halbstündlich, Wetter stündlich.
 

@@ -33,6 +33,11 @@ pub struct Day {
     pub precip_prob: i32,
     pub precip_sum: f32,
     pub hours: Vec<Hour>,
+    /// "HH:MM" local; None in older cached data
+    #[serde(default)]
+    pub sunrise: Option<String>,
+    #[serde(default)]
+    pub sunset: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -57,6 +62,10 @@ struct Daily {
     temperature_2m_min: Vec<Option<f32>>,
     precipitation_probability_max: Vec<Option<i32>>,
     precipitation_sum: Vec<Option<f32>>,
+    #[serde(default)]
+    sunrise: Vec<Option<String>>,
+    #[serde(default)]
+    sunset: Vec<Option<String>>,
 }
 #[derive(Deserialize)]
 struct Hourly {
@@ -84,7 +93,7 @@ pub fn url(lat: f64, lon: f64, tz: &str, model: &str) -> String {
     let endpoint = if model == MODEL_DWD { "dwd-icon" } else { "forecast" };
     format!(
         "https://api.open-meteo.com/v1/{endpoint}?latitude={lat:.4}&longitude={lon:.4}\
-         &daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum\
+         &daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,sunrise,sunset\
          &hourly=weather_code,temperature_2m,precipitation_probability,is_day&forecast_days=4&timezone={}",
         tz.replace('/', "%2F")
     )
@@ -122,6 +131,8 @@ pub fn parse(json: &str) -> Result<Vec<Day>> {
         let date = NaiveDate::parse_from_str(t, "%Y-%m-%d")?;
         let g = |v: &Vec<Option<f32>>| v.get(i).copied().flatten().unwrap_or(0.0);
         let gi = |v: &Vec<Option<i32>>| v.get(i).copied().flatten().unwrap_or(0);
+        // "2026-12-20T08:12" → "8:12"
+        let clock = |v: &Vec<Option<String>>| v.get(i).cloned().flatten().and_then(|t| t.get(11..16).map(|c| c.trim_start_matches('0').to_string()));
         let hours = r
             .hourly
             .time
@@ -144,6 +155,8 @@ pub fn parse(json: &str) -> Result<Vec<Day>> {
             precip_prob: gi(&r.daily.precipitation_probability_max),
             precip_sum: g(&r.daily.precipitation_sum),
             hours,
+            sunrise: clock(&r.daily.sunrise),
+            sunset: clock(&r.daily.sunset),
         });
     }
     Ok(days)
