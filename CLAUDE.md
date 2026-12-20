@@ -56,7 +56,8 @@ cargo test --release           # 34 Tests + 3 ignorierte (echte bergfex-Seite, L
 Tim will ein einziges Design: 640-px-Spalte rechts mit Kacheln (Wetter mit Stundenleiste, zweiter Ort,
 Skigebiete; Stundenplan je Kind mit Farbcode, nachmittags je Kind heute und nächster Schultag; Hausaufgaben;
 Kalender mit Abschnitten Heute / Morgen (nachmittags) / „Die nächsten Tage“ = mehrtägige Termine der nächsten
-7 Tage, je Kalender `multiday`; bei Platzmangel fällt zuerst „Heute“ weg). Untis-Abrufe behalten die Stunden
+7 Tage, je Kalender `multiday`; bei Platzmangel fällt nachmittags zuerst „Heute“, dann „Die nächsten Tage“ weg,
+„Morgen“ bleibt – Tims Wunsch). Untis-Abrufe behalten die Stunden
 von heute aus früheren Abrufen (`keep_days`). Beispielbilder: `cargo test --release preview_placeholder --
 --ignored --nocapture` (Temp-Ordner). Die Spalte nur, wenn es
 etwas zu zeigen gibt; sonst nur das Bild mit Wetter-Overlay in der Ecke. Keine neuen Layouts, neue Elemente in

@@ -854,21 +854,21 @@ const TILE_FRAME: f32 = 58.0 + 36.0;
 
 /// The calendar tile: sections ("Heute", "Morgen, Mo 21.12.", "Die nächsten Tage"), each with
 /// its lines. When the space is short every section keeps at least one line and the rest is
-/// shared out in order; a cut section ends in "… und 2 weitere". Headings only when there is
-/// more than one section (the multi-day one always has its heading).
-fn sections_tile(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, title: &str, sections: Vec<(String, Vec<Line>, bool)>, max_h: f32) -> f32 {
+/// shared out in order (sections named in `drop` go first when not even that fits); a cut
+/// section ends in "… und 2 weitere". Headings only when there is more than one section (the
+/// multi-day one always has its heading).
+fn sections_tile(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, title: &str, sections: Vec<(String, Vec<Line>, bool)>, drop: &[&str], max_h: f32) -> f32 {
     let mut sections: Vec<(String, Vec<Line>, bool)> = sections.into_iter().filter(|s| !s.1.is_empty()).collect();
-    // too little room for a line of each: the first ordinary section goes (in the afternoon
-    // today's appointments, mostly over by then)
+    // too little room for a line of each: sections go in the order of `drop` (by heading start)
     let min_h = |v: &[(String, Vec<Line>, bool)]| TILE_FRAME + v.len() as f32 * LINE_H + if v.len() > 1 { v.len() as f32 * HEAD_H } else { v.iter().filter(|s| s.2).count() as f32 * HEAD_H };
-    while sections.len() > 1 && min_h(&sections) > max_h {
-        match sections.iter().position(|s| !s.2) {
-            Some(i) => {
-                sections.remove(i);
-            }
-            None => break,
+    for name in drop {
+        if sections.len() <= 1 || min_h(&sections) <= max_h {
+            break;
         }
+        sections.retain(|s| !s.0.starts_with(name));
     }
+    // only tomorrow's left: say so in the title
+    let title = if sections.len() == 1 && !sections[0].2 && sections[0].0.starts_with("Morgen") { "Kalender morgen" } else { title };
     let many = sections.len() > 1;
     let head = |s: &(String, Vec<Line>, bool)| many || s.2;
     let heads = sections.iter().filter(|s| head(s)).count() as f32;
@@ -1044,7 +1044,10 @@ fn draw_quarter(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u3
         [s] if !s.2 && !morning && s.0 != "Heute" => "Kalender morgen".to_string(),
         _ => "Kalender".to_string(),
     };
-    sections_tile(pen, ink, x, y, w, &title, sections, bottom - y);
+    // short of room: in the afternoon today's go first (mostly over), then the multi-day ones;
+    // tomorrow's stay
+    let drop: &[&str] = if morning { &["Die nächsten Tage"] } else { &["Heute", "Die nächsten Tage"] };
+    sections_tile(pen, ink, x, y, w, &title, sections, drop, bottom - y);
 }
 
 #[cfg(test)]
