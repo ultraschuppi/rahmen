@@ -92,3 +92,20 @@ Sitzungs-Cookie), `mod.rs` (Abrufplan, Cache-Tabelle `info_cache`, Cache → `Da
   Hinweis bei verpasster Weckzeit.
 - Offen: Standort auf Dienstreise als kleine Karte (Android-Standortfreigabe?), mehrere Hochkantfotos
   nebeneinander an leeren Tagen, Nachrichten-Schlagzeilen oder Anlässe als eigene Kachel.
+
+## Urlaube im Voraus (eingebaut 20.12.2026)
+- `info.trips`: Name, von–bis, Ort (Geocoding), eigene bergfex-Skigebiete. Eingabe unter Informationen › Urlaube.
+- Der laufende oder nächste Urlaub steht unten in der Wetterkachel (Spalte und Overlay): Koffer, Name,
+  Countdown („noch 13 Tage“, „morgen geht's los“, „Tag 3 von 8“, „letzter Tag“), das Wetter am Anreisetag,
+  sobald die 16-Tage-Vorhersage ihn erreicht (sonst „heute dort“), während des Urlaubs das Tageswetter dort,
+  darunter die Schneeberichte. Ein Skigebiet, das auch in der allgemeinen Liste steht, erscheint nur einmal.
+- Abruf: Wetter am Ziel alle 3 h (Open-Meteo, Modell automatisch, 16 Tage), Schneebericht stündlich, nur für
+  den nächsten Urlaub. Unabhängig von `schedule.vacations` (Wochenendplan) und vom festen zweiten Ort.
+- Weitere Dimensionen, noch nicht gebaut:
+  - Lawinenwarnstufe am Ziel (avalanche.report für Tirol/Südtirol/Trentino als JSON/CAAMLv6,
+    für Bayern lawinenwarndienst-bayern.de, Schweiz SLF) als farbige Stufe 1–5 neben dem Schnee.
+  - Wassertemperatur für Badeurlaube (Open-Meteo Marine API, ohne Schlüssel).
+  - Erinnerungen je Urlaub mit Fälligkeit („Skipass kaufen“ 7 Tage vorher, „Vignette“, „Winterreifen“),
+    erscheinen als Zeile, wenn sie dran sind.
+  - Webcam-Bild des Skigebiets an leeren Tagen statt Foto (bergfex verlinkt Webcams).
+  - Mehrere Urlaube zugleich zeigen, wenn zwei dicht hintereinander liegen; Countdown zu den Schulferien.

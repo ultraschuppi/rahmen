@@ -505,6 +505,19 @@ pub async fn settings_put(State(st): State<Shared>, Json(mut s): Json<Settings>)
             .collect::<Vec<_>>()
     })
     .await?;
+    // holidays: a date is needed, the end not before the start, in order
+    for t in &mut s.info.trips {
+        t.name = t.name.trim().to_string();
+        if let Some((f, to)) = t.dates() {
+            t.to = to.format("%Y-%m-%d").to_string();
+            t.from = f.format("%Y-%m-%d").to_string();
+        }
+        t.ski.retain(|r| !r.url.trim().is_empty());
+    }
+    if s.info.trips.iter().any(|t| t.dates().is_none()) {
+        return Err(bad("Jeder Urlaub braucht ein Anfangsdatum."));
+    }
+    s.info.trips.sort_by(|a, b| a.from.cmp(&b.from));
     if s.schedule.timezone.parse::<chrono_tz::Tz>().is_err() {
         return Err(bad("unbekannte Zeitzone"));
     }

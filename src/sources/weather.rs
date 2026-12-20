@@ -89,18 +89,18 @@ pub fn model_for(model: &str, lat: f64, lon: f64) -> &str {
     }
 }
 
-pub fn url(lat: f64, lon: f64, tz: &str, model: &str) -> String {
+pub fn url(lat: f64, lon: f64, tz: &str, model: &str, days: u32) -> String {
     let endpoint = if model == MODEL_DWD { "dwd-icon" } else { "forecast" };
     format!(
         "https://api.open-meteo.com/v1/{endpoint}?latitude={lat:.4}&longitude={lon:.4}\
          &daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,sunrise,sunset\
-         &hourly=weather_code,temperature_2m,precipitation_probability,is_day&forecast_days=4&timezone={}",
+         &hourly=weather_code,temperature_2m,precipitation_probability,is_day&forecast_days={days}&timezone={}",
         tz.replace('/', "%2F")
     )
 }
 
-pub fn fetch(lat: f64, lon: f64, tz: &str, model: &str) -> Result<Vec<Day>> {
-    let body = super::get(&url(lat, lon, tz, model))?;
+pub fn fetch(lat: f64, lon: f64, tz: &str, model: &str, days: u32) -> Result<Vec<Day>> {
+    let body = super::get(&url(lat, lon, tz, model, days))?;
     parse(&body)
 }
 

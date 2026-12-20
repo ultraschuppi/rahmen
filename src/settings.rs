@@ -303,6 +303,47 @@ pub struct Info {
     /// Ski resorts whose bergfex snow report goes into the weather tile, one line each.
     #[serde(default)]
     pub ski: Vec<SkiResort>,
+    /// Holidays planned ahead: the next one is shown with a countdown, its weather and snow.
+    #[serde(default)]
+    pub trips: Vec<Trip>,
+}
+
+/// A holiday planned ahead: where, when, and which ski resorts belong to it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Trip {
+    /// "Skiurlaub Sölden"; empty: the place's name.
+    pub name: String,
+    /// YYYY-MM-DD
+    pub from: String,
+    /// YYYY-MM-DD, inclusive
+    pub to: String,
+    /// Place as picked in the web app (for the weather), optional.
+    pub place: String,
+    pub lat: f64,
+    pub lon: f64,
+    pub ski: Vec<SkiResort>,
+}
+
+impl Trip {
+    pub fn located(&self) -> bool {
+        self.lat != 0.0 || self.lon != 0.0
+    }
+    /// First and last day; a missing or earlier end means a single day.
+    pub fn dates(&self) -> Option<(chrono::NaiveDate, chrono::NaiveDate)> {
+        let f = chrono::NaiveDate::parse_from_str(&self.from, "%Y-%m-%d").ok()?;
+        let t = chrono::NaiveDate::parse_from_str(&self.to, "%Y-%m-%d").ok().filter(|t| *t >= f).unwrap_or(f);
+        Some((f, t))
+    }
+    /// What the tile calls it: the name, else the place without its region.
+    pub fn title(&self) -> String {
+        let n = self.name.trim();
+        if !n.is_empty() {
+            return n.to_string();
+        }
+        let p = self.place.split(',').next().unwrap_or("").trim();
+        if p.is_empty() { "Urlaub".into() } else { p.to_string() }
+    }
 }
 
 /// A ski resort picked from bergfex's index in the web app.
@@ -324,7 +365,16 @@ impl SkiResort {
 impl Info {
     /// Any source set up at all? Without one the pictures show the placeholder day.
     pub fn any_configured(&self) -> bool {
-        self.weather.configured() || self.calendars.iter().any(|c| !c.url.is_empty()) || self.untis.kids.iter().any(|k| k.configured())
+        self.weather.configured() || self.calendars.iter().any(|c| !c.url.is_empty()) || self.untis.kids.iter().any(|k| k.configured()) || !self.trips.is_empty()
+    }
+    /// The trip under way on `date`, else the next one to come.
+    pub fn next_trip(&self, date: chrono::NaiveDate) -> Option<&Trip> {
+        self.trips
+            .iter()
+            .filter_map(|t| t.dates().map(|d| (d, t)))
+            .filter(|((_, to), _)| *to >= date)
+            .min_by_key(|((from, _), _)| *from)
+            .map(|(_, t)| t)
     }
     /// A copy for the web app: passwords replaced by the mask.
     pub fn masked(&self) -> Info {

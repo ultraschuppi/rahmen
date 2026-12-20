@@ -19,7 +19,7 @@ use serde::Serialize;
 
 use crate::db::{now, Db};
 use crate::info::{self, DayData, Event, Kid, Lesson, Status, Weather};
-use crate::settings::{Settings, UntisKid};
+use crate::settings::{Settings, Trip, UntisKid};
 
 pub const WEATHER: &str = "weather";
 pub const CALENDAR: &str = "calendar";
@@ -28,6 +28,10 @@ pub const UNTIS: &str = "untis";
 /// How long cached data is good for.
 const WEATHER_TTL: i64 = 60 * 60;
 const CALENDAR_TTL: i64 = 30 * 60;
+/// The holiday's weather: far ahead it changes slowly.
+const TRIP_TTL: i64 = 3 * 60 * 60;
+/// Open-Meteo's longest forecast.
+const TRIP_DAYS: u32 = 16;
 /// How far ahead calendars are read: four weeks, so the next pickup of every bin is known.
 const CAL_DAYS: i64 = 28;
 /// Untis: at the fetch time, then every four hours until the evening.
@@ -62,6 +66,11 @@ pub fn cal_key(url: &str) -> String {
 
 pub fn ski_key(url: &str) -> String {
     format!("ski-{}", short_hash(url.trim()))
+}
+
+/// The forecast of a trip's place (by place, so trips to the same place share it).
+pub fn trip_key(t: &Trip) -> String {
+    format!("trip-{}", short_hash(&format!("{:.3},{:.3}", t.lat, t.lon)))
 }
 
 pub fn kid_key(k: &UntisKid) -> String {
@@ -126,12 +135,12 @@ pub fn refresh(db: &Db, s: &Settings, tz: Tz, force: bool) {
     let i = &s.info;
     // weather
     if i.weather.configured() && stale(db, WEATHER, "forecast", WEATHER_TTL, force) {
-        let r = weather::fetch(i.weather.lat, i.weather.lon, &s.schedule.timezone, &i.weather.model);
+        let r = weather::fetch(i.weather.lat, i.weather.lon, &s.schedule.timezone, &i.weather.model, 4);
         note(db, WEATHER, "forecast", "Wetter", r.and_then(|d| Ok(serde_json::to_string(&d)?)));
     }
     if i.weather.configured2() && stale(db, WEATHER, "forecast2", WEATHER_TTL, force) {
         let model = weather::model_for(&i.weather.model, i.weather.lat2, i.weather.lon2);
-        let r = weather::fetch(i.weather.lat2, i.weather.lon2, &s.schedule.timezone, model);
+        let r = weather::fetch(i.weather.lat2, i.weather.lon2, &s.schedule.timezone, model, 4);
         note(db, WEATHER, "forecast2", &format!("Wetter {}", i.weather.place2), r.and_then(|d| Ok(serde_json::to_string(&d)?)));
     }
     for r in i.ski.iter().filter(|r| !r.url.trim().is_empty()) {
@@ -140,8 +149,22 @@ pub fn refresh(db: &Db, s: &Settings, tz: Tz, force: bool) {
             note(db, WEATHER, &ski_key(&r.url), &format!("Schneebericht {}", r.short()), got.and_then(|d| Ok(serde_json::to_string(&d)?)));
         }
     }
-    // calendars
     let today = tz.timestamp_opt(now(), 0).unwrap().date_naive();
+    // the next holiday: the weather there (16 days, so the first days come into view early)
+    // and its ski resorts' snow
+    if let Some(t) = i.next_trip(today) {
+        if t.located() && stale(db, WEATHER, &trip_key(t), TRIP_TTL, force) {
+            let r = weather::fetch(t.lat, t.lon, &s.schedule.timezone, "", TRIP_DAYS);
+            note(db, WEATHER, &trip_key(t), &format!("Wetter {}", t.title()), r.and_then(|d| Ok(serde_json::to_string(&d)?)));
+        }
+        for r in t.ski.iter().filter(|r| !r.url.trim().is_empty()) {
+            if stale(db, WEATHER, &ski_key(&r.url), WEATHER_TTL, force) {
+                let got = ski::fetch(&r.url);
+                note(db, WEATHER, &ski_key(&r.url), &format!("Schneebericht {}", r.short()), got.and_then(|d| Ok(serde_json::to_string(&d)?)));
+            }
+        }
+    }
+    // calendars
     let keep: Vec<String> = i.calendars.iter().filter(|c| !c.url.trim().is_empty()).map(|c| cal_key(&c.url)).collect();
     db.cache_retain(CALENDAR, &keep);
     for c in i.calendars.iter().filter(|c| !c.url.trim().is_empty()) {
@@ -219,6 +242,17 @@ pub fn status(db: &Db, s: &Settings, tz: Tz) -> Vec<SourceStatus> {
         let snow: Option<ski::Snow> = parsed(db, WEATHER, &ski_key(&r.url));
         out.push(row(WEATHER, ski_key(&r.url), format!("Schneebericht · {}", r.short()), snow.map(|x| x.summary()).unwrap_or_default()));
     }
+    if let Some(t) = s.info.next_trip(today) {
+        let v = trip_view(db, s, today);
+        if t.located() {
+            let sum = v.as_ref().map(|v| format!("{} · {}", v.when, v.weather.as_ref().map(|w| w.1.as_str()).unwrap_or(""))).unwrap_or_default();
+            out.push(row(WEATHER, trip_key(t), format!("Urlaub · {}", t.title()), sum));
+        }
+        for r in t.ski.iter().filter(|r| !r.url.trim().is_empty() && !s.info.ski.iter().any(|g| g.url == r.url)) {
+            let snow: Option<ski::Snow> = parsed(db, WEATHER, &ski_key(&r.url));
+            out.push(row(WEATHER, ski_key(&r.url), format!("Schneebericht · {}", r.short()), snow.map(|x| x.summary()).unwrap_or_default()));
+        }
+    }
     for c in s.info.calendars.iter().filter(|c| !c.url.trim().is_empty()) {
         let ev: Vec<ical::CalEvent> = parsed(db, CALENDAR, &cal_key(&c.url)).unwrap_or_default();
         let n = ev.iter().filter(|e| e.date >= today && e.date < today + Duration::days(7)).count();
@@ -245,8 +279,12 @@ pub fn status(db: &Db, s: &Settings, tz: Tz) -> Vec<SourceStatus> {
 // -- cache → DayData --------------------------------------------------------------------
 
 fn weather_for(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool) -> Weather {
+    let trip = trip_view(db, s, date);
+    // a resort of the coming holiday shows there, not twice
+    let ski: Vec<(String, String)> = ski_lines(db, s).into_iter().filter(|(n, _)| !trip.as_ref().is_some_and(|t| t.ski.iter().any(|(m, _)| m == n))).collect();
+    let empty = |line: &str| Weather { sky: info::Sky::Cloud, temp: 0, line: line.into(), hours: vec![], away: None, sun: None, waste: None, ski: ski.clone(), trip: trip.clone() };
     if !s.info.weather.configured() {
-        return Weather { sky: info::Sky::Cloud, temp: 0, line: "Wetter nicht eingerichtet".into(), hours: vec![], away: None, sun: None, waste: None, ski: ski_lines(db, s) };
+        return empty("Wetter nicht eingerichtet");
     }
     let days: Vec<weather::Day> = parsed(db, WEATHER, "forecast").unwrap_or_default();
     match days.iter().find(|d| d.date == date) {
@@ -254,10 +292,52 @@ fn weather_for(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool) -> Weath
             let (from, to) = if afternoon { (13, 21) } else { (7, 19) };
             // the strip: morning 8–18 h, afternoon 14–22 h, every two hours
             let hours = weather::hours(d, from + 1, 2, if afternoon { 5 } else { 6 });
-            Weather { sky: weather::sky(d.code), temp: d.tmax.round() as i32, line: weather::line(d, from, to), hours, away: away_for(db, s, date), sun: d.sunrise.clone().zip(d.sunset.clone()), waste: None, ski: ski_lines(db, s) }
+            Weather { sky: weather::sky(d.code), temp: d.tmax.round() as i32, line: weather::line(d, from, to), hours, away: away_for(db, s, date), sun: d.sunrise.clone().zip(d.sunset.clone()), waste: None, ski, trip }
         }
-        None => Weather { sky: info::Sky::Cloud, temp: 0, line: "keine Wetterdaten".into(), hours: vec![], away: None, sun: None, waste: None, ski: ski_lines(db, s) },
+        None => empty("keine Wetterdaten"),
     }
+}
+
+/// The holiday under way or next to come: countdown, the weather there, its resorts' snow.
+fn trip_view(db: &Db, s: &Settings, date: NaiveDate) -> Option<info::TripView> {
+    let t = s.info.next_trip(date)?;
+    let (from, to) = t.dates()?;
+    let days: Vec<weather::Day> = if t.located() { parsed(db, WEATHER, &trip_key(t)).unwrap_or_default() } else { vec![] };
+    let ski = t
+        .ski
+        .iter()
+        .filter(|r| !r.url.trim().is_empty())
+        .filter_map(|r| parsed::<ski::Snow>(db, WEATHER, &ski_key(&r.url)).and_then(|x| x.line()).map(|l| (r.short(), l)))
+        .collect();
+    Some(trip_view_of(&t.title(), from, to, date, &days, ski))
+}
+
+/// The tile's words for a trip from `from` to `to` (inclusive), seen on `date`.
+pub fn trip_view_of(title: &str, from: NaiveDate, to: NaiveDate, date: NaiveDate, days: &[weather::Day], ski: Vec<(String, String)>) -> info::TripView {
+    let under_way = from <= date;
+    let ahead = (from - date).num_days();
+    let when = if under_way {
+        let n = (to - from).num_days() + 1;
+        let k = (date - from).num_days() + 1;
+        if n == 1 { "heute".to_string() } else if k == n { "letzter Tag".to_string() } else { format!("Tag {k} von {n}") }
+    } else if ahead == 1 {
+        "morgen geht's los".into()
+    } else {
+        format!("noch {ahead} Tage")
+    };
+    // the weather on the first day once the forecast reaches it (the day itself while away),
+    // until then today's weather there
+    let temps = |d: &weather::Day| {
+        let (lo, hi) = (d.tmin.round() as i32, d.tmax.round() as i32);
+        if lo == hi { format!("{hi}°") } else { format!("{lo} bis {hi}°") }
+    };
+    let target = if under_way { date } else { from };
+    let weather = match days.iter().find(|d| d.date == target) {
+        Some(d) if under_way => Some((weather::sky(d.code), format!("heute {} {}", temps(d), weather::describe(d.code)))),
+        Some(d) => Some((weather::sky(d.code), format!("{}: {} {}", info::short_date(from), temps(d), weather::describe(d.code)))),
+        None => days.iter().find(|d| d.date == date).map(|d| (weather::sky(d.code), format!("heute dort {} {}", temps(d), weather::describe(d.code)))),
+    };
+    info::TripView { title: title.to_string(), when, weather, ski }
 }
 
 /// The second place's day in one line, when one is set and its forecast is there.
@@ -630,5 +710,49 @@ mod waste_tests {
         assert_eq!(waste_line(&next, today).as_deref(), Some("Morgen: Restmüll · Wertstoff Di 5.1."));
         assert_eq!(waste_line(&next, d(12, 29)).as_deref(), Some("Heute: Restmüll · Wertstoff Di 5.1."));
         assert_eq!(waste_line(&[], today), None);
+    }
+}
+
+#[cfg(test)]
+mod trip_tests {
+    use super::*;
+    use crate::settings::{Info, Trip};
+
+    fn d(s: &str) -> NaiveDate {
+        NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()
+    }
+    fn day(date: &str, code: i32, lo: f32, hi: f32) -> weather::Day {
+        weather::Day { date: d(date), code, tmax: hi, tmin: lo, precip_prob: 0, precip_sum: 0.0, hours: vec![], sunrise: None, sunset: None }
+    }
+    fn trip(name: &str, from: &str, to: &str) -> Trip {
+        Trip { name: name.into(), from: from.into(), to: to.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn the_next_trip_is_the_one_under_way_or_the_earliest_to_come() {
+        let i = Info { trips: vec![trip("Ostern", "2027-03-27", "2027-04-03"), trip("Ski", "2027-01-02", "2027-01-09"), trip("Herbst", "2026-10-30", "2026-11-06")], ..Default::default() };
+        assert_eq!(i.next_trip(d("2026-12-20")).unwrap().name, "Ski");
+        assert_eq!(i.next_trip(d("2027-01-09")).unwrap().name, "Ski");
+        assert_eq!(i.next_trip(d("2027-01-10")).unwrap().name, "Ostern");
+        assert!(i.next_trip(d("2027-04-04")).is_none());
+    }
+
+    #[test]
+    fn countdown_and_weather_line() {
+        let (from, to) = (d("2027-01-02"), d("2027-01-09"));
+        // far ahead: today's weather there
+        let days = vec![day("2026-12-20", 71, -8.4, -2.0)];
+        let v = trip_view_of("Sölden", from, to, d("2026-12-20"), &days, vec![]);
+        assert_eq!(v.when, "noch 13 Tage");
+        assert_eq!(v.weather.unwrap().1, "heute dort -8 bis -2° Schnee");
+        // the forecast reaches the first day
+        let days = vec![day("2027-01-01", 3, 1.0, 1.0), day("2027-01-02", 0, -5.0, 1.0)];
+        let v = trip_view_of("Sölden", from, to, d("2027-01-01"), &days, vec![]);
+        assert_eq!(v.when, "morgen geht's los");
+        assert_eq!(v.weather.unwrap().1, "Sa 2.1.: -5 bis 1° sonnig");
+        // under way
+        let v = trip_view_of("Sölden", from, to, d("2027-01-04"), &[], vec![]);
+        assert_eq!((v.when.as_str(), v.weather.is_none()), ("Tag 3 von 8", true));
+        assert_eq!(trip_view_of("x", from, to, to, &[], vec![]).when, "letzter Tag");
     }
 }

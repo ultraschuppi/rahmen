@@ -27,7 +27,7 @@ static REGULAR: &[u8] = include_bytes!("../fonts/FiraSans-Regular.ttf");
 static BOLD: &[u8] = include_bytes!("../fonts/FiraSans-Bold.ttf");
 
 /// Bump when the placeholder data or the drawing changes, so cached renders are redone.
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 
 /// Where the information goes: a 640 px column of tiles beside a 4:3 photo. The one layout
 /// there is; whether a picture gets it at all is `layout_for`'s answer.
@@ -134,6 +134,21 @@ pub struct Weather {
     pub waste: Option<String>,
     /// Ski resorts, name and snow line: ("Sölden", "130 cm Berg · 20 cm Tal · neu 15 cm · Lifte 28/31")
     pub ski: Vec<(String, String)>,
+    /// The holiday under way or next to come.
+    pub trip: Option<TripView>,
+}
+
+/// The next holiday as the tile shows it.
+#[derive(Clone, Debug, Serialize)]
+pub struct TripView {
+    /// "Skiurlaub Sölden"
+    pub title: String,
+    /// "noch 12 Tage", "morgen geht's los", "Tag 3 von 7"
+    pub when: String,
+    /// The weather there: "Sa 2.1.: -8 bis -2° Schnee", "heute dort 4 bis 9° bewölkt".
+    pub weather: Option<(Sky, String)>,
+    /// Its ski resorts, as in `Weather::ski`.
+    pub ski: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -177,7 +192,7 @@ impl DayData {
 }
 
 const WEEKDAYS: [&str; 7] = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"];
-fn short_date(d: NaiveDate) -> String {
+pub fn short_date(d: NaiveDate) -> String {
     format!("{} {}.{}.", &WEEKDAYS[d.weekday().num_days_from_monday() as usize][..2], d.day(), d.month())
 }
 
@@ -224,11 +239,16 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
     let hc = |hour: u32, sky: Sky, temp: i32| HourCast { hour, sky, temp };
     let weather = if afternoon {
         let hours = vec![hc(14, Sky::Rain, 4), hc(16, Sky::Cloud, 3), hc(18, Sky::Cloud, 2), hc(20, Sky::Moon, 1), hc(22, Sky::Snow, 0)];
-        Weather { sky: Sky::Cloud, temp: 4, line: "abends trocken".into(), hours, away: None, sun: Some(("8:12".into(), "16:30".into())), waste: Some("Morgen: Wertstoff · Restmüll Fr 9.1.".into()), ski: vec![] }
+        Weather { sky: Sky::Cloud, temp: 4, line: "abends trocken".into(), hours, away: None, sun: Some(("8:12".into(), "16:30".into())), waste: Some("Morgen: Wertstoff · Restmüll Fr 9.1.".into()), ski: vec![], trip: None }
     } else {
         let hours = vec![hc(8, Sky::Sun, -1), hc(10, Sky::SunCloud, 1), hc(12, Sky::Cloud, 3), hc(14, Sky::Rain, 3), hc(16, Sky::Rain, 2), hc(18, Sky::Cloud, 1)];
-        let ski = vec![("Sölden".to_string(), "130 cm Berg · 20 cm Tal · neu 15 cm · Lifte 28/31".to_string())];
-        Weather { sky: Sky::Rain, temp: 3, line: "Regen ab 14 Uhr · Schirm".into(), hours, away: None, sun: Some(("8:12".into(), "16:30".into())), waste: Some("Heute: Restmüll · Papier Mi 7.1.".into()), ski }
+        let trip = TripView {
+            title: "Skiurlaub Sölden".into(),
+            when: "noch 13 Tage".into(),
+            weather: Some((Sky::Snow, "Sa 2.1.: -8 bis -2° Schnee".into())),
+            ski: vec![("Sölden".to_string(), "130 cm Berg · 20 cm Tal · neu 15 cm · Lifte 28/31".to_string())],
+        };
+        Weather { sky: Sky::Rain, temp: 3, line: "Regen ab 14 Uhr · Schirm".into(), hours, away: None, sun: Some(("8:12".into(), "16:30".into())), waste: Some("Heute: Restmüll · Papier Mi 7.1.".into()), ski: vec![], trip: Some(trip) }
     };
     let events = vec![
         Event { time: "12:30".into(), text: "Zahnarzt Tim".into() },
@@ -240,7 +260,7 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
         let l = |v: Vec<Lesson>| if school_t { v } else { vec![] };
         Box::new(DayData {
             date: t,
-            weather: Weather { sky: Sky::Sun, temp: 8, line: "sonnig, kalt".into(), hours: vec![], away: None, sun: None, waste: None, ski: vec![] },
+            weather: Weather { sky: Sky::Sun, temp: 8, line: "sonnig, kalt".into(), hours: vec![], away: None, sun: None, waste: None, ski: vec![], trip: None },
             kids: vec![
                 Kid {
                     name: "Mia".into(),
@@ -456,6 +476,21 @@ impl<'a> Pen<'a> {
         }
     }
 
+    /// A suitcase with handle and two straps, `s` px wide from (x, y), the case in red.
+    fn suitcase(&mut self, x: i32, y: i32, s: i32, ink: &Inks) {
+        let st = (s / 12).max(2);
+        let h = s * 3 / 4;
+        let top = y + s / 5;
+        // handle: a small black arch with a white hole
+        self.round_rect(x + s / 3, y, s / 3, s / 4, st, ink.black);
+        self.rect(x + s / 3 + st, y + st, s / 3 - 2 * st, s / 4, ink.white);
+        self.round_rect(x, top, s, h, s / 8, ink.black);
+        self.round_rect(x + st, top + st, s - 2 * st, h - 2 * st, s / 10, ink.red);
+        for k in [s / 4, s * 3 / 4 - st] {
+            self.rect(x + k, top + st, st, h - 2 * st, ink.black);
+        }
+    }
+
     /// A crescent moon, centred at (cx, cy), about `s` px across.
     fn moon(&mut self, cx: i32, cy: i32, s: i32, ink: &Inks) {
         let r = s * 2 / 5;
@@ -569,8 +604,18 @@ pub fn render_overlay(w: &Weather, path: &Path, crop: Option<Crop>, fit: &str, d
         let tw = canvas.width() as f32;
         let mut pen = Pen::new(&mut canvas);
         let ww = w.waste.as_deref().map(|t| pen.width(false, 26.0, t) + 96.0).unwrap_or(0.0);
-        let sw = w.ski.iter().map(|(_, l)| pen.width(false, 24.0, l) + 100.0).fold(0.0_f32, f32::max);
-        let lw = (pen.width(false, 28.0, &w.line) + 48.0).max(ww).max(sw);
+        let trip_ski = w.trip.iter().flat_map(|t| t.ski.iter());
+        let sw = w.ski.iter().chain(trip_ski).map(|(_, l)| pen.width(false, 24.0, l) + 100.0).fold(0.0_f32, f32::max);
+        let trw = w
+            .trip
+            .as_ref()
+            .map(|t| {
+                let head = pen.width(true, 28.0, &t.title) + pen.width(true, 28.0, &t.when) + 120.0;
+                let line = t.weather.as_ref().map(|(_, l)| pen.width(false, 26.0, l) + 100.0).unwrap_or(0.0);
+                head.max(line)
+            })
+            .unwrap_or(0.0);
+        let lw = (pen.width(false, 28.0, &w.line) + 48.0).max(ww).max(sw).max(trw);
         let bw = lw.max(if w.hours.is_empty() { 300.0 } else { 480.0 }).min(tw * 0.45);
         let bh = 150.0 + weather_extra(w);
         let (ix, iy, iw) = tile(&mut pen, &ink, tw - 36.0 - bw, 36.0, bw, bh);
@@ -610,6 +655,7 @@ fn weather_extra(w: &Weather) -> f32 {
         + (if w.waste.is_some() { 52.0 } else { 0.0 })
         + (if w.away.is_some() { 52.0 } else { 0.0 })
         + 80.0 * w.ski.len() as f32
+        + w.trip.as_ref().map(trip_extra).unwrap_or(0.0)
 }
 
 /// Temperature and symbol at the right of the first line, the sunrise and sunset as a small
@@ -666,12 +712,39 @@ fn weather_body(pen: &mut Pen, ink: &Inks, w: &Weather, ix: f32, iy: f32, iw: f3
     }
     // the ski resorts: name, then the snow under it
     for (name, line) in &w.ski {
-        pen.rect(ix as i32, y as i32, iw as i32, 2, ink.black);
-        pen.sky(Sky::Snow, ix as i32, (y + 10.0) as i32, 40, ink);
-        pen.text_fit(true, 28.0, ix + 52.0, y + 38.0, iw - 52.0, ink.black, name);
-        pen.text_fit(false, 24.0, ix + 52.0, y + 68.0, iw - 52.0, ink.black, line);
-        y += 80.0;
+        y = ski_row(pen, ink, ix, y, iw, name, line);
     }
+    // the next holiday: suitcase, name, countdown; the weather there; its resorts
+    if let Some(t) = &w.trip {
+        pen.rect(ix as i32, y as i32, iw as i32, 2, ink.black);
+        pen.suitcase(ix as i32, (y + 10.0) as i32, 40, ink);
+        let cw = pen.width(true, 28.0, &t.when);
+        pen.text(true, 28.0, ix + iw - cw, y + 40.0, ink.blue, &t.when);
+        pen.text_fit(true, 28.0, ix + 52.0, y + 40.0, iw - 52.0 - cw - 16.0, ink.black, &t.title);
+        y += 52.0;
+        if let Some((sky, line)) = &t.weather {
+            pen.sky(*sky, (ix + 4.0) as i32, (y - 4.0) as i32, 34, ink);
+            pen.text_fit(false, 26.0, ix + 52.0, y + 26.0, iw - 52.0, ink.black, line);
+            y += 40.0;
+        }
+        for (name, line) in &t.ski {
+            y = ski_row(pen, ink, ix, y, iw, name, line);
+        }
+    }
+}
+
+/// One ski resort under a rule: name, then the snow under it. Returns the y below it.
+fn ski_row(pen: &mut Pen, ink: &Inks, ix: f32, y: f32, iw: f32, name: &str, line: &str) -> f32 {
+    pen.rect(ix as i32, y as i32, iw as i32, 2, ink.black);
+    pen.sky(Sky::Snow, ix as i32, (y + 10.0) as i32, 40, ink);
+    pen.text_fit(true, 28.0, ix + 52.0, y + 38.0, iw - 52.0, ink.black, name);
+    pen.text_fit(false, 24.0, ix + 52.0, y + 68.0, iw - 52.0, ink.black, line);
+    y + 80.0
+}
+
+/// The height the holiday adds to the weather.
+fn trip_extra(t: &TripView) -> f32 {
+    52.0 + (if t.weather.is_some() { 40.0 } else { 0.0 }) + 80.0 * t.ski.len() as f32
 }
 
 /// The timetable tile: per child the name, the periods as coloured blocks (green as always,

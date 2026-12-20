@@ -714,6 +714,28 @@ routes.infos = async () => {
   let places2 = [];
   let skihits = []; // ski resort search hits
   const schools = {}; // kid index → school search hits
+  const tripPlaces = {}; // trip index → place search hits
+  const tripSki = {}; // trip index → ski resort search hits
+  info.trips = info.trips || [];
+
+  const today = localDate(new Date());
+  const hitList = (hits, attr, i, label, sub) => hits.map((h, j) => `<button class="spread" style="width:100%;text-align:left" ${attr}="${i}" data-j="${j}"><span>${esc(h.name)}<span class="muted"> · ${esc(sub(h))}</span></span><span class="muted">${label}</span></button>`).join('');
+  const tripCard = (t, i) => {
+    const past = t.to && t.to < today;
+    return `
+    <section class="card" data-trip="${i}" ${past ? 'style="opacity:.6"' : ''}>
+      <div class="spread"><h2>${esc(t.name || t.place.split(',')[0] || 'Urlaub')}${past ? ' <span class="small muted">vorbei</span>' : ''}</h2><button class="icon" data-tdel="${i}" aria-label="Entfernen">✕</button></div>
+      <label class="field">Name auf dem Rahmen<input type="text" data-t="name" data-i="${i}" value="${esc(t.name)}" placeholder="z. B. Skiurlaub Sölden (sonst der Ort)"></label>
+      <div class="row"><label class="field grow">von<input type="date" data-t="from" data-i="${i}" value="${esc(t.from)}"></label><label class="field grow">bis<input type="date" data-t="to" data-i="${i}" value="${esc(t.to)}"></label></div>
+      <div class="small">Ort fürs Wetter: ${t.place ? `<b>${esc(t.place)}</b> <button class="small" data-tpdel="${i}">entfernen</button>` : '<span class="muted">keiner</span>'}</div>
+      <div class="row"><input type="text" class="grow" data-tpq="${i}" placeholder="Ort suchen, z. B. Sölden"><button data-tpgo="${i}">Suchen</button></div>
+      <div class="list small">${hitList(tripPlaces[i] || [], 'data-tppick', i, 'wählen', (p) => [p.region, p.country].filter(Boolean).join(', '))}</div>
+      <div class="small" style="margin-top:10px">Skigebiete (bergfex):</div>
+      <div class="list small">${(t.ski || []).length ? t.ski.map((r, j) => `<div class="spread"><span><b>${esc(r.name)}</b></span><button class="small" data-tsdel="${i}" data-j="${j}">entfernen</button></div>`).join('') : '<span class="muted">keins</span>'}</div>
+      <div class="row"><input type="text" class="grow" data-tsq="${i}" placeholder="Skigebiet suchen, z. B. Sölden"><button data-tsgo="${i}">Suchen</button></div>
+      <div class="list small">${hitList(tripSki[i] || [], 'data-tspick', i, 'hinzufügen', (r) => r.country)}</div>
+    </section>`;
+  };
 
   const srcLine = (x) => {
     const when = x.ok_at ? `geholt ${ago(x.ok_at)}` : 'noch nicht geholt';
@@ -753,7 +775,7 @@ routes.infos = async () => {
         <div class="small">${info.weather.place ? `<b>${esc(info.weather.place)}</b> <span class="muted">(${info.weather.lat.toFixed(3)}, ${info.weather.lon.toFixed(3)})</span>` : '<span class="muted">Kein Ort gewählt.</span>'}</div>
         <div class="row"><input type="text" id="place" class="grow" placeholder="Ort suchen, z. B. Erlangen"><button id="geo">Suchen</button></div>
         <div class="list small" id="places">${places.map((p, i) => `<button class="spread" style="width:100%;text-align:left" data-place="${i}"><span>${esc(p.name)}<span class="muted"> · ${esc([p.region, p.country].filter(Boolean).join(', '))}</span></span><span class="muted">wählen</span></button>`).join('')}</div>
-        <div class="small" style="margin-top:10px">Zweiter Ort, etwa das Urlaubsziel: ${info.weather.place2 ? `<b>${esc(info.weather.place2)}</b> <button class="small" id="place2del">entfernen</button>` : '<span class="muted">keiner</span>'}</div>
+        <div class="small" style="margin-top:10px">Zweiter Ort, immer dabei (geplante Urlaube weiter unten): ${info.weather.place2 ? `<b>${esc(info.weather.place2)}</b> <button class="small" id="place2del">entfernen</button>` : '<span class="muted">keiner</span>'}</div>
         <div class="row"><input type="text" id="place2" class="grow" placeholder="Ort suchen, z. B. Palma"><button id="geo2">Suchen</button></div>
         <div class="list small" id="places2">${places2.map((p, i) => `<button class="spread" style="width:100%;text-align:left" data-place2="${i}"><span>${esc(p.name)}<span class="muted"> · ${esc([p.region, p.country].filter(Boolean).join(', '))}</span></span><span class="muted">wählen</span></button>`).join('')}</div>
         <label class="field">Wettermodell
@@ -770,6 +792,10 @@ routes.infos = async () => {
         <div class="row"><input type="text" id="skiq" class="grow" placeholder="Skigebiet suchen, z. B. Sölden"><button id="skigo">Suchen</button></div>
         <div class="list small" id="skihits">${skihits.map((r, i) => `<button class="spread" style="width:100%;text-align:left" data-skiadd="${i}"><span>${esc(r.name)}<span class="muted"> · ${esc(r.country)}</span></span><span class="muted">hinzufügen</span></button>`).join('')}</div>
       </section>
+      <h2 style="margin:0">Urlaube</h2>
+      <p class="small muted">Im Voraus eintragen: der laufende oder nächste Urlaub steht in der Wetterkachel mit Countdown, dem Wetter am Ziel (bis 16 Tage vorher für den Anreisetag, sonst das heutige dort) und dem Schneebericht seiner Skigebiete.</p>
+      ${info.trips.map(tripCard).join('')}
+      <button id="tadd">＋ Urlaub</button>
       <section class="card"><h2>Kalender</h2>
         ${info.calendars.map((c, i) => `<div class="stack" style="gap:6px"><div class="row"><input type="text" data-c="name" data-i="${i}" value="${esc(c.name)}" placeholder="Name (sonst aus dem Kalender)" style="max-width:150px"><input type="url" class="grow" data-c="url" data-i="${i}" value="${esc(c.url)}" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics"><button class="icon" data-cdel="${i}" aria-label="Entfernen">✕</button></div>
           <div class="row"><button data-ctest="${i}">Verbindung testen</button><span class="small muted grow" id="ctest${i}"></span></div></div>`).join('')}
@@ -827,6 +853,39 @@ routes.infos = async () => {
       skihits = []; dirty = true; render();
     });
     $$('[data-skidel]').forEach((b) => b.onclick = () => { info.ski.splice(b.dataset.skidel, 1); dirty = true; render(); });
+    // holidays
+    const keepTyped = (sel, v) => { const el = $(sel); if (el) el.value = v; };
+    $('#tadd').onclick = () => { info.trips.push({ name: '', from: today, to: today, place: '', lat: 0, lon: 0, ski: [] }); dirty = true; render(); };
+    $$('[data-tdel]').forEach((b) => b.onclick = () => { if (confirm('Diesen Urlaub entfernen?')) { info.trips.splice(b.dataset.tdel, 1); delete tripPlaces[b.dataset.tdel]; delete tripSki[b.dataset.tdel]; dirty = true; render(); } });
+    $$('[data-t]').forEach((i) => i.onchange = () => {
+      const t = info.trips[i.dataset.i];
+      t[i.dataset.t] = i.value.trim();
+      if (i.dataset.t === 'from' && (!t.to || t.to < t.from)) { t.to = t.from; $(`[data-t="to"][data-i="${i.dataset.i}"]`).value = t.to; }
+      touch();
+    });
+    $$('[data-tpgo]').forEach((b) => b.onclick = async () => {
+      const i = b.dataset.tpgo; const name = $(`[data-tpq="${i}"]`).value.trim(); if (!name) return;
+      try { tripPlaces[i] = (await api('/api/info/geocode', { method: 'POST', json: { name } })).places; if (!tripPlaces[i].length) toast('Nichts gefunden'); render(); keepTyped(`[data-tpq="${i}"]`, name); } catch (e) { fail(e); }
+    });
+    $$('[data-tsgo]').forEach((b) => b.onclick = async () => {
+      const i = b.dataset.tsgo; const name = $(`[data-tsq="${i}"]`).value.trim(); if (!name) return;
+      try { tripSki[i] = (await api('/api/info/ski-search', { method: 'POST', json: { name } })).resorts; if (!tripSki[i].length) toast('Kein Skigebiet dieses Namens bei bergfex'); render(); keepTyped(`[data-tsq="${i}"]`, name); } catch (e) { fail(e); }
+    });
+    $$('[data-tpq]').forEach((inp) => inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $(`[data-tpgo="${inp.dataset.tpq}"]`).click(); } });
+    $$('[data-tsq]').forEach((inp) => inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $(`[data-tsgo="${inp.dataset.tsq}"]`).click(); } });
+    $$('[data-tppick]').forEach((b) => b.onclick = () => {
+      const i = b.dataset.tppick; const p = tripPlaces[i][b.dataset.j];
+      Object.assign(info.trips[i], { place: [p.name, p.region].filter(Boolean).join(', '), lat: p.lat, lon: p.lon });
+      delete tripPlaces[i]; dirty = true; render();
+    });
+    $$('[data-tpdel]').forEach((b) => b.onclick = () => { Object.assign(info.trips[b.dataset.tpdel], { place: '', lat: 0, lon: 0 }); dirty = true; render(); });
+    $$('[data-tspick]').forEach((b) => b.onclick = () => {
+      const i = b.dataset.tspick; const r = tripSki[i][b.dataset.j]; const t = info.trips[i];
+      t.ski = t.ski || [];
+      if (!t.ski.some((x) => x.url === r.url)) t.ski.push({ name: r.name, url: r.url });
+      delete tripSki[i]; dirty = true; render();
+    });
+    $$('[data-tsdel]').forEach((b) => b.onclick = () => { info.trips[b.dataset.tsdel].ski.splice(b.dataset.j, 1); dirty = true; render(); });
     $$('[data-c]').forEach((i) => i.onchange = () => { info.calendars[i.dataset.i][i.dataset.c] = i.value.trim(); touch(); });
     $$('[data-cdel]').forEach((b) => b.onclick = () => { info.calendars.splice(b.dataset.cdel, 1); dirty = true; render(); });
     $('#cadd').onclick = () => { info.calendars.push({ name: '', url: '' }); dirty = true; render(); };

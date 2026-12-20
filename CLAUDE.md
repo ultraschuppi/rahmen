@@ -11,7 +11,7 @@ Der Server wird aus dem Projektordner gestartet, damit `.\rahmen-data` gefunden 
 
 ```powershell
 cargo build --release          # web/ ist per include_str! eingebettet: nach JS/CSS-Änderungen neu bauen
-cargo test --release           # 25 Tests + 2 ignorierte (echte bergfex-Seite, Länderindex)
+cargo test --release           # 27 Tests + 2 ignorierte (echte bergfex-Seite, Länderindex)
 .\rahmen.exe                   # lauscht auf 0.0.0.0:8765, Daten in .\rahmen-data (RAHMEN_DATA, RAHMEN_LISTEN)
 ```
 
@@ -42,6 +42,8 @@ cargo test --release           # 25 Tests + 2 ignorierte (echte bergfex-Seite, L
 - WebUntis: je Kind ein Login. Die Schule gibt Schülern nur den Klassenplan und nur den nächsten Schultag frei
   (JSON-RPC -7004 „no allowed date“, REST 403), daher tageweiser Klassenplan. Bei Untis-Fehlern zuerst an
   Freigaben der Schule denken, nicht an Zugangsdaten. Abruf um 06:00 reicht.
+- Urlaube: `info.trips` (Name, von–bis, Ort, Skigebiete); der laufende oder nächste steht mit Countdown,
+  Wetter am Ziel (16 Tage, Cache-Key `trip-…`) und Schnee unten in der Wetterkachel (`TripView`).
 - Skigebiete: `info.ski` ist eine Liste, per Namenssuche (`POST /api/info/ski-search`) aus den
   bergfex-Länderseiten der Schneeberichte (AT, DE, CH, Südtirol, IT, FR; Index einmal täglich im Cache).
   Je Gebiet eine Zeile in der Wetterkachel. bergfex steht hinter Cloudflare: curl und PowerShell bekommen 403,
