@@ -22,7 +22,7 @@ cargo test --release           # 34 Tests + 3 ignorierte (echte bergfex-Seite, L
   TCP 8765, Profile Öffentlich und Privat). Nach einem Umzug der exe braucht es eine neue Regel (netsh, als Admin).
 - Server-Logs in UTC; lokal ist UTC+1.
 - Vorschau der Info-Bilder ohne Rahmen: `GET /info-preview?layout=quarter|photo&when=morning|afternoon[&date=YYYY-MM-DD]`
-  (`quarter` = Spalte rechts, `photo` = Bild mit Wetter-Overlay). Nutzt die echten Daten.
+  (`quarter` = Spalte rechts, `photo` = Bild mit Wetter-Overlay), `when=evening` für das Abendbild. Nutzt die echten Daten.
 
 ## Daten: nur über die Web-App ändern
 
@@ -57,7 +57,8 @@ Tim will ein einziges Design: 640-px-Spalte rechts mit Kacheln (Wetter mit Stund
 Skigebiete; Stundenplan je Kind mit Farbcode, nachmittags je Kind heute und nächster Schultag; Hausaufgaben;
 Kalender mit Abschnitten Heute / Morgen (nachmittags) / „Die nächsten Tage“ = mehrtägige Termine der nächsten
 7 Tage, je Kalender `multiday`; bei Platzmangel fällt nachmittags zuerst „Heute“, dann „Die nächsten Tage“ weg,
-„Morgen“ bleibt – Tims Wunsch). Untis-Abrufe behalten die Stunden
+„Morgen“ bleibt – Tims Wunsch). Abendbild = jeder spätere Termin ab 18:00 (`sched::EVENING`, Standard 20:00):
+Wetter, Termine und Stundenplan vom nächsten (Schul-)Tag, Hausaufgaben bleiben. Untis-Abrufe behalten die Stunden
 von heute aus früheren Abrufen (`keep_days`). Beispielbilder: `cargo test --release preview_placeholder --
 --ignored --nocapture` (Temp-Ordner). Die Spalte nur, wenn es
 etwas zu zeigen gibt; sonst nur das Bild mit Wetter-Overlay in der Ecke. Keine neuen Layouts, neue Elemente in

@@ -601,7 +601,7 @@ fn one_day(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool, with_homewor
             kid_for_day(&k.name, d.as_ref(), date, due)
         })
         .collect();
-    DayData { date, weather: weather_for(db, s, date, afternoon), kids, events: events_for(db, s, date), afternoon, spans: vec![], next_school: None, tomorrow: None }
+    DayData { date, weather: weather_for(db, s, date, afternoon), kids, events: events_for(db, s, date), afternoon, evening: false, spans: vec![], next_school: None, tomorrow: None }
 }
 
 /// How far ahead "Die nächsten Tage" looks.
@@ -631,7 +631,7 @@ fn spans(db: &Db, s: &Settings, date: NaiveDate) -> Vec<info::Span> {
 }
 
 /// The day as the sources know it, or None when nothing is set up (the placeholder then).
-pub fn day_data(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool) -> Option<DayData> {
+pub fn day_data(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool, evening: bool) -> Option<DayData> {
     if !s.info.any_configured() {
         return None;
     }
@@ -645,6 +645,11 @@ pub fn day_data(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool) -> Opti
         .find(|n| n.kids.iter().any(|k| !k.lessons.is_empty()))
         .map(Box::new);
     d.spans = spans(db, s, date);
+    // the evening: today is over; tomorrow's weather (the morning strip) and appointments,
+    // the timetable is the next school day's, homework stays.
+    if evening {
+        d = d.evening(true);
+    }
     // the bins: in the afternoon today's pickup is done, so from tomorrow on
     let from = if afternoon { date + Duration::days(1) } else { date };
     d.weather.waste = waste_line(&waste_next(db, s, from), date);

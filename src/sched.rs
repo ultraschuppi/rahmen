@@ -25,6 +25,9 @@ static RENDER_LOCK: Mutex<()> = Mutex::new(());
 /// One chooser at a time, so two callers can't store different photos for the same slot.
 static CHOOSE_LOCK: Mutex<()> = Mutex::new(());
 
+/// From this time on a picture after the first of the day is the evening one ("HH:MM").
+pub const EVENING: &str = "18:00";
+
 #[derive(Clone, Debug, Serialize)]
 pub struct SlotAt {
     pub key: String,
@@ -33,6 +36,8 @@ pub struct SlotAt {
     pub time: String,
     pub info: bool,
     pub first_of_day: bool,
+    /// A later picture of the day from 18:00 on: everything about the next day.
+    pub evening: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -104,6 +109,7 @@ impl<'a> Sched<'a> {
                         time: sl.time.clone(),
                         info: sl.info,
                         first_of_day: i == 0,
+                        evening: i > 0 && sl.time.as_str() >= EVENING,
                     });
                 }
             }
@@ -384,7 +390,7 @@ impl<'a> Sched<'a> {
     /// while nothing is set up (or a fixed layout is being looked at on a weekend).
     pub fn slot_data(&self, slot: &SlotAt, date: NaiveDate, forced: bool) -> info::DayData {
         let afternoon = !slot.first_of_day;
-        sources::day_data(self.db, &self.s, date, afternoon).unwrap_or_else(|| info::placeholder(date, afternoon, forced))
+        sources::day_data(self.db, &self.s, date, afternoon, slot.evening).unwrap_or_else(|| info::placeholder(date, afternoon, forced).evening(slot.evening))
     }
 
     pub fn render_slot(&self, paths: &Paths, slot: &SlotAt, p: &Photo, layout: info::Layout) -> Result<render::Rendered> {

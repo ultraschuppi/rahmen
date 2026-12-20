@@ -932,7 +932,7 @@ fn apply_full(st: &Shared, p: &Photo, format: &str, crop: Option<Crop>) -> Resul
 pub struct InfoPreviewQ {
     /// band | column | thirds
     layout: Option<String>,
-    /// morning | afternoon
+    /// morning | afternoon | evening
     when: Option<String>,
     /// photo to use; default: the current slot's
     photo: Option<i64>,
@@ -952,7 +952,8 @@ pub async fn info_preview(State(st): State<Shared>, Query(q): Query<InfoPreviewQ
         };
         let t = now();
         let mut slot = sc.frame_slot(t).or_else(|| sc.next_slot(t)).ok_or_else(|| anyhow::anyhow!("kein Termin"))?;
-        slot.first_of_day = q.when.as_deref() != Some("afternoon");
+        slot.first_of_day = q.when.as_deref().is_none_or(|w| w == "morning");
+        slot.evening = q.when.as_deref() == Some("evening");
         if let Some(d) = q.date.filter(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").is_ok()) {
             slot.date = d;
         }

@@ -72,10 +72,12 @@ impl Default for Schedule {
             weekday: vec![
                 Slot { time: "06:30".into(), info: true },
                 Slot { time: "12:00".into(), info: false },
+                Slot { time: "20:00".into(), info: true },
             ],
             weekend: vec![
                 Slot { time: "08:30".into(), info: true },
                 Slot { time: "13:00".into(), info: false },
+                Slot { time: "20:00".into(), info: true },
             ],
             holidays_as_weekend: true,
             state: "BY".into(),

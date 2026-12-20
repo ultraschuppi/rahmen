@@ -27,7 +27,7 @@ static REGULAR: &[u8] = include_bytes!("../fonts/FiraSans-Regular.ttf");
 static BOLD: &[u8] = include_bytes!("../fonts/FiraSans-Bold.ttf");
 
 /// Bump when the placeholder data or the drawing changes, so cached renders are redone.
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 10;
 
 /// Where the information goes: a 640 px column of tiles beside a 4:3 photo. The one layout
 /// there is; whether a picture gets it at all is `layout_for`'s answer.
@@ -200,6 +200,9 @@ pub struct DayData {
     pub events: Vec<Event>,
     /// The afternoon picture: homework, and tomorrow instead of today's changes.
     pub afternoon: bool,
+    /// The evening picture (an afternoon one, later): nothing of today left, the next school
+    /// day's timetable, tomorrow's weather and appointments.
+    pub evening: bool,
     /// Multi-day entries of the next days (calendars that allow it), for "Die nächsten Tage".
     pub spans: Vec<Span>,
     /// The next day with lessons after this one (the afternoon shows its timetable), if any
@@ -213,6 +216,21 @@ impl DayData {
     /// Whether the column would say anything beyond the weather: lessons or appointments of
     /// the day it shows, in the afternoon homework and the next school day, and multi-day
     /// entries coming up.
+    /// Marks the evening picture: today's appointments are over, so they go.
+    pub fn evening(mut self, on: bool) -> Self {
+        if on {
+            self.evening = true;
+            self.afternoon = true;
+            self.events.clear();
+            // tomorrow's weather, as its morning picture would show it
+            if let Some(t) = &self.tomorrow {
+                let waste = self.weather.waste.take();
+                self.weather = Weather { waste, ..t.weather.clone() };
+            }
+        }
+        self
+    }
+
     pub fn has_content(&self) -> bool {
         let lessons = |d: &DayData| d.kids.iter().any(|k| !k.lessons.is_empty());
         let next = self.tomorrow.as_deref();
@@ -320,6 +338,7 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
             ],
             events: vec![Event { time: "9:00".into(), text: "Kinderarzt Anna".into() }],
             afternoon: false,
+            evening: false,
             tomorrow: None,
             spans: vec![],
             next_school: None,
@@ -331,7 +350,7 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
         Span { who: "Ben".into(), text: "Klassenfahrt Bodensee".into(), from: d(3), to: d(5) },
     ];
     let next_school = tomorrow.kids.iter().any(|k| !k.lessons.is_empty()).then(|| tomorrow.clone());
-    DayData { date, weather, kids, events, afternoon, spans, next_school, tomorrow: Some(tomorrow) }
+    DayData { date, weather, kids, events, afternoon, evening: false, spans, next_school, tomorrow: Some(tomorrow) }
 }
 
 // -- drawing primitives ----------------------------------------------------------------
@@ -986,7 +1005,9 @@ fn draw_quarter(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u3
     // date and weather, with the next hours underneath
     let th = 150.0 + weather_extra(&d.weather);
     let (ix, iy, iw) = tile(pen, ink, x, y, w, th);
-    let dw = pen.text_fit(true, 50.0, ix, iy + 48.0, iw - 150.0, ink.black, &short_date(d.date));
+    // the evening's weather is tomorrow's
+    let head = if d.evening { format!("Morgen {}", short_date(d.date + chrono::Duration::days(1))) } else { short_date(d.date) };
+    let dw = pen.text_fit(true, 50.0, ix, iy + 48.0, iw - 150.0, ink.black, &head);
     weather_body(pen, ink, &d.weather, ix, iy, iw, dw);
     y += th + gap;
 
@@ -994,7 +1015,8 @@ fn draw_quarter(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u3
     // a school day). Afternoon: today's and the next school day's, one row each.
     let tomorrow = d.tomorrow.as_deref();
     let next_school = d.next_school.as_deref();
-    if !morning && school && next_school.is_some() {
+    // Evening: the next school day's alone.
+    if !morning && !d.evening && school && next_school.is_some() {
         y = timetable_two(pen, ink, x, y, w, d, next_school.unwrap()) + gap;
     } else {
         let (title, src): (String, &DayData) = match (tomorrow, next_school) {
@@ -1002,11 +1024,11 @@ fn draw_quarter(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u3
             (Some(t), _) if morning && t.kids.iter().any(|k| !k.lessons.is_empty()) => (format!("Morgen, {}", short_date(t.date)), t),
             (_, Some(n)) if !morning => {
                 let tm = Some(n.date) == tomorrow.map(|t| t.date);
-                (if tm { format!("Morgen, {}", short_date(n.date)) } else { format!("Stundenplan {}", short_date(n.date)) }, n)
+                (if tm && d.evening { "Stundenplan".into() } else if tm { format!("Morgen, {}", short_date(n.date)) } else { format!("Stundenplan {}", short_date(n.date)) }, n)
             }
             _ => ("Heute".into(), d),
         };
-        let weather = !morning && Some(src.date) == tomorrow.map(|t| t.date);
+        let weather = !morning && !d.evening && Some(src.date) == tomorrow.map(|t| t.date);
         y = timetable_tile(pen, ink, x, y, w, &title, src, weather) + gap;
     }
 
@@ -1046,7 +1068,7 @@ fn draw_quarter(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u3
     };
     // short of room: in the afternoon today's go first (mostly over), then the multi-day ones;
     // tomorrow's stay
-    let drop: &[&str] = if morning { &["Die nächsten Tage"] } else { &["Heute", "Die nächsten Tage"] };
+    let drop: &[&str] = if morning || d.evening { &["Die nächsten Tage"] } else { &["Heute", "Die nächsten Tage"] };
     sections_tile(pen, ink, x, y, w, &title, sections, drop, bottom - y);
 }
 
@@ -1064,10 +1086,10 @@ mod preview {
         image::RgbImage::from_fn(1600, 1200, |x, y| image::Rgb([(x / 7) as u8, (y / 5) as u8, 150])).save(&photo).unwrap();
         let disp = Display { mount: "landscape".into(), ..Display::default() };
         let date = NaiveDate::from_ymd_opt(2027, 1, 12).unwrap(); // a Tuesday
-        for afternoon in [false, true] {
-            let d = placeholder(date, afternoon, true);
+        for (afternoon, evening) in [(false, false), (true, false), (true, true)] {
+            let d = placeholder(date, afternoon, true).evening(evening);
             let r = render(Layout::Quarter, &d, &PhotoIn { path: &photo, crop: None }, &disp, &Tone::default()).unwrap();
-            let out = dir.join(format!("rahmen-preview-{}.jpg", if afternoon { "afternoon" } else { "morning" }));
+            let out = dir.join(format!("rahmen-preview-{}.jpg", if evening { "evening" } else if afternoon { "afternoon" } else { "morning" }));
             std::fs::write(&out, r.sim_jpeg).unwrap();
             println!("{}", out.display());
         }
