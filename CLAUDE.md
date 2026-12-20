@@ -1,0 +1,81 @@
+# rahmen – Notizen für die Arbeit am Projekt
+
+Rust/axum-Server für den Samsung EM32DX (Spectra-6-E-Paper, 2560×1440) mit der Tizen-App
+tesserae.em32dx (github.com/partridgeworks/tesserae.em32dx). Sprache in Code-Kommentaren Englisch,
+in Web-App, Logs, README und Commits Deutsch. Das Repo ist privat.
+
+## Bauen und laufen lassen (Windows-PC von Tim)
+
+```powershell
+cargo build --release          # web/ ist per include_str! eingebettet: nach JS/CSS-Änderungen neu bauen
+cargo test --release           # 25 Tests + 2 ignorierte (echte bergfex-Seite, Länderindex)
+.\rahmen.exe                   # lauscht auf 0.0.0.0:8765, Daten in .\rahmen-data (RAHMEN_DATA, RAHMEN_LISTEN)
+```
+
+- Liegt der Ordner unter einem sehr langen Pfad, bricht der Linker: `CARGO_TARGET_DIR` auf einen kurzen
+  Pfad setzen und die fertige exe daneben kopieren. `git clone -c core.longpaths=true`.
+- `rahmen.exe`, `rahmen-data/` und `target/` sind in .gitignore. `layouts/` (Vorschau-JPGs) bleibt untracked.
+- Die Windows-Firewall hat eine programmbezogene Regel (rahmen.exe, Profil Öffentlich, eingehend TCP+UDP).
+  Nach einem Umzug der exe in einen anderen Ordner braucht es eine neue Regel.
+- Server-Logs in UTC; lokal ist UTC+1.
+- Vorschau der Info-Bilder ohne Rahmen: `GET /info-preview?layout=quarter|photo&when=morning|afternoon[&date=YYYY-MM-DD]`
+  (`quarter` = Spalte rechts, `photo` = Bild mit Wetter-Overlay). Nutzt die echten Daten.
+
+## Daten: nur über die Web-App ändern
+
+- `GET /api/settings` liefert `{settings, mounts, states, battery_estimate}`; `PUT /api/settings` nimmt NUR das
+  innere `settings`-Objekt. Ein PUT mit der äußeren Hülle hat am 20.12.2026 alle Einstellungen auf Standard gesetzt
+  und die Untis-Passwörter gelöscht. Einstellungen deshalb über die Web-App ändern; wenn doch per API, vorher
+  Kalender- und Kinderzahl prüfen und nie mit leerer Kinderliste speichern.
+- Untis-Passwörter und Kalender-Geheimlinks werden nur in der Web-App eingegeben, nie in Code oder Chat.
+  Passwörter kommen maskiert („••••••••“) zurück und bleiben beim PUT nur, wenn in der DB eines steht.
+- `rahmen-data/rahmen.db` (SQLite, WAL) enthält Einstellungen, Zugangsdaten, Fotos, Geräte. Kein Backup in Git.
+
+## Datenquellen (src/sources/)
+
+- Wetter: Open-Meteo, Modell DWD ICON wählbar, Sonnenauf-/untergang; zweiter Ort optional (Urlaubsziel).
+- Kalender: iCal-Abos (Google-Geheimlinks), Verbindungstest in der Web-App.
+- Abfuhrkalender: AWB Landkreis Karlsruhe, iCal je Adresse, Adresssuche in der Web-App.
+- WebUntis: je Kind ein Login. Die Schule gibt Schülern nur den Klassenplan und nur den nächsten Schultag frei
+  (JSON-RPC -7004 „no allowed date“, REST 403), daher tageweiser Klassenplan. Bei Untis-Fehlern zuerst an
+  Freigaben der Schule denken, nicht an Zugangsdaten. Abruf um 06:00 reicht.
+- Skigebiete: `info.ski` ist eine Liste, per Namenssuche (`POST /api/info/ski-search`) aus den
+  bergfex-Länderseiten der Schneeberichte (AT, DE, CH, Südtirol, IT, FR; Index einmal täglich im Cache).
+  Je Gebiet eine Zeile in der Wetterkachel. bergfex steht hinter Cloudflare: curl und PowerShell bekommen 403,
+  der ureq/rustls-Client des Servers (UA `rahmen/0.1.0`) bekommt die echte Seite. Geparst werden `<dt>/<dd>`-Paare;
+  „Talabfahrt“ beginnt auch mit „Tal“, daher exakte Schlüssel. Slowenien/Tschechien gibt es dort nicht.
+
+## Layout (src/info.rs)
+
+Tim will ein einziges Design: 640-px-Spalte rechts mit Kacheln (Wetter mit Stundenleiste, zweiter Ort,
+Skigebiete; Stundenplan je Kind mit Farbcode; Kalender; nachmittags Hausaufgaben). Die Spalte nur, wenn es
+etwas zu zeigen gibt; sonst nur das Bild mit Wetter-Overlay in der Ecke. Keine neuen Layouts, neue Elemente in
+die Kachelspalte (`draw_quarter`) und ins Overlay (`render_overlay`). Rahmen hängt QUER (mount `landscape`).
+`info::VERSION` hochzählen, wenn sich das Zeichnen ändert (Render-Cache).
+
+## Rahmen und Netz (Stand 20.12.2026)
+
+- Rahmen: IP 192.168.1.20, MAC aa-bb-cc-dd-ee-ff, DUID <DUID>, Tizen 8.0, in der Fritz!Box „Samsung“.
+  Aufwecken: kurzer Druck auf die Power-Taste. Im Tiefschlaf ist WLAN aus und sdb weg.
+- PC: 192.168.1.10 (NETGEAR A8000 WLAN-Stick). Der Stick trennte sich mehrmals täglich (Ereignisprotokoll
+  WLAN-AutoConfig 8003); seit 20.12. ist seine Energieverwaltung abgeschaltet (MSPower_DeviceEnable=false,
+  PnPCapabilities=24). Bei „Failed to fetch“ auf dem Rahmen zuerst `/api/log` („Rahmen holt
+  /install/sssp_config.xml“ = Kontakt) und das WLAN-Ereignisprotokoll prüfen; ein Handy-Test auf
+  http://192.168.1.10:8765 trennt PC-Seite von Rahmen-Seite.
+- App-Konfiguration: `tesserae.em32dx/app/config.json` mit `serverUrl http://192.168.1.10:8765` und
+  `installUrl http://192.168.1.10:8765/install` (lokale Änderung, nicht im Upstream-Repo). Die App holt bei
+  jedem Start `/install/sssp_config.xml`. Fehlerseite „Cannot reach Tesserae“ nach vier Fehlversuchen.
+- Tizen Studio 6.1 in C:\tizen-studio: `tools\sdb.exe connect 192.168.1.20` (Port 26101),
+  `sdb shell 0 was_kill TessEM32dx.Tesserae` / `was_execute …` startet die App neu; `debug` liefert keinen Port.
+  Signieren mit `tizen package` über `tools/tizen-cli.sh` (TIZEN_CLI). Partner-Zertifikat Profil „Rahmen“ in
+  C:\Users\<user>\SamsungCertificate\Rahmen, gültig bis 2027-12-19. Pakete des Tizen-Paketmanagers in einem
+  normalen PowerShell-Fenster installieren (die App-Shells setzen NoDefaultCurrentDirectoryInExePath).
+- Verpasste Weckzeit: der Server warnt in Log und Web-App, wenn sich der Rahmen 20 Minuten nach `next_wake`
+  nicht gemeldet hat.
+
+## Arbeitsweise mit Tim
+
+- Nie pushen ohne sein ausdrückliches Wort („Ja, pushen“). Commits auf Deutsch, was und warum.
+- Erst Daten und Funktion, dann Feinschliff; Vorschaubilder zeigen statt lange beschreiben.
+- Selbstständig arbeiten, nicht nachfragen, außer bei echten Weichen.
+- Erweiterungsideen stehen in docs/ERWEITERUNGSIDEEN.md.
