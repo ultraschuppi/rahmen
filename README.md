@@ -13,7 +13,12 @@ Raspberry Pi im Heimnetz läuft. Es
 - schlägt nach dem Hochladen Ausschnitte vor (Gesichter, Motiv, Bildschärfe; ohne Cloud, ohne KI-Dienst):
   ganzes Panel quer und hochkant, halbes Panel, schmales Drittel, Quadrat. Man tippt an, was gefällt,
   oder zieht eigene Ausschnitte. Der gewählte Ganzes-Panel-Ausschnitt ist der, den der Rahmen zeigt;
-  die anderen Formate sind für Collagen vorgemerkt.
+  die anderen Formate sind für Collagen vorgemerkt;
+- zeigt werktags neben dem Bild Kacheln mit Informationen: Stundenpläne, Entfall und Vertretungen der
+  Kinder aus WebUntis (ein Zugang pro Kind), die Termine der Erwachsenen aus iCal-Kalendern (etwa die
+  private iCal-Adresse eines Google-Kalenders) und das Wetter von Open-Meteo; nachmittags Hausaufgaben
+  und der Blick auf morgen. Zugangsdaten bleiben in der lokalen Datenbank. Untis wird um 06:00 geholt
+  (einstellbar) und danach alle vier Stunden, Kalender halbstündlich, Wetter stündlich.
 
 Auf dem Rahmen läuft die App aus [tesserae.em32dx](https://github.com/partridgeworks/tesserae.em32dx)
 (MIT, Carl Partridge). `rahmen` spricht dieselbe Geräte-Schnittstelle wie Tesserae, die App läuft
@@ -73,8 +78,8 @@ TESSERAE_APP=/pfad/zu/tesserae.em32dx/app node tests/panel_compat.js http://loca
 
 ## Noch nicht drin
 
-- Info-Kacheln auf dem Bild (Wetter, Termine aus iCal-Kalendern, Akkustand, Textzeile der Anlässe)
-- zwei Bilder auf einem Rahmen
+- Akkustand und Textzeile der Anlässe auf dem Bild
+- Collagen aus mehreren Ausschnitten
 - Anmeldung: im Heimnetz ist die App offen. Gelöschtes landet 30 Tage im Papierkorb.
 - HTTPS (nötig, damit Android die App installiert und „Teilen“ anbietet), z. B. über Tailscale
 - Google-Fotos-Auswahl

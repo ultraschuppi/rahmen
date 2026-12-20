@@ -17,6 +17,7 @@ use crate::library::{self, Added};
 use crate::render;
 use crate::sched::{Sched, SlotAt};
 use crate::settings::{Settings, MOUNTS, STATES};
+use crate::sources;
 use crate::Shared;
 
 pub struct ApiError(StatusCode, String);
@@ -463,10 +464,24 @@ pub async fn settings_get(State(st): State<Shared>) -> R {
     let s = st.db.settings();
     let mounts: Vec<Value> = MOUNTS.iter().map(|(k, v)| json!({"id": k, "label": v})).collect();
     let states: Vec<Value> = STATES.iter().map(|(k, v)| json!({"id": k, "label": v})).collect();
-    Ok(Json(json!({ "settings": s, "mounts": mounts, "states": states, "battery_estimate": battery_estimate(&s) })).into_response())
+    // passwords never leave the server
+    let shown = Settings { info: s.info.masked(), ..s.clone() };
+    Ok(Json(json!({ "settings": shown, "mounts": mounts, "states": states, "battery_estimate": battery_estimate(&s) })).into_response())
 }
 
-pub async fn settings_put(State(st): State<Shared>, Json(s): Json<Settings>) -> R {
+pub async fn settings_put(State(st): State<Shared>, Json(mut s): Json<Settings>) -> R {
+    s.info.unmask(&st.db.settings().info);
+    for k in &mut s.info.untis.kids {
+        k.server = k.server.trim().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_string();
+        k.school = k.school.trim().to_string();
+        k.user = k.user.trim().to_string();
+    }
+    if s.info.untis.kids.iter().any(|k| k.configured() && k.name.trim().is_empty()) {
+        return Err(bad("Jedes Kind braucht einen Namen."));
+    }
+    if s.info.calendars.iter().any(|c| !c.url.trim().is_empty() && c.name.trim().is_empty()) {
+        return Err(bad("Jeder Kalender braucht einen Namen."));
+    }
     if s.schedule.timezone.parse::<chrono_tz::Tz>().is_err() {
         return Err(bad("unbekannte Zeitzone"));
     }
@@ -509,7 +524,78 @@ pub async fn settings_put(State(st): State<Shared>, Json(s): Json<Settings>) -> 
     if old.display != s.display || old.tone != s.tone {
         st.db.event("info", "Darstellung geändert, Bilder werden neu vorbereitet", None);
     }
+    if old.info != s.info {
+        // new sources have no cache yet: fetch them now, in the background
+        let st2 = st.clone();
+        tokio::task::spawn_blocking(move || {
+            let sc = Sched::new(&st2.db);
+            sources::refresh(&st2.db, &sc.s, sc.tz, false);
+            sc.prepare_ahead(&st2.paths);
+        });
+    }
     settings_get(State(st)).await
+}
+
+// -- information sources -------------------------------------------------------
+
+fn info_status_json(st: &Shared) -> Value {
+    let sc = Sched::new(&st.db);
+    json!({ "configured": sc.s.info.any_configured(), "sources": sources::status(&st.db, &sc.s, sc.tz) })
+}
+
+pub async fn info_status(State(st): State<Shared>) -> R {
+    let st2 = st.clone();
+    Ok(Json(blocking(move || info_status_json(&st2)).await?).into_response())
+}
+
+/// Fetches everything now, whether due or not.
+pub async fn info_refresh(State(st): State<Shared>) -> R {
+    let st2 = st.clone();
+    let v = blocking(move || {
+        let sc = Sched::new(&st2.db);
+        sources::refresh(&st2.db, &sc.s, sc.tz, true);
+        sc.prepare_ahead(&st2.paths);
+        info_status_json(&st2)
+    })
+    .await?;
+    Ok(Json(v).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct NameBody {
+    pub name: String,
+}
+
+pub async fn info_geocode(Json(b): Json<NameBody>) -> R {
+    if b.name.trim().len() < 2 {
+        return Err(bad("Ortsname, bitte."));
+    }
+    let places = blocking(move || sources::weather::geocode(&b.name)).await??;
+    Ok(Json(json!({ "places": places })).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct UntisTestBody {
+    pub kid: crate::settings::UntisKid,
+}
+
+/// Tries a child's login with what the form holds (the mask stands for the stored password).
+pub async fn info_untis_test(State(st): State<Shared>, Json(b): Json<UntisTestBody>) -> R {
+    let st2 = st.clone();
+    let r = blocking(move || {
+        let sc = Sched::new(&st2.db);
+        let mut kid = b.kid;
+        if kid.password == crate::settings::PASSWORD_MASK {
+            kid.password = sc.s.info.untis.kids.iter().find(|o| o.user == kid.user.trim() && o.school == kid.school.trim()).map(|o| o.password.clone()).unwrap_or_default();
+        }
+        let today = sc.date_of(now());
+        sources::untis::test(&kid, today)
+    })
+    .await?;
+    match r {
+        Ok(msg) => Ok(Json(json!({ "ok": true, "message": msg })).into_response()),
+        Err(e) => Ok(Json(json!({ "ok": false, "message": e.to_string() })).into_response()),
+    }
 }
 
 // -- occasions -----------------------------------------------------------------

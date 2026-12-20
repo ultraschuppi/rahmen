@@ -13,6 +13,7 @@ mod library;
 mod render;
 mod sched;
 mod settings;
+mod sources;
 
 use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::{Method, StatusCode};
@@ -88,6 +89,10 @@ pub fn app(state: Shared) -> Router {
         .route("/api/photos/{id}/reviewed", post(api::photo_reviewed))
         .route("/api/cutouts/{id}", axum::routing::patch(api::cutout_patch).delete(api::cutout_delete))
         .route("/api/settings", get(api::settings_get).put(api::settings_put))
+        .route("/api/info/status", get(api::info_status))
+        .route("/api/info/refresh", post(api::info_refresh))
+        .route("/api/info/geocode", post(api::info_geocode))
+        .route("/api/info/untis-test", post(api::info_untis_test))
         .route("/api/occasions", get(api::occasions).post(|s, b| api::occasion_save(s, None, b)))
         .route(
             "/api/occasions/{id}",
@@ -124,6 +129,7 @@ fn worker(st: Shared) {
             let st2 = st.clone();
             let _ = tokio::task::spawn_blocking(move || {
                 let sc = sched::Sched::new(&st2.db);
+                sources::refresh(&st2.db, &sc.s, sc.tz, false);
                 sc.prepare_ahead(&st2.paths);
                 if n % 60 == 0 {
                     library::purge_trash(&st2.db, &st2.paths);

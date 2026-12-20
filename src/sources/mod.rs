@@ -1,0 +1,426 @@
+//! The information sources behind the layouts in `info`: weather (Open-Meteo), the adults'
+//! calendars (iCal feeds) and the children's timetables (WebUntis).
+//!
+//! Fetching and showing are kept apart: `refresh` pulls what is due into the `info_cache`
+//! table (the last good data stays when a fetch fails), `day_data` turns the cache into a
+//! `DayData` for one day. Pictures carry a hash of that data in their render key, so a
+//! changed timetable makes a new picture and nothing else does.
+
+pub mod ical;
+pub mod untis;
+pub mod weather;
+
+use anyhow::Result;
+use chrono::{Duration, NaiveDate, NaiveTime, TimeZone};
+use chrono_tz::Tz;
+use serde::Serialize;
+
+use crate::db::{now, Db};
+use crate::info::{self, DayData, Event, Kid, Lesson, Status, Weather};
+use crate::settings::{Settings, UntisKid};
+
+pub const WEATHER: &str = "weather";
+pub const CALENDAR: &str = "calendar";
+pub const UNTIS: &str = "untis";
+
+/// How long cached data is good for.
+const WEATHER_TTL: i64 = 60 * 60;
+const CALENDAR_TTL: i64 = 30 * 60;
+/// Untis: at the fetch time, then every four hours until the evening.
+const UNTIS_REPEAT_H: i64 = 4;
+/// After a failed fetch, try again this much later.
+const RETRY_S: i64 = 15 * 60;
+
+pub fn agent() -> ureq::Agent {
+    ureq::config::Config::builder()
+        .timeout_global(Some(std::time::Duration::from_secs(25)))
+        .http_status_as_error(false) // WebUntis sends its JSON errors with a 404
+        .user_agent(concat!("rahmen/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .new_agent()
+}
+
+pub fn get(url: &str) -> Result<String> {
+    let mut resp = agent().get(url).call()?;
+    if !resp.status().is_success() {
+        anyhow::bail!("HTTP {} von {}", resp.status().as_u16(), url.split('?').next().unwrap_or(url));
+    }
+    Ok(resp.body_mut().with_config().limit(32 * 1024 * 1024).read_to_string()?)
+}
+
+fn short_hash(s: &str) -> String {
+    sha1_smol::Sha1::from(s).digest().to_string()[..10].to_string()
+}
+
+pub fn cal_key(url: &str) -> String {
+    short_hash(url.trim())
+}
+
+pub fn kid_key(k: &UntisKid) -> String {
+    short_hash(&format!("{}|{}|{}", k.server.trim(), k.school.trim(), k.user.trim()))
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct SourceStatus {
+    pub source: &'static str,
+    pub key: String,
+    pub label: String,
+    pub fetched_at: Option<i64>,
+    pub ok_at: Option<i64>,
+    pub error: Option<String>,
+    /// A short summary of what the cache holds ("3 Tage", "12 Termine", "27 Stunden").
+    pub summary: String,
+}
+
+fn stale(db: &Db, source: &str, key: &str, ttl: i64, force: bool) -> bool {
+    if force {
+        return true;
+    }
+    match db.cache_get(source, key) {
+        None => true,
+        Some(r) => {
+            let t = now();
+            match (r.ok_at, r.error.is_some()) {
+                (_, true) => r.fetched_at + RETRY_S <= t,
+                (Some(ok), _) => ok + ttl <= t,
+                (None, _) => true,
+            }
+        }
+    }
+}
+
+/// Untis is due at the day's fetch time and every few hours after it, until a fetch succeeds.
+fn untis_due(db: &Db, key: &str, s: &Settings, tz: Tz, force: bool) -> bool {
+    if force {
+        return true;
+    }
+    let row = db.cache_get(UNTIS, key);
+    let t = now();
+    let Some(row) = row else { return true };
+    if row.error.is_some() && row.fetched_at + RETRY_S > t {
+        return false; // failed a moment ago: wait
+    }
+    let Some(ok) = row.ok_at else { return true };
+    let fetch_time = NaiveTime::parse_from_str(&s.info.untis.fetch_time, "%H:%M").unwrap_or_else(|_| NaiveTime::from_hms_opt(6, 0, 0).unwrap());
+    let today = tz.timestamp_opt(t, 0).unwrap().date_naive();
+    let anchors = (0..4).filter_map(|i| {
+        let at = fetch_time.overflowing_add_signed(Duration::hours(i * UNTIS_REPEAT_H)).0;
+        if i > 0 && at < fetch_time {
+            return None; // wrapped past midnight
+        }
+        tz.from_local_datetime(&today.and_time(at)).earliest().map(|d| d.timestamp())
+    });
+    anchors.into_iter().any(|a| ok < a && a <= t)
+}
+
+/// Pulls whatever is due. Cheap when nothing is: a few table lookups.
+pub fn refresh(db: &Db, s: &Settings, tz: Tz, force: bool) {
+    let i = &s.info;
+    // weather
+    if i.weather.configured() && stale(db, WEATHER, "forecast", WEATHER_TTL, force) {
+        note(db, WEATHER, "forecast", "Wetter", weather::fetch(i.weather.lat, i.weather.lon, &s.schedule.timezone).and_then(|d| Ok(serde_json::to_string(&d)?)));
+    }
+    // calendars
+    let today = tz.timestamp_opt(now(), 0).unwrap().date_naive();
+    let keep: Vec<String> = i.calendars.iter().filter(|c| !c.url.trim().is_empty()).map(|c| cal_key(&c.url)).collect();
+    db.cache_retain(CALENDAR, &keep);
+    for c in i.calendars.iter().filter(|c| !c.url.trim().is_empty()) {
+        let key = cal_key(&c.url);
+        if stale(db, CALENDAR, &key, CALENDAR_TTL, force) {
+            let r = ical::fetch(&c.url)
+                .and_then(|ics| ical::events(&ics, &c.name, tz, today - Duration::days(1), today + Duration::days(14)))
+                .and_then(|ev| Ok(serde_json::to_string(&ev)?));
+            note(db, CALENDAR, &key, &format!("Kalender {}", c.name), r);
+        }
+    }
+    // Untis
+    let keep: Vec<String> = i.untis.kids.iter().filter(|k| k.configured()).map(kid_key).collect();
+    db.cache_retain(UNTIS, &keep);
+    for k in i.untis.kids.iter().filter(|k| k.configured()) {
+        let key = kid_key(k);
+        if untis_due(db, &key, s, tz, force) {
+            let r = untis::fetch(k, today - Duration::days(1), today + Duration::days(7)).and_then(|d| Ok(serde_json::to_string(&d)?));
+            note(db, UNTIS, &key, &format!("Untis {}", k.name), r);
+        }
+    }
+}
+
+/// Stores a fetch result and logs changes of fortune (not every repeat of the same error).
+fn note(db: &Db, source: &str, key: &str, label: &str, r: Result<String>) {
+    let before = db.cache_get(source, key);
+    match r {
+        Ok(json) => {
+            db.cache_put(source, key, &json);
+            if before.as_ref().is_some_and(|b| b.error.is_some()) || before.is_none() {
+                db.event("info", &format!("{label}: Daten geholt"), None);
+            }
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            if before.as_ref().and_then(|b| b.error.clone()).as_deref() != Some(msg.as_str()) {
+                db.event("error", &format!("{label}: {msg}"), None);
+            }
+            db.cache_fail(source, key, &msg);
+        }
+    }
+}
+
+fn parsed<T: serde::de::DeserializeOwned>(db: &Db, source: &str, key: &str) -> Option<T> {
+    db.cache_get(source, key).and_then(|r| r.json).and_then(|j| serde_json::from_str(&j).ok())
+}
+
+/// For the settings page.
+pub fn status(db: &Db, s: &Settings, tz: Tz) -> Vec<SourceStatus> {
+    let today = tz.timestamp_opt(now(), 0).unwrap().date_naive();
+    let mut out = vec![];
+    let row = |source: &'static str, key: String, label: String, summary: String| {
+        let r = db.cache_get(source, &key);
+        SourceStatus {
+            source,
+            key,
+            label,
+            fetched_at: r.as_ref().map(|r| r.fetched_at),
+            ok_at: r.as_ref().and_then(|r| r.ok_at),
+            error: r.as_ref().and_then(|r| r.error.clone()),
+            summary,
+        }
+    };
+    if s.info.weather.configured() {
+        let days: Vec<weather::Day> = parsed(db, WEATHER, "forecast").unwrap_or_default();
+        let sum = days.iter().find(|d| d.date == today).map(|d| format!("heute {}° bis {}°, {}", d.tmin.round(), d.tmax.round(), weather::describe(d.code))).unwrap_or_default();
+        out.push(row(WEATHER, "forecast".into(), format!("Wetter · {}", s.info.weather.place), sum));
+    }
+    for c in s.info.calendars.iter().filter(|c| !c.url.trim().is_empty()) {
+        let ev: Vec<ical::CalEvent> = parsed(db, CALENDAR, &cal_key(&c.url)).unwrap_or_default();
+        let n = ev.iter().filter(|e| e.date >= today && e.date < today + Duration::days(7)).count();
+        out.push(row(CALENDAR, cal_key(&c.url), format!("Kalender · {}", c.name), format!("{n} Termine in den nächsten 7 Tagen")));
+    }
+    for k in s.info.untis.kids.iter().filter(|k| k.configured()) {
+        let d: Option<untis::KidData> = parsed(db, UNTIS, &kid_key(k));
+        let sum = d
+            .map(|d| {
+                let n = d.periods.iter().filter(|p| p.date == today).count();
+                let hw = d.homework.iter().filter(|h| !h.done && h.due >= today).count();
+                let mut s = format!("heute {n} Stunden, {hw} offene Hausaufgaben");
+                if let Some(e) = d.homework_error {
+                    s = format!("heute {n} Stunden · Hausaufgaben nicht abrufbar ({e})");
+                }
+                s
+            })
+            .unwrap_or_default();
+        out.push(row(UNTIS, kid_key(k), format!("Untis · {}", k.name), sum));
+    }
+    out
+}
+
+// -- cache → DayData --------------------------------------------------------------------
+
+fn weather_for(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool) -> Weather {
+    if !s.info.weather.configured() {
+        return Weather { sky: info::Sky::Cloud, temp: 0, line: "Wetter nicht eingerichtet".into() };
+    }
+    let days: Vec<weather::Day> = parsed(db, WEATHER, "forecast").unwrap_or_default();
+    match days.iter().find(|d| d.date == date) {
+        Some(d) => {
+            let (from, to) = if afternoon { (13, 21) } else { (7, 19) };
+            Weather { sky: weather::sky(d.code), temp: d.tmax.round() as i32, line: weather::line(d, from, to) }
+        }
+        None => Weather { sky: info::Sky::Cloud, temp: 0, line: "keine Wetterdaten".into() },
+    }
+}
+
+fn lesson_status(p: &untis::Period) -> Status {
+    if p.code == "cancelled" {
+        Status::Cancelled
+    } else if p.orig_teacher.is_some() {
+        Status::Substitution
+    } else if p.code == "irregular" || p.orig_room.is_some() || !p.text.is_empty() {
+        Status::Changed
+    } else {
+        Status::Normal
+    }
+}
+
+/// The periods of one day, one per start time (parallel groups collapse; a cancelled one
+/// gives way to a running one at the same time).
+fn day_periods(d: &untis::KidData, date: NaiveDate) -> Vec<untis::Period> {
+    let mut out: Vec<untis::Period> = vec![];
+    for p in d.periods.iter().filter(|p| p.date == date) {
+        match out.last_mut() {
+            Some(last) if last.start == p.start => {
+                if last.code == "cancelled" && p.code != "cancelled" {
+                    *last = p.clone();
+                }
+            }
+            _ => out.push(p.clone()),
+        }
+    }
+    out
+}
+
+fn no_of(p: &untis::Period, i: usize) -> u32 {
+    p.no.unwrap_or(i as u32 + 1)
+}
+
+/// One child's day from the cache: the periods as blocks and the one line that matters.
+pub fn kid_for_day(name: &str, data: Option<&untis::KidData>, date: NaiveDate, homework_due: Option<NaiveDate>) -> Kid {
+    let Some(d) = data else {
+        return Kid { name: name.into(), lessons: vec![], note: Some((Status::Normal, "keine Daten von Untis".into())), homework: vec![] };
+    };
+    let periods = day_periods(d, date);
+    let lessons: Vec<Lesson> = periods.iter().map(|p| Lesson { subject: p.subject.clone(), status: lesson_status(p) }).collect();
+    let mut bits: Vec<(Status, String)> = vec![];
+    let cancelled = |p: &untis::Period| p.code == "cancelled";
+    let lead = periods.iter().take_while(|p| cancelled(p)).count();
+    let trail = periods.iter().rev().take_while(|p| cancelled(p)).count();
+    if !periods.is_empty() && lead == periods.len() {
+        bits.push((Status::Cancelled, "alles entfällt".into()));
+    } else {
+        if lead > 0 {
+            bits.push((Status::Cancelled, format!("erst {} los", periods[lead].start.trim_start_matches('0'))));
+        }
+        if trail > 0 {
+            bits.push((Status::Cancelled, format!("schon {} Schluss", periods[periods.len() - 1 - trail].end.trim_start_matches('0'))));
+        }
+        for (i, p) in periods.iter().enumerate().skip(lead).take(periods.len() - lead - trail) {
+            if cancelled(p) {
+                bits.push((Status::Cancelled, format!("{}. Std. entfällt", no_of(p, i))));
+            }
+        }
+    }
+    for (i, p) in periods.iter().enumerate() {
+        if cancelled(p) {
+            continue;
+        }
+        if p.orig_teacher.is_some() {
+            bits.push((Status::Substitution, format!("{}. Std. Vertretung {}", no_of(p, i), p.teacher)));
+        } else if p.orig_room.is_some() {
+            bits.push((Status::Changed, format!("{}. Std. in {}", no_of(p, i), p.room)));
+        } else if !p.text.is_empty() {
+            bits.push((Status::Changed, format!("{}. Std. {}", no_of(p, i), p.text)));
+        }
+    }
+    let note = (!bits.is_empty()).then(|| {
+        let worst = bits.iter().map(|b| b.0).max_by_key(|s| match s {
+            Status::Cancelled => 3,
+            Status::Substitution => 2,
+            Status::Changed => 1,
+            Status::Normal => 0,
+        });
+        (worst.unwrap_or(Status::Normal), bits.iter().take(3).map(|b| b.1.as_str()).collect::<Vec<_>>().join(" · "))
+    });
+    let homework = homework_due
+        .map(|due| {
+            d.homework
+                .iter()
+                .filter(|h| !h.done && h.due == due)
+                .map(|h| if h.subject.is_empty() { h.text.clone() } else { format!("{} {}", h.subject, h.text) })
+                .collect()
+        })
+        .unwrap_or_default();
+    Kid { name: name.into(), lessons, note, homework }
+}
+
+/// The next date after `date` with lessons (the day the homework is due), within the data.
+fn next_school_day(d: &untis::KidData, date: NaiveDate) -> Option<NaiveDate> {
+    d.periods.iter().map(|p| p.date).filter(|x| *x > date && *x <= date + Duration::days(7)).min()
+}
+
+fn events_for(db: &Db, s: &Settings, date: NaiveDate) -> Vec<Event> {
+    let mut out = vec![];
+    for c in s.info.calendars.iter().filter(|c| !c.url.trim().is_empty()) {
+        let ev: Vec<ical::CalEvent> = parsed(db, CALENDAR, &cal_key(&c.url)).unwrap_or_default();
+        for e in ev.into_iter().filter(|e| e.date == date) {
+            let time = match (&e.start, e.all_day, e.day_of) {
+                (Some(t), _, _) => t.trim_start_matches('0').to_string(),
+                (None, true, (1, 1)) => String::new(),
+                (None, _, (i, n)) if n > 1 => format!("{i}/{n}"),
+                _ => String::new(),
+            };
+            out.push(Event { time, text: e.title });
+        }
+    }
+    out.sort_by(|a, b| {
+        let k = |t: &str| (t.is_empty() || !t.contains(':'), t.len(), t.to_string());
+        k(&a.time).cmp(&k(&b.time))
+    });
+    out
+}
+
+fn one_day(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool, with_homework: bool) -> DayData {
+    let kids = s
+        .info
+        .untis
+        .kids
+        .iter()
+        .filter(|k| k.configured())
+        .map(|k| {
+            let d: Option<untis::KidData> = parsed(db, UNTIS, &kid_key(k));
+            let due = if with_homework { d.as_ref().and_then(|d| next_school_day(d, date)).or(Some(date + Duration::days(1))) } else { None };
+            kid_for_day(&k.name, d.as_ref(), date, due)
+        })
+        .collect();
+    DayData { date, weather: weather_for(db, s, date, afternoon), kids, events: events_for(db, s, date), tomorrow: None }
+}
+
+/// The day as the sources know it, or None when nothing is set up (the placeholder then).
+pub fn day_data(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool) -> Option<DayData> {
+    if !s.info.any_configured() {
+        return None;
+    }
+    let mut d = one_day(db, s, date, afternoon, afternoon);
+    if afternoon {
+        d.tomorrow = Some(Box::new(one_day(db, s, date + Duration::days(1), false, false)));
+    }
+    Some(d)
+}
+
+/// Part of the render key: the same data makes the same picture.
+pub fn data_hash(d: &DayData) -> String {
+    short_hash(&serde_json::to_string(d).unwrap_or_default())[..8].to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(date: &str, start: &str, end: &str, no: u32, su: &str, code: &str) -> untis::Period {
+        untis::Period {
+            date: NaiveDate::parse_from_str(date, "%Y-%m-%d").unwrap(),
+            start: start.into(),
+            end: end.into(),
+            no: Some(no),
+            subject: su.into(),
+            code: code.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn note_says_when_to_leave() {
+        let d = untis::KidData {
+            periods: vec![
+                p("2026-12-21", "08:00", "08:45", 1, "D", "cancelled"),
+                p("2026-12-21", "08:50", "09:35", 2, "M", "cancelled"),
+                p("2026-12-21", "09:55", "10:40", 3, "E", ""),
+                p("2026-12-21", "10:45", "11:30", 4, "Sp", ""),
+                p("2026-12-21", "11:50", "12:35", 5, "Ku", "cancelled"),
+                p("2026-12-22", "08:00", "08:45", 1, "D", ""),
+            ],
+            homework: vec![untis::Homework {
+                date: NaiveDate::from_ymd_opt(2026, 12, 21).unwrap(),
+                due: NaiveDate::from_ymd_opt(2026, 12, 22).unwrap(),
+                subject: "M".into(),
+                text: "S. 42".into(),
+                done: false,
+            }],
+            ..Default::default()
+        };
+        let date = NaiveDate::from_ymd_opt(2026, 12, 21).unwrap();
+        let k = kid_for_day("Mia", Some(&d), date, next_school_day(&d, date));
+        assert_eq!(k.lessons.len(), 5);
+        assert_eq!(k.lessons[0].status, Status::Cancelled);
+        assert_eq!(k.note.as_ref().unwrap().1, "erst 9:55 los · schon 11:30 Schluss");
+        assert_eq!(k.homework, vec!["M S. 42".to_string()]);
+    }
+}

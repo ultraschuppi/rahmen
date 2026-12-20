@@ -15,7 +15,7 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp", "tiff"] }
 png = "0.17"
 kamadak-exif = "0.6"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 chrono-tz = "0.10"
 rand = "0.9"
 sha1_smol = "1"
@@ -26,6 +26,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 anyhow = "1"
 rustface = { version = "0.1", default-features = false }
 ab_glyph = "0.2"
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip", "json"] }
 
 [profile.release]
 opt-level = 3

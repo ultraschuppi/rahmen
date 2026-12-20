@@ -19,6 +19,7 @@ use crate::holidays;
 use crate::library::Paths;
 use crate::render;
 use crate::settings::{Settings, Slot};
+use crate::sources;
 
 static RENDER_LOCK: Mutex<()> = Mutex::new(());
 /// One chooser at a time, so two callers can't store different photos for the same slot.
@@ -343,7 +344,12 @@ impl<'a> Sched<'a> {
             Some(l) => {
                 let ids: Vec<String> = self.slot_photos(slot, p, l).iter().map(|q| format!("p{}r{}", q.id, q.rev)).collect();
                 let when: String = slot.key.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-                format!("s{}-{}-{}-i{}-{}", when, l.key(), ids.join("-"), info::VERSION, self.s.render_hash())
+                // the data's hash: a changed timetable makes a new picture
+                let forced = !matches!(self.s.display.info_layout.as_str(), "auto" | "");
+                let dh = NaiveDate::parse_from_str(&slot.date, "%Y-%m-%d")
+                    .map(|d| sources::data_hash(&self.slot_data(slot, d, forced)))
+                    .unwrap_or_default();
+                format!("s{}-{}-{}-i{}-d{}-{}", when, l.key(), ids.join("-"), info::VERSION, dh, self.s.render_hash())
             }
         }
     }
@@ -367,10 +373,17 @@ impl<'a> Sched<'a> {
         Ok(key)
     }
 
+    /// What the information area shows for a slot: the sources' day, or the placeholder day
+    /// while nothing is set up (or a fixed layout is being looked at on a weekend).
+    pub fn slot_data(&self, slot: &SlotAt, date: NaiveDate, forced: bool) -> info::DayData {
+        let afternoon = !slot.first_of_day;
+        sources::day_data(self.db, &self.s, date, afternoon).unwrap_or_else(|| info::placeholder(date, afternoon, forced))
+    }
+
     pub fn render_slot(&self, paths: &Paths, slot: &SlotAt, p: &Photo, layout: info::Layout) -> Result<render::Rendered> {
         let date = NaiveDate::parse_from_str(&slot.date, "%Y-%m-%d")?;
         let forced = !matches!(self.s.display.info_layout.as_str(), "auto" | "");
-        let data = info::placeholder(date, !slot.first_of_day, forced);
+        let data = self.slot_data(slot, date, forced);
         let photos = self.slot_photos(slot, p, layout);
         let paths_: Vec<std::path::PathBuf> = photos.iter().map(|q| paths.original(q)).collect();
         let ins: Vec<info::PhotoIn> =
@@ -425,6 +438,7 @@ impl<'a> Sched<'a> {
             let _ = s;
             if let Some(p) = p {
                 keep.insert(self.render_key(&p));
+                keep.insert(self.slot_render_key(s, &p));
             }
         }
         let Ok(rd) = std::fs::read_dir(&paths.renders) else { return };

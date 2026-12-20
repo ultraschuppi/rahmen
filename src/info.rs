@@ -18,6 +18,7 @@ use ab_glyph::{point, Font, FontRef, Glyph, PxScale, ScaleFont};
 use anyhow::Result;
 use chrono::{Datelike, NaiveDate, Weekday};
 use image::{imageops, Rgb, RgbImage};
+use serde::Serialize;
 use std::path::Path;
 
 use crate::db::Crop;
@@ -109,7 +110,7 @@ pub fn layout_for(setting: &str, day_kind: &str, info_slot: bool, portrait: bool
 
 // -- data ------------------------------------------------------------------------------
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
 pub enum Status {
     Normal,
     Cancelled,
@@ -117,13 +118,13 @@ pub enum Status {
     Changed,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Lesson {
     pub subject: String,
     pub status: Status,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Kid {
     pub name: String,
     /// One entry per period, in order. Empty on a day without school.
@@ -133,27 +134,27 @@ pub struct Kid {
     pub homework: Vec<String>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
 pub enum Sky {
     Sun,
     Cloud,
     Rain,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Weather {
     pub sky: Sky,
     pub temp: i32,
     pub line: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Event {
     pub time: String,
     pub text: String,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize)]
 pub struct DayData {
     pub date: NaiveDate,
     pub weather: Weather,

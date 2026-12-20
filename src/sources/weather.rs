@@ -1,0 +1,190 @@
+//! Weather from Open-Meteo (free, no key, no account): three days, daily and hourly.
+
+use anyhow::{anyhow, Result};
+use chrono::NaiveDate;
+use serde::{Deserialize, Serialize};
+
+use crate::info::Sky;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Hour {
+    /// "HH:MM" local
+    pub time: String,
+    pub code: i32,
+    pub temp: f32,
+    pub precip_prob: i32,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Day {
+    pub date: NaiveDate,
+    /// WMO weather code
+    pub code: i32,
+    pub tmax: f32,
+    pub tmin: f32,
+    pub precip_prob: i32,
+    pub precip_sum: f32,
+    pub hours: Vec<Hour>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Place {
+    pub name: String,
+    pub lat: f64,
+    pub lon: f64,
+    pub region: String,
+    pub country: String,
+}
+
+#[derive(Deserialize)]
+struct Resp {
+    daily: Daily,
+    hourly: Hourly,
+}
+#[derive(Deserialize)]
+struct Daily {
+    time: Vec<String>,
+    weather_code: Vec<Option<i32>>,
+    temperature_2m_max: Vec<Option<f32>>,
+    temperature_2m_min: Vec<Option<f32>>,
+    precipitation_probability_max: Vec<Option<i32>>,
+    precipitation_sum: Vec<Option<f32>>,
+}
+#[derive(Deserialize)]
+struct Hourly {
+    time: Vec<String>,
+    weather_code: Vec<Option<i32>>,
+    temperature_2m: Vec<Option<f32>>,
+    precipitation_probability: Vec<Option<i32>>,
+}
+
+pub fn url(lat: f64, lon: f64, tz: &str) -> String {
+    format!(
+        "https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}\
+         &daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum\
+         &hourly=weather_code,temperature_2m,precipitation_probability&forecast_days=4&timezone={}",
+        tz.replace('/', "%2F")
+    )
+}
+
+pub fn fetch(lat: f64, lon: f64, tz: &str) -> Result<Vec<Day>> {
+    let body = super::get(&url(lat, lon, tz))?;
+    parse(&body)
+}
+
+pub fn parse(json: &str) -> Result<Vec<Day>> {
+    let r: Resp = serde_json::from_str(json).map_err(|e| anyhow!("Antwort von Open-Meteo unverständlich: {e}"))?;
+    let mut days = vec![];
+    for (i, t) in r.daily.time.iter().enumerate() {
+        let date = NaiveDate::parse_from_str(t, "%Y-%m-%d")?;
+        let g = |v: &Vec<Option<f32>>| v.get(i).copied().flatten().unwrap_or(0.0);
+        let gi = |v: &Vec<Option<i32>>| v.get(i).copied().flatten().unwrap_or(0);
+        let hours = r
+            .hourly
+            .time
+            .iter()
+            .enumerate()
+            .filter(|(_, ht)| ht.starts_with(t.as_str()))
+            .map(|(j, ht)| Hour {
+                time: ht.get(11..16).unwrap_or("").to_string(),
+                code: r.hourly.weather_code.get(j).copied().flatten().unwrap_or(0),
+                temp: r.hourly.temperature_2m.get(j).copied().flatten().unwrap_or(0.0),
+                precip_prob: r.hourly.precipitation_probability.get(j).copied().flatten().unwrap_or(0),
+            })
+            .collect();
+        days.push(Day {
+            date,
+            code: gi(&r.daily.weather_code),
+            tmax: g(&r.daily.temperature_2m_max),
+            tmin: g(&r.daily.temperature_2m_min),
+            precip_prob: gi(&r.daily.precipitation_probability_max),
+            precip_sum: g(&r.daily.precipitation_sum),
+            hours,
+        });
+    }
+    Ok(days)
+}
+
+/// Place search for the settings page.
+pub fn geocode(name: &str) -> Result<Vec<Place>> {
+    // UTF-8 bytes percent-escaped (the API wants the bytes, not code points)
+    let q: String = name
+        .trim()
+        .bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b == b'-' { (b as char).to_string() } else if b == b' ' { "+".into() } else { format!("%{b:02X}") })
+        .collect();
+    let body = super::get(&format!("https://geocoding-api.open-meteo.com/v1/search?name={q}&count=6&language=de&format=json"))?;
+    #[derive(Deserialize)]
+    struct R {
+        #[serde(default)]
+        results: Vec<Hit>,
+    }
+    #[derive(Deserialize)]
+    struct Hit {
+        name: String,
+        latitude: f64,
+        longitude: f64,
+        #[serde(default)]
+        admin1: String,
+        #[serde(default)]
+        country: String,
+    }
+    let r: R = serde_json::from_str(&body)?;
+    Ok(r.results.into_iter().map(|h| Place { name: h.name, lat: h.latitude, lon: h.longitude, region: h.admin1, country: h.country }).collect())
+}
+
+/// WMO code → the three icons the layouts know.
+pub fn sky(code: i32) -> Sky {
+    match code {
+        0 | 1 => Sky::Sun,
+        2 | 3 | 45 | 48 => Sky::Cloud,
+        _ => Sky::Rain, // drizzle, rain, snow, showers, thunder
+    }
+}
+
+pub fn is_snow(code: i32) -> bool {
+    matches!(code, 71..=77 | 85 | 86)
+}
+
+fn is_wet(h: &Hour) -> bool {
+    h.precip_prob >= 50 || matches!(h.code, 51..=99)
+}
+
+pub fn describe(code: i32) -> &'static str {
+    match code {
+        0 => "sonnig",
+        1 => "heiter",
+        2 => "wolkig",
+        3 => "bedeckt",
+        45 | 48 => "Nebel",
+        51..=57 => "Nieselregen",
+        61..=67 => "Regen",
+        71..=77 => "Schnee",
+        80..=82 => "Schauer",
+        85 | 86 => "Schneeschauer",
+        95..=99 => "Gewitter",
+        _ => "",
+    }
+}
+
+/// One line under the temperature: when it gets wet, or that it stays dry.
+/// `from`/`to` are the hours of the day that matter (school morning: 7–19, afternoon: 13–21).
+pub fn line(day: &Day, from: u32, to: u32) -> String {
+    let hour = |h: &Hour| h.time.get(..2).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
+    let wet: Vec<u32> = day.hours.iter().filter(|h| (from..=to).contains(&hour(h)) && is_wet(h)).map(hour).collect();
+    let what = if is_snow(day.code) || day.hours.iter().any(|h| is_snow(h.code)) { "Schnee" } else { "Regen" };
+    let mut s = match (wet.first(), wet.last()) {
+        (None, _) | (_, None) => format!("{}, trocken", describe(day.code)),
+        (Some(&a), Some(&b)) if a <= from && b >= to => format!("{what} den ganzen Tag"),
+        (Some(&a), Some(&b)) if a <= from => format!("{what} bis {} Uhr", b + 1),
+        (Some(&a), Some(&b)) if b >= to => format!("{what} ab {a} Uhr"),
+        (Some(&a), Some(&b)) => format!("{what} {a}–{} Uhr", b + 1),
+    };
+    if !wet.is_empty() && what == "Regen" {
+        s.push_str(" · Schirm");
+    }
+    if day.tmin <= 0.0 && day.tmax > 0.0 {
+        s = format!("früh {}° · {s}", day.tmin.round() as i32);
+    }
+    s
+}

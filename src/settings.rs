@@ -176,6 +176,7 @@ pub struct Settings {
     pub display: Display,
     pub tone: Tone,
     pub selection: Selection,
+    pub info: Info,
 }
 
 impl Settings {
@@ -213,3 +214,112 @@ pub const STATES: [(&str, &str); 16] = [
     ("SH", "Schleswig-Holstein"),
     ("TH", "Thüringen"),
 ];
+
+// -- information sources ------------------------------------------------------------
+
+/// Shown in place of a stored password; a saved value equal to it keeps the old one.
+pub const PASSWORD_MASK: &str = "••••••••";
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct WeatherCfg {
+    /// Place name as picked in the web app (display only).
+    pub place: String,
+    pub lat: f64,
+    pub lon: f64,
+}
+
+impl Default for WeatherCfg {
+    fn default() -> Self {
+        WeatherCfg { place: String::new(), lat: 0.0, lon: 0.0 }
+    }
+}
+
+impl WeatherCfg {
+    pub fn configured(&self) -> bool {
+        self.lat != 0.0 || self.lon != 0.0
+    }
+}
+
+/// One iCal feed, e.g. a Google calendar's private iCal address.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct Calendar {
+    pub name: String,
+    pub url: String,
+}
+
+/// One child's WebUntis login.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct UntisKid {
+    pub name: String,
+    /// e.g. "neilo.webuntis.com" (the host of the school's WebUntis address)
+    pub server: String,
+    /// The school's login name as WebUntis shows it, e.g. "gym-musterstadt"
+    pub school: String,
+    pub user: String,
+    pub password: String,
+    /// Whose timetable: 0 = the login's own (student), 1 = class, 5 = a student by id.
+    pub element_type: i64,
+    pub element_id: i64,
+}
+
+impl UntisKid {
+    pub fn configured(&self) -> bool {
+        !self.server.is_empty() && !self.school.is_empty() && !self.user.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Untis {
+    /// "HH:MM" local: the day's first fetch (the school has its changes in by then).
+    pub fetch_time: String,
+    pub kids: Vec<UntisKid>,
+}
+
+impl Default for Untis {
+    fn default() -> Self {
+        Untis { fetch_time: "06:00".into(), kids: vec![] }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct Info {
+    pub weather: WeatherCfg,
+    pub calendars: Vec<Calendar>,
+    pub untis: Untis,
+}
+
+impl Info {
+    /// Any source set up at all? Without one the pictures show the placeholder day.
+    pub fn any_configured(&self) -> bool {
+        self.weather.configured() || self.calendars.iter().any(|c| !c.url.is_empty()) || self.untis.kids.iter().any(|k| k.configured())
+    }
+    /// A copy for the web app: passwords replaced by the mask.
+    pub fn masked(&self) -> Info {
+        let mut i = self.clone();
+        for k in &mut i.untis.kids {
+            if !k.password.is_empty() {
+                k.password = PASSWORD_MASK.into();
+            }
+        }
+        i
+    }
+    /// Takes the stored passwords back where the web app sent the mask.
+    pub fn unmask(&mut self, stored: &Info) {
+        for k in &mut self.untis.kids {
+            if k.password == PASSWORD_MASK {
+                k.password = stored
+                    .untis
+                    .kids
+                    .iter()
+                    .find(|o| o.user == k.user && o.school == k.school)
+                    .map(|o| o.password.clone())
+                    .unwrap_or_default();
+            }
+        }
+    }
+}

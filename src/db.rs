@@ -96,6 +96,15 @@ CREATE TABLE IF NOT EXISTS cutouts (
     created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_cutouts_photo ON cutouts(photo_id);
+CREATE TABLE IF NOT EXISTS info_cache (
+    source     TEXT NOT NULL,
+    key        TEXT NOT NULL,
+    fetched_at INTEGER NOT NULL,
+    ok_at      INTEGER,
+    error      TEXT,
+    json       TEXT,
+    PRIMARY KEY(source, key)
+);
 CREATE INDEX IF NOT EXISTS idx_telemetry_at ON telemetry(at);
 CREATE INDEX IF NOT EXISTS idx_events_at ON events(at);
 CREATE INDEX IF NOT EXISTS idx_slots_ts ON slots(slot_ts);
@@ -423,6 +432,63 @@ impl Db {
             .map(|it| it.flatten().collect())
             .unwrap_or_default()
     }
+
+    // -- information cache (weather, calendars, Untis) -----------------------
+    pub fn cache_get(&self, source: &str, key: &str) -> Option<CacheRow> {
+        self.conn()
+            .query_row(
+                "SELECT fetched_at, ok_at, error, json FROM info_cache WHERE source=? AND key=?",
+                params![source, key],
+                |r| Ok(CacheRow { source: source.into(), key: key.into(), fetched_at: r.get(0)?, ok_at: r.get(1)?, error: r.get(2)?, json: r.get(3)? }),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+    pub fn cache_all(&self, source: &str) -> Vec<CacheRow> {
+        let c = self.conn();
+        let mut st = c.prepare("SELECT key, fetched_at, ok_at, error, json FROM info_cache WHERE source=? ORDER BY key").unwrap();
+        st.query_map([source], |r| {
+            Ok(CacheRow { source: source.into(), key: r.get(0)?, fetched_at: r.get(1)?, ok_at: r.get(2)?, error: r.get(3)?, json: r.get(4)? })
+        })
+        .map(|it| it.flatten().collect())
+        .unwrap_or_default()
+    }
+    /// A successful fetch: stores the data, clears the error.
+    pub fn cache_put(&self, source: &str, key: &str, json: &str) {
+        let t = now();
+        let _ = self.conn().execute(
+            "INSERT INTO info_cache(source, key, fetched_at, ok_at, error, json) VALUES(?,?,?,?,NULL,?)
+             ON CONFLICT(source, key) DO UPDATE SET fetched_at=excluded.fetched_at, ok_at=excluded.ok_at, error=NULL, json=excluded.json",
+            params![source, key, t, t, json],
+        );
+    }
+    /// A failed fetch: keeps the last good data, notes the error.
+    pub fn cache_fail(&self, source: &str, key: &str, error: &str) {
+        let _ = self.conn().execute(
+            "INSERT INTO info_cache(source, key, fetched_at, ok_at, error, json) VALUES(?,?,?,NULL,?,NULL)
+             ON CONFLICT(source, key) DO UPDATE SET fetched_at=excluded.fetched_at, error=excluded.error",
+            params![source, key, now(), error],
+        );
+    }
+    /// Drops entries whose key is not in `keep` (a source that was removed in the settings).
+    pub fn cache_retain(&self, source: &str, keep: &[String]) {
+        for row in self.cache_all(source) {
+            if !keep.contains(&row.key) {
+                let _ = self.conn().execute("DELETE FROM info_cache WHERE source=? AND key=?", params![source, row.key]);
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CacheRow {
+    pub source: String,
+    pub key: String,
+    pub fetched_at: i64,
+    pub ok_at: Option<i64>,
+    pub error: Option<String>,
+    pub json: Option<String>,
 }
 
 fn cutout_row(r: &Row) -> rusqlite::Result<crate::cutout::Cutout> {
