@@ -96,22 +96,26 @@ Gerät die HTTPS-Adresse öffnen, Code eingeben, Passkey anlegen. Passkeys lasse
 Passwort vergessen oder neu setzen: auf dem Server im Projekt- bzw. Datenordner `rahmen set-password` aufrufen
 (fragt zweimal, beendet alle Passwort-Anmeldungen, Passkeys bleiben; geht auch bei laufendem Server).
 
-## Handy: App installieren und „Teilen → Bilderrahmen“
-Freiwillig: Ohne Tailscale funktioniert alles im WLAN, nur nicht von unterwegs und nicht „Teilen“ aus Android.
-Zum Einschalten zuerst unter **Einstellungen › Zugang** zu Hause einen Passkey-Code holen (siehe Anmeldung).
-siehe docs/ERWEITERUNGSIDEEN.md). Bis dahin ist Tailscale auf dem PC aus.
+## Handy: von unterwegs und „Teilen → Bilderrahmen“
 
-Android bietet die Web-App als Teilen-Ziel erst an, wenn sie über HTTPS läuft und installiert ist.
-Dafür läuft auf dem PC Tailscale mit
+Freiwillig: Ohne das hier funktioniert alles im WLAN, nur nicht von unterwegs und nicht „Teilen“ aus Android
+(Android bietet die Web-App als Teilen-Ziel nur über HTTPS an).
+
+Tailscale läuft dafür **nur auf dem Server**, mit Funnel: die Web-App ist unter `https://<name>.<netz>.ts.net`
+im Internet erreichbar, die Handys brauchen keine App und kein Konto.
 
 ```powershell
-& "C:\Program Files\Tailscale\tailscale.exe" serve --bg 8765
+& "C:\Program Files\Tailscale\tailscale.exe" funnel --bg 8765
 ```
 
-(einmalig; bleibt über Neustarts bestehen, abschalten mit `tailscale serve --https=443 off`). Auf dem
-Handy die Tailscale-App mit demselben Konto anmelden, in Chrome die `https://…ts.net`-Adresse des PCs
-öffnen und über das Menü **Zum Startbildschirm hinzufügen › Installieren** wählen. Danach steht
-„Bilderrahmen“ im Teilen-Menü von Google Fotos und der Galerie. Der Rahmen selbst bleibt bei http im LAN.
+(einmalig, bleibt über Neustarts bestehen; abschalten mit `tailscale funnel --https=443 off`). Von außen gilt
+nur ein Passkey, das Passwort nicht; die Rahmen-Routen (`/install`, `/renders`, Geräteschnittstelle) sind von
+außen gesperrt.
+
+Je Handy einmal: zu Hause unter **Einstellungen › Zugang › Gerät für unterwegs einrichten** einen Code holen,
+den Link bzw. QR-Code öffnen, **Passkey anlegen**. Dann in Chrome im Menü **Zum Startbildschirm hinzufügen ›
+Installieren**. Danach steht „Bilderrahmen“ im Teilen-Menü von Google Fotos und der Galerie. Der Rahmen selbst
+bleibt bei http im LAN.
 
 ## Noch nicht drin
 

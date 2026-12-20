@@ -139,5 +139,5 @@ Tims Vorgabe: im WLAN reicht ein Passwort, über Tailscale nur Passkey; Passkeys
 - iPhone-Teilen: Safari kennt kein share_target. Weg: Kurzbefehl (Shortcuts) im Teilen-Menü, der das Bild
   an `/share` bzw. `/api/photos` schickt, mit eigenem widerrufbarem Geräte-Schlüssel (Kurzbefehle können
   keine Passkeys). Nach dem Android-Test.
-- Zugriff von unterwegs ohne Tailscale auf jedem Handy: Tailscale Funnel (öffentlich, nur Passkey). Rahmen-Routen
+- Zugriff von unterwegs ohne Tailscale auf jedem Handy: Tailscale Funnel (öffentlich, nur Passkey), seit 20.12. an. Rahmen-Routen
   sind dafür schon auf WLAN beschränkt (`auth::lan_only`).
