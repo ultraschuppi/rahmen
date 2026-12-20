@@ -127,6 +127,8 @@ pub fn app(state: Shared) -> Router {
         .route("/test-pattern", get(api::test_pattern_preview))
         .route("/info-preview", get(api::info_preview))
         .route("/share", post(api::share))
+        // the web app's view of the prepared frames (the panel itself uses /renders, LAN only)
+        .route("/previews/{name}", get(device::renders))
         .route("/api/auth/code", post(auth::new_code))
         .route("/api/auth/access", get(auth::access))
         .route("/api/auth/passkeys/{id}", axum::routing::delete(auth::passkey_delete))

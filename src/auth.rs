@@ -890,6 +890,8 @@ mod flow {
         // ... but only at home: from outside, even signed in with a passkey, they are closed
         assert_eq!(t.call(true, "GET", "/install/sssp_config.xml", Some(&phone), Value::Null).await.0, 403);
         assert_eq!(t.call(true, "GET", "/renders/x.png", None, Value::Null).await.0, 403);
+        // the web app sees the same pictures under /previews, signed in
+        assert_eq!(t.call(true, "GET", "/previews/x.sim.jpg", None, Value::Null).await.0, 401);
         assert_eq!(t.call(true, "POST", "/api/v1/device/discover", None, json!({})).await.0, 403);
     }
 }

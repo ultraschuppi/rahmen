@@ -67,7 +67,7 @@ fn slot_json(sc: &Sched, st: &Shared, slot: &SlotAt, photo: Option<&Photo>) -> V
     let occ = row.as_ref().and_then(|r| r.occasion_id).and_then(|id| sc.db.occasions().into_iter().find(|o| o.id == id));
     let preview = photo.and_then(|p| {
         let key = sc.slot_render_key(slot, p);
-        st.paths.renders.join(format!("{key}.sim.jpg")).exists().then(|| format!("/renders/{key}.sim.jpg"))
+        st.paths.renders.join(format!("{key}.sim.jpg")).exists().then(|| format!("/previews/{key}.sim.jpg"))
     });
     json!({
         "key": slot.key, "ts": slot.ts, "time": slot.time, "date": slot.date, "info": slot.info,
