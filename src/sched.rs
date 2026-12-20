@@ -305,10 +305,19 @@ impl<'a> Sched<'a> {
         format!("p{}r{}-{}", p.id, p.rev, self.s.render_hash())
     }
 
-    /// The information layout a slot gets, if any.
-    pub fn slot_layout(&self, slot: &SlotAt) -> Option<info::Layout> {
+    /// What a slot's picture shows besides the photo: the column, if the day has something
+    /// to tell (or the setting says always), and the day's data either way.
+    pub fn slot_view(&self, slot: &SlotAt) -> Option<(Option<info::Layout>, info::DayData)> {
         let d = NaiveDate::parse_from_str(&slot.date, "%Y-%m-%d").ok()?;
-        info::layout_for(&self.s.display.info_layout, self.day_info(d).kind, slot.info, self.s.display.portrait(), slot.ts)
+        let forced = self.s.display.info_layout == "quarter";
+        let data = self.slot_data(slot, d, forced);
+        let layout = info::layout_for(&self.s.display.info_layout, &data, self.s.display.portrait());
+        Some((layout, data))
+    }
+
+    /// The weather for the overlay on a photo without the column, once a place is set.
+    fn overlay_weather(&self, data: &info::DayData) -> Option<info::Weather> {
+        self.s.info.weather.configured().then(|| data.weather.clone())
     }
 
     /// The crop a photo gets in a cutout format: the chosen one, else the best suitable
@@ -323,40 +332,32 @@ impl<'a> Sched<'a> {
             .map(|c| c.crop)
     }
 
-    /// The photos a slot's layout shows: the slot's photo first, then (for two-photo
-    /// layouts) a second one picked from the pool, the same one every time for this slot.
-    pub fn slot_photos(&self, slot: &SlotAt, p: &Photo, layout: info::Layout) -> Vec<Photo> {
-        let mut out = vec![p.clone()];
-        if layout.photos() > 1 {
-            let pool: Vec<Photo> = self.db.pool().into_iter().filter(|q| q.id != p.id).collect();
-            if !pool.is_empty() {
-                let i = (slot.ts / 60).rem_euclid(pool.len() as i64) as usize;
-                out.push(pool[i].clone());
-            }
-        }
-        out
-    }
-
-    /// The render key for what a slot shows: the photo alone, or photo(s) with information.
+    /// The render key for what a slot shows: the photo alone, with the weather on it, or
+    /// beside the column. The data's hash is part of it: a changed timetable makes a new picture.
     pub fn slot_render_key(&self, slot: &SlotAt, p: &Photo) -> String {
-        match self.slot_layout(slot) {
-            None => self.render_key(p),
+        let Some((layout, data)) = self.slot_view(slot) else { return self.render_key(p) };
+        match layout {
+            None => match self.overlay_weather(&data) {
+                Some(w) => format!("{}-w{}-{}", self.render_key(p), info::VERSION, sources::weather_hash(&w)),
+                None => self.render_key(p),
+            },
             Some(l) => {
-                let ids: Vec<String> = self.slot_photos(slot, p, l).iter().map(|q| format!("p{}r{}", q.id, q.rev)).collect();
                 let when: String = slot.key.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
-                // the data's hash: a changed timetable makes a new picture
-                let forced = !matches!(self.s.display.info_layout.as_str(), "auto" | "");
-                let dh = NaiveDate::parse_from_str(&slot.date, "%Y-%m-%d")
-                    .map(|d| sources::data_hash(&self.slot_data(slot, d, forced)))
-                    .unwrap_or_default();
-                format!("s{}-{}-{}-i{}-d{}-{}", when, l.key(), ids.join("-"), info::VERSION, dh, self.s.render_hash())
+                format!("s{}-{}-p{}r{}-i{}-d{}-{}", when, l.key(), p.id, p.rev, info::VERSION, sources::data_hash(&data), self.s.render_hash())
             }
         }
     }
 
     /// Renders what a slot shows if that wasn't done yet; returns its key.
     pub fn ensure_slot_render(&self, paths: &Paths, slot: &SlotAt, p: &Photo) -> Result<String> {
-        let Some(layout) = self.slot_layout(slot) else { return self.ensure_render(paths, p) };
+        let Some((layout, data)) = self.slot_view(slot) else { return self.ensure_render(paths, p) };
+        let weather = match layout {
+            Some(_) => None,
+            None => match self.overlay_weather(&data) {
+                Some(w) => Some(w),
+                None => return self.ensure_render(paths, p),
+            },
+        };
         let key = self.slot_render_key(slot, p);
         let png = paths.renders.join(format!("{key}.png"));
         if png.exists() {
@@ -367,9 +368,16 @@ impl<'a> Sched<'a> {
             return Ok(key);
         }
         let t0 = std::time::Instant::now();
-        let r = self.render_slot(paths, slot, p, layout)?;
+        let (r, what) = match (layout, weather) {
+            (Some(layout), _) => (self.render_slot(paths, slot, p, layout)?, "Informationen"),
+            (None, Some(w)) => {
+                let portrait = self.s.display.portrait();
+                (info::render_overlay(&w, &paths.original(p), p.crop_for(portrait), p.fit_for(portrait), &self.s.display, &self.s.tone)?, "Wetter")
+            }
+            (None, None) => unreachable!(),
+        };
         write_render(paths, &key, &r)?;
-        self.db.event("info", &format!("Bild {} mit Informationen vorbereitet ({:.1} s)", p.id, t0.elapsed().as_secs_f32()), None);
+        self.db.event("info", &format!("Bild {} mit {what} vorbereitet ({:.1} s)", p.id, t0.elapsed().as_secs_f32()), None);
         Ok(key)
     }
 
@@ -382,13 +390,11 @@ impl<'a> Sched<'a> {
 
     pub fn render_slot(&self, paths: &Paths, slot: &SlotAt, p: &Photo, layout: info::Layout) -> Result<render::Rendered> {
         let date = NaiveDate::parse_from_str(&slot.date, "%Y-%m-%d")?;
-        let forced = !matches!(self.s.display.info_layout.as_str(), "auto" | "");
+        let forced = self.s.display.info_layout == "quarter";
         let data = self.slot_data(slot, date, forced);
-        let photos = self.slot_photos(slot, p, layout);
-        let paths_: Vec<std::path::PathBuf> = photos.iter().map(|q| paths.original(q)).collect();
-        let ins: Vec<info::PhotoIn> =
-            photos.iter().zip(paths_.iter()).map(|(q, path)| info::PhotoIn { path, crop: self.crop_in_format(q, layout.format()) }).collect();
-        info::render(layout, &data, &ins, &self.s.display, &self.s.tone)
+        let path = paths.original(p);
+        let photo = info::PhotoIn { path: &path, crop: self.crop_in_format(p, layout.format()) };
+        info::render(layout, &data, &photo, &self.s.display, &self.s.tone)
     }
 
     /// Renders the photo for the current settings if that wasn't done yet; returns its key.

@@ -93,6 +93,7 @@ pub fn app(state: Shared) -> Router {
         .route("/api/info/refresh", post(api::info_refresh))
         .route("/api/info/geocode", post(api::info_geocode))
         .route("/api/info/untis-test", post(api::info_untis_test))
+        .route("/api/info/calendar-test", post(api::info_calendar_test))
         .route("/api/info/untis-schools", post(api::info_untis_schools))
         .route("/api/occasions", get(api::occasions).post(|s, b| api::occasion_save(s, None, b)))
         .route(

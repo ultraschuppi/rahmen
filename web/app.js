@@ -545,7 +545,7 @@ routes.rahmen = async () => {
       ${s.display.test_pattern ? `<div class="frame ${s.display.mount.startsWith('portrait') ? 'portrait' : 'landscape'}"><img src="/test-pattern?t=${Date.now()}" alt="Testbild"></div>` : ''}
     </section>
     <section class="card"><h2>Darstellung</h2>
-      <label class="field">Informationen neben dem Bild<select id="infol">${[['auto', 'Automatisch: werktags Kacheln rechts, am Wochenende nur ein Band'], ['none', 'Keine, nur das Bild'], ['quarter', 'Immer Kacheln im rechten Viertel'], ['band', 'Immer Band unter dem Bild'], ['column', 'Immer Spalte neben halbem Bild'], ['thirds', 'Immer zwei Bilder und Spalte']].map(([k, l]) => `<option value="${k}" ${k === (s.display.info_layout || 'auto') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="field">Informationen neben dem Bild<select id="infol">${[['auto', 'Automatisch: die Spalte, wenn es etwas zu zeigen gibt, sonst nur das Bild mit dem Wetter'], ['none', 'Nie, nur das Bild'], ['quarter', 'Immer die Spalte']].map(([k, l]) => `<option value="${k}" ${k === (['none', 'quarter'].includes(s.display.info_layout) ? s.display.info_layout : 'auto') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <p class="small muted">Die Quellen (Untis, Kalender, Wetter) stehen unter Zeitplan › Informationen. Nur für quer hängende Rahmen.</p>
       <label class="field">Rand um ganze Bilder<select id="bg"><option value="white" ${s.display.background === 'white' ? 'selected' : ''}>Weiß</option><option value="black" ${s.display.background === 'black' ? 'selected' : ''}>Schwarz</option></select></label>
       <label class="field">Automatisch zuschneiden, solange höchstens <b id="limv">${Math.round(s.display.auto_crop_limit * 100)} %</b> fehlen<input type="range" id="lim" min="0" max="60" value="${Math.round(s.display.auto_crop_limit * 100)}"></label>
@@ -631,7 +631,7 @@ routes.ausschnitte = async (_arg, params) => {
     }).join('');
     view.innerHTML = `
       <div class="spread"><h1>Ausschnitte</h1><span class="small muted">${i + 1} von ${photos.length}</span></div>
-      <p class="small muted">Tippe an, was du behalten willst. Den gewählten Ausschnitt fürs ganze Panel zeigt der Rahmen; die anderen Formate sind für Collagen vorgemerkt. „Eher nicht“ heißt: dabei fehlt zu viel vom Bild.</p>
+      <p class="small muted">Tippe an, was du behalten willst. Den Ausschnitt fürs ganze Panel zeigt der Rahmen an Tagen ohne Informationen, den 4:3-Ausschnitt neben der Info-Spalte. „Eher nicht“ heißt: dabei fehlt zu viel vom Bild.</p>
       <div class="card tight"><img class="full" src="${p.thumb}" alt=""><p class="small muted">${esc(p.filename)}</p></div>
       ${rows}
       <div class="row" style="margin-top:14px"><button class="grow" id="skip">Später</button><button class="primary grow" id="done">Fertig${i + 1 < photos.length ? ' · nächstes Bild' : ''}</button></div>`;
@@ -709,6 +709,7 @@ routes.infos = async () => {
   const info = s.info;
   let dirty = false;
   let places = [];
+  let places2 = [];
   const schools = {}; // kid index → school search hits
 
   const srcLine = (x) => {
@@ -749,16 +750,20 @@ routes.infos = async () => {
         <div class="small">${info.weather.place ? `<b>${esc(info.weather.place)}</b> <span class="muted">(${info.weather.lat.toFixed(3)}, ${info.weather.lon.toFixed(3)})</span>` : '<span class="muted">Kein Ort gewählt.</span>'}</div>
         <div class="row"><input type="text" id="place" class="grow" placeholder="Ort suchen, z. B. Erlangen"><button id="geo">Suchen</button></div>
         <div class="list small" id="places">${places.map((p, i) => `<button class="spread" style="width:100%;text-align:left" data-place="${i}"><span>${esc(p.name)}<span class="muted"> · ${esc([p.region, p.country].filter(Boolean).join(', '))}</span></span><span class="muted">wählen</span></button>`).join('')}</div>
+        <div class="small" style="margin-top:10px">Zweiter Ort, etwa das Urlaubsziel: ${info.weather.place2 ? `<b>${esc(info.weather.place2)}</b> <button class="small" id="place2del">entfernen</button>` : '<span class="muted">keiner</span>'}</div>
+        <div class="row"><input type="text" id="place2" class="grow" placeholder="Ort suchen, z. B. Palma"><button id="geo2">Suchen</button></div>
+        <div class="list small" id="places2">${places2.map((p, i) => `<button class="spread" style="width:100%;text-align:left" data-place2="${i}"><span>${esc(p.name)}<span class="muted"> · ${esc([p.region, p.country].filter(Boolean).join(', '))}</span></span><span class="muted">wählen</span></button>`).join('')}</div>
         <label class="field">Wettermodell
           <select id="wmodel">
             <option value="dwd" ${info.weather.model === 'dwd' ? 'selected' : ''}>Deutscher Wetterdienst (ICON-D2 / ICON-EU)</option>
             <option value="" ${info.weather.model !== 'dwd' ? 'selected' : ''}>Automatisch (Open-Meteo wählt das Modell)</option>
           </select>
         </label>
-        <p class="small muted">Abruf über Open-Meteo, ohne Konto. Die Kachel zeigt Tageshöchstwert und eine Zeile zum Regen, darunter die nächsten Stunden mit Symbol und Temperatur.</p>
+        <p class="small muted">Abruf über Open-Meteo, ohne Konto. Die Kachel zeigt Tageshöchstwert und eine Zeile zum Regen, darunter die nächsten Stunden mit Symbol und Temperatur, zuletzt in einer Zeile das Wetter am zweiten Ort. Außerhalb Europas wählt Open-Meteo das Modell.</p>
       </section>
       <section class="card"><h2>Kalender</h2>
-        ${info.calendars.map((c, i) => `<div class="stack" style="gap:6px"><div class="row"><input type="text" data-c="name" data-i="${i}" value="${esc(c.name)}" placeholder="Name, z. B. Tim" style="max-width:130px"><input type="url" class="grow" data-c="url" data-i="${i}" value="${esc(c.url)}" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics"><button class="icon" data-cdel="${i}" aria-label="Entfernen">✕</button></div></div>`).join('')}
+        ${info.calendars.map((c, i) => `<div class="stack" style="gap:6px"><div class="row"><input type="text" data-c="name" data-i="${i}" value="${esc(c.name)}" placeholder="Name (sonst aus dem Kalender)" style="max-width:150px"><input type="url" class="grow" data-c="url" data-i="${i}" value="${esc(c.url)}" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics"><button class="icon" data-cdel="${i}" aria-label="Entfernen">✕</button></div>
+          <div class="row"><button data-ctest="${i}">Verbindung testen</button><span class="small muted grow" id="ctest${i}"></span></div></div>`).join('')}
         <button id="cadd">＋ Kalender</button>
         <p class="small muted">Google Kalender: Einstellungen des Kalenders › „Kalender integrieren“ › <b>Privatadresse im iCal-Format</b> kopieren. Die Adresse ist geheim wie ein Passwort und bleibt auf diesem Server.</p>
       </section>
@@ -782,9 +787,27 @@ routes.infos = async () => {
       info.weather = { ...info.weather, place: [p.name, p.region].filter(Boolean).join(', '), lat: p.lat, lon: p.lon }; places = []; dirty = true; render();
     });
     $('#wmodel').onchange = (e) => { info.weather.model = e.target.value; touch(); };
+    $('#geo2').onclick = async () => {
+      const name = $('#place2').value.trim(); if (!name) return;
+      try { places2 = (await api('/api/info/geocode', { method: 'POST', json: { name } })).places; if (!places2.length) toast('Nichts gefunden'); render(); $('#place2').value = name; } catch (e) { fail(e); }
+    };
+    $('#place2').onkeydown = (e) => { if (e.key === 'Enter') $('#geo2').click(); };
+    $$('[data-place2]').forEach((b) => b.onclick = () => {
+      const p = places2[b.dataset.place2];
+      info.weather = { ...info.weather, place2: [p.name, p.region].filter(Boolean).join(', '), lat2: p.lat, lon2: p.lon }; places2 = []; dirty = true; render();
+    });
+    const del2 = $('#place2del');
+    if (del2) del2.onclick = () => { info.weather = { ...info.weather, place2: '', lat2: 0, lon2: 0 }; dirty = true; render(); };
     $$('[data-c]').forEach((i) => i.onchange = () => { info.calendars[i.dataset.i][i.dataset.c] = i.value.trim(); touch(); });
     $$('[data-cdel]').forEach((b) => b.onclick = () => { info.calendars.splice(b.dataset.cdel, 1); dirty = true; render(); });
     $('#cadd').onclick = () => { info.calendars.push({ name: '', url: '' }); dirty = true; render(); };
+    $$('[data-ctest]').forEach((b) => b.onclick = async () => {
+      const c = info.calendars[b.dataset.ctest]; const out = $('#ctest' + b.dataset.ctest);
+      if (!c.url.trim()) { out.textContent = 'Adresse fehlt'; out.style.color = 'var(--red)'; return; }
+      b.disabled = true; out.textContent = 'Hole …'; out.style.color = '';
+      try { const r = await api('/api/info/calendar-test', { method: 'POST', json: { url: c.url } }); out.textContent = r.message; out.style.color = r.ok ? 'var(--green, #1E6B2E)' : 'var(--red)'; } catch (e) { out.textContent = e.message; out.style.color = 'var(--red)'; }
+      b.disabled = false;
+    });
     $('#ftime').onchange = (e) => { info.untis.fetch_time = e.target.value; touch(); };
     $$('[data-k]').forEach((i) => i.onchange = () => {
       const k = info.untis.kids[i.dataset.i];

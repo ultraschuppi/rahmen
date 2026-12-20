@@ -229,17 +229,24 @@ pub struct WeatherCfg {
     pub lon: f64,
     /// "dwd" for the German weather service's ICON models, "" for Open-Meteo's own choice.
     pub model: String,
+    /// A second place, optional: where the holiday goes, shown in one line under the home weather.
+    pub place2: String,
+    pub lat2: f64,
+    pub lon2: f64,
 }
 
 impl Default for WeatherCfg {
     fn default() -> Self {
-        WeatherCfg { place: String::new(), lat: 0.0, lon: 0.0, model: "dwd".into() }
+        WeatherCfg { place: String::new(), lat: 0.0, lon: 0.0, model: "dwd".into(), place2: String::new(), lat2: 0.0, lon2: 0.0 }
     }
 }
 
 impl WeatherCfg {
     pub fn configured(&self) -> bool {
         self.lat != 0.0 || self.lon != 0.0
+    }
+    pub fn configured2(&self) -> bool {
+        self.configured() && (self.lat2 != 0.0 || self.lon2 != 0.0)
     }
 }
 

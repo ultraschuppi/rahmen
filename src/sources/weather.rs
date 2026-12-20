@@ -69,6 +69,17 @@ struct Hourly {
 }
 
 /// `model`: `MODEL_DWD` for the DWD ICON endpoint, anything else for Open-Meteo's best match.
+/// The model for a place: the German service's ICON covers Europe only, elsewhere
+/// Open-Meteo picks one.
+pub fn model_for(model: &str, lat: f64, lon: f64) -> &str {
+    let europe = (29.0..=71.0).contains(&lat) && (-24.0..=46.0).contains(&lon);
+    if model == MODEL_DWD && !europe {
+        ""
+    } else {
+        model
+    }
+}
+
 pub fn url(lat: f64, lon: f64, tz: &str, model: &str) -> String {
     let endpoint = if model == MODEL_DWD { "dwd-icon" } else { "forecast" };
     format!(

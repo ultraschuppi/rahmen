@@ -1,13 +1,10 @@
 //! Information on the picture: timetables, substitutions, homework, the adults' appointments
-//! and the weather, laid out next to one or two photos.
+//! and the weather, in a column of tiles beside the photo.
 //!
-//! Three layouts for a landscape panel (2560×1440):
-//!   band    – photo 2560×1120 on top, a 320 px strip below (quiet days, weekends)
-//!   column  – photo 1280×1440 left (the "half panel" cutout), information right (school mornings)
-//!   thirds  – two 853×1440 photos (the "narrow third" cutouts), information in the last third
-//!   quarter – photo 1920×1440 (4:3), a 640 px column of tiles on the right (school days)
-//!             (the timetable of the next school day in the afternoon and on free days,
-//!             afternoons also the homework)
+//! One layout, for a landscape panel (2560×1440): the photo 1920×1440 (4:3) and a 640 px
+//! column on the right (the timetable of the next school day in the afternoon and on free
+//! days, afternoons also the homework). A day with nothing to tell gets the photo alone,
+//! the weather in a small box in its corner (`render_overlay`).
 //!
 //! `DayData` comes from the sources (Untis, iCal calendars, weather); `placeholder()` makes up
 //! a school day while nothing is set up.
@@ -32,80 +29,45 @@ static BOLD: &[u8] = include_bytes!("../fonts/FiraSans-Bold.ttf");
 /// Bump when the placeholder data or the drawing changes, so cached renders are redone.
 pub const VERSION: u32 = 4;
 
+/// Where the information goes: a 640 px column of tiles beside a 4:3 photo. The one layout
+/// there is; whether a picture gets it at all is `layout_for`'s answer.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Layout {
-    Band,
-    Column,
-    Thirds,
     Quarter,
 }
 
 impl Layout {
     pub fn key(self) -> &'static str {
-        match self {
-            Layout::Band => "band",
-            Layout::Quarter => "quarter",
-            Layout::Column => "column",
-            Layout::Thirds => "thirds",
-        }
+        "quarter"
     }
     pub fn parse(s: &str) -> Option<Layout> {
-        match s {
-            "band" => Some(Layout::Band),
-            "quarter" => Some(Layout::Quarter),
-            "column" => Some(Layout::Column),
-            "thirds" => Some(Layout::Thirds),
-            _ => None,
-        }
+        (s == "quarter").then_some(Layout::Quarter)
     }
-    /// The cutout format each photo region wants.
+    /// The cutout format the photo wants.
     pub fn format(self) -> &'static str {
-        match self {
-            Layout::Band => "full_landscape",
-            Layout::Quarter => "wide",
-            Layout::Column => "half",
-            Layout::Thirds => "third",
-        }
+        "wide"
     }
-    /// How many photos the layout shows.
-    pub fn photos(self) -> usize {
-        if self == Layout::Thirds { 2 } else { 1 }
-    }
-    /// Photo regions (x, y, w, h) on the logical landscape panel.
-    fn photo_rects(self) -> Vec<(u32, u32, u32, u32)> {
-        match self {
-            Layout::Band => vec![(0, 0, 2560, 1120)],
-            Layout::Quarter => vec![(0, 0, 1920, 1440)],
-            Layout::Column => vec![(0, 0, 1280, 1440)],
-            Layout::Thirds => vec![(0, 0, 853, 1440), (853, 0, 853, 1440)],
-        }
+    /// The photo's region (x, y, w, h) on the logical landscape panel.
+    fn photo_rect(self) -> (u32, u32, u32, u32) {
+        (0, 0, 1920, 1440)
     }
     fn info_rect(self) -> (u32, u32, u32, u32) {
-        match self {
-            Layout::Band => (0, 1120, 2560, 320),
-            Layout::Quarter => (1920, 0, 640, 1440),
-            Layout::Column => (1280, 0, 1280, 1440),
-            Layout::Thirds => (1706, 0, 854, 1440),
-        }
+        (1920, 0, 640, 1440)
     }
 }
 
-/// Which layout a slot gets. `setting` is display.info_layout: auto | none | band | column | thirds
-/// | demo (cycles through the three, one per slot, to look at them on the wall).
-/// Weekdays always carry the timetables (the whole plan, every day, as wished).
-pub fn layout_for(setting: &str, day_kind: &str, info_slot: bool, portrait: bool, slot_ts: i64) -> Option<Layout> {
+/// Which picture gets the column: with the setting "auto" any day that has something to show
+/// (lessons, appointments, homework; the weather alone goes on the photo as an overlay),
+/// "quarter" every picture, "none" no picture. Drawn for a landscape panel only. Older
+/// settings name layouts that no longer exist; they mean "auto".
+pub fn layout_for(setting: &str, d: &DayData, portrait: bool) -> Option<Layout> {
     if portrait {
-        return None; // the layouts are drawn for a landscape panel only
+        return None;
     }
     match setting {
         "none" => None,
-        "demo" => Some([Layout::Quarter, Layout::Column, Layout::Thirds, Layout::Band][(slot_ts / 60).rem_euclid(4) as usize]),
-        "auto" | "" => match (day_kind, info_slot) {
-            ("weekday", _) => Some(Layout::Quarter),
-            (_, true) => Some(Layout::Band),
-            _ => None,
-        },
-        s => Layout::parse(s),
+        "quarter" => Some(Layout::Quarter),
+        _ => d.has_content().then_some(Layout::Quarter),
     }
 }
 
@@ -164,6 +126,16 @@ pub struct Weather {
     pub line: String,
     /// The next hours, usually six two hours apart; empty when unknown.
     pub hours: Vec<HourCast>,
+    /// The second place (the holiday's), one line.
+    pub away: Option<Away>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Away {
+    pub place: String,
+    pub sky: Sky,
+    pub temp: i32,
+    pub line: String,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -184,14 +156,21 @@ pub struct DayData {
     pub tomorrow: Option<Box<DayData>>,
 }
 
-const WEEKDAYS: [&str; 7] = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"];
-const MONTHS: [&str; 12] =
-    ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"];
-
-fn long_date(d: NaiveDate) -> String {
-    format!("{}, {}. {}", WEEKDAYS[d.weekday().num_days_from_monday() as usize], d.day(), MONTHS[d.month0() as usize])
+impl DayData {
+    /// Whether the column would say anything beyond the weather: lessons or appointments of
+    /// the day it shows, and in the afternoon homework.
+    pub fn has_content(&self) -> bool {
+        let lessons = |d: &DayData| d.kids.iter().any(|k| !k.lessons.is_empty());
+        let next = self.tomorrow.as_deref();
+        if self.afternoon {
+            self.kids.iter().any(|k| !k.homework.is_empty()) || next.is_some_and(|t| lessons(t) || !t.events.is_empty())
+        } else {
+            lessons(self) || !self.events.is_empty() || next.is_some_and(lessons)
+        }
+    }
 }
 
+const WEEKDAYS: [&str; 7] = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"];
 fn short_date(d: NaiveDate) -> String {
     format!("{} {}.{}.", &WEEKDAYS[d.weekday().num_days_from_monday() as usize][..2], d.day(), d.month())
 }
@@ -239,10 +218,10 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
     let hc = |hour: u32, sky: Sky, temp: i32| HourCast { hour, sky, temp };
     let weather = if afternoon {
         let hours = vec![hc(14, Sky::Rain, 4), hc(16, Sky::Cloud, 3), hc(18, Sky::Cloud, 2), hc(20, Sky::Moon, 1), hc(22, Sky::Snow, 0)];
-        Weather { sky: Sky::Cloud, temp: 4, line: "abends trocken".into(), hours }
+        Weather { sky: Sky::Cloud, temp: 4, line: "abends trocken".into(), hours, away: None }
     } else {
         let hours = vec![hc(8, Sky::Sun, -1), hc(10, Sky::SunCloud, 1), hc(12, Sky::Cloud, 3), hc(14, Sky::Rain, 3), hc(16, Sky::Rain, 2), hc(18, Sky::Cloud, 1)];
-        Weather { sky: Sky::Rain, temp: 3, line: "Regen ab 14 Uhr · Schirm".into(), hours }
+        Weather { sky: Sky::Rain, temp: 3, line: "Regen ab 14 Uhr · Schirm".into(), hours, away: None }
     };
     let events = vec![
         Event { time: "12:30".into(), text: "Zahnarzt Tim".into() },
@@ -254,7 +233,7 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
         let l = |v: Vec<Lesson>| if school_t { v } else { vec![] };
         Box::new(DayData {
             date: t,
-            weather: Weather { sky: Sky::Sun, temp: 8, line: "sonnig, kalt".into(), hours: vec![] },
+            weather: Weather { sky: Sky::Sun, temp: 8, line: "sonnig, kalt".into(), hours: vec![], away: None },
             kids: vec![
                 Kid {
                     name: "Mia".into(),
@@ -376,11 +355,6 @@ impl<'a> Pen<'a> {
             s -= 2.0;
         }
         self.text(bold, s, x, y, color, text)
-    }
-
-    fn text_right(&mut self, bold: bool, size: f32, right: f32, y: f32, color: [u8; 3], text: &str) {
-        let w = self.width(bold, size, text);
-        self.text(bold, size, right - w, y, color, text);
     }
 
     fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: [u8; 3]) {
@@ -512,20 +486,7 @@ impl<'a> Pen<'a> {
     }
 }
 
-// -- the three layouts ----------------------------------------------------------------
-
-fn header(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, d: &DayData, size: f32) -> f32 {
-    // date left, weather right, on one line
-    let icon = (size * 1.5) as i32;
-    pen.text_fit(true, size, x, y, w * 0.55, ink.black, &long_date(d.date));
-    let t = format!("{}°", d.weather.temp);
-    let tw = pen.width(true, size, &t);
-    pen.text(true, size, x + w - tw, y, ink.black, &t);
-    pen.sky(d.weather.sky, (x + w - tw - icon as f32 - size * 0.4) as i32, (y - size * 0.95) as i32, icon, ink);
-    let sub = size * 0.62;
-    pen.text_right(false, sub, x + w, y + sub * 1.3, ink.black, &d.weather.line);
-    y + sub * 1.3
-}
+// -- pieces -------------------------------------------------------------------------
 
 /// The periods as blocks: green normal, red cancelled, yellow substitution or change.
 fn lesson_row(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, lessons: &[Lesson], h: f32) {
@@ -548,190 +509,50 @@ fn lesson_row(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, lessons: &[Less
     }
 }
 
-fn kid_block(pen: &mut Pen, ink: &Inks, x: f32, mut y: f32, w: f32, k: &Kid, scale: f32) -> f32 {
-    let name = 54.0 * scale;
-    pen.text(true, name, x, y, ink.black, &k.name);
-    if !k.lessons.is_empty() {
-        let bh = 76.0 * scale;
-        lesson_row(pen, ink, x + name * 2.4, y - name * 0.78, w - name * 2.4, &k.lessons, bh);
-        y += bh * 0.35;
-    }
-    if let Some((st, note)) = &k.note {
-        y += 52.0 * scale;
-        let c = match st {
-            Status::Normal => ink.black,
-            Status::Cancelled => ink.red,
-            _ => ink.black,
-        };
-        if *st != Status::Normal {
-            pen.rect(x as i32, (y - 34.0 * scale) as i32, (12.0 * scale) as i32, (44.0 * scale) as i32, ink.status(*st));
-        }
-        pen.text_fit(false, 42.0 * scale, x + 28.0 * scale, y, w - 28.0 * scale, c, note);
-    }
-    y + 40.0 * scale
-}
-
-fn events_block(pen: &mut Pen, ink: &Inks, x: f32, mut y: f32, w: f32, events: &[Event], scale: f32) -> f32 {
-    for e in events {
-        pen.rect(x as i32, (y - 32.0 * scale) as i32, (12.0 * scale) as i32, (42.0 * scale) as i32, ink.blue);
-        let t = pen.text(true, 42.0 * scale, x + 28.0 * scale, y, ink.blue, &e.time);
-        pen.text_fit(false, 42.0 * scale, x + 28.0 * scale + t + 18.0 * scale, y, w - t - 46.0 * scale, ink.black, &e.text);
-        y += 58.0 * scale;
-    }
-    y
-}
-
-fn divider(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32) {
-    pen.rect(x as i32, y as i32, w as i32, 3, ink.black);
-}
-
-fn draw_column(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u32)) {
-    let (rx, ry, rw, rh) = (rect.0 as f32, rect.1 as f32, rect.2 as f32, rect.3 as f32);
-    let pad = 70.0;
-    let (x, w) = (rx + pad, rw - 2.0 * pad);
-    let mut y = header(pen, ink, x, ry + pad + 60.0, w, d, 72.0) + 50.0;
-    divider(pen, ink, x, y, w);
-    y += 130.0;
-    // the timetables get the room: three children fill the column at this scale
-    let s = 1.3;
-    for k in &d.kids {
-        y = kid_block(pen, ink, x, y, w, k, s) + 40.0;
-    }
-    if !d.events.is_empty() {
-        divider(pen, ink, x, y - 20.0, w);
-        y += 100.0;
-        y = events_block(pen, ink, x, y, w, &d.events, 1.15);
-    }
-    let _ = (y, rh);
-}
-
-fn draw_thirds(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u32)) {
-    let (rx, ry, rw, _rh) = (rect.0 as f32, rect.1 as f32, rect.2 as f32, rect.3 as f32);
-    let pad = 56.0;
-    let (x, w) = (rx + pad, rw - 2.0 * pad);
-    let s = 0.82;
-    let mut y = ry + pad + 56.0;
-    pen.text_fit(true, 58.0, x, y, w, ink.black, &short_date(d.date));
-    let t = format!("{}°", d.weather.temp);
-    let tw = pen.width(true, 58.0, &t);
-    pen.text(true, 58.0, x + w - tw, y, ink.black, &t);
-    pen.sky(d.weather.sky, (x + w - tw - 100.0) as i32, (y - 58.0) as i32, 84, ink);
-    y += 48.0;
-    pen.text_fit(false, 36.0, x, y, w, ink.black, &d.weather.line);
-    y += 60.0;
-    // homework
-    let hw: Vec<(&str, &str)> = d.kids.iter().flat_map(|k| k.homework.iter().map(move |h| (k.name.as_str(), h.as_str()))).collect();
-    divider(pen, ink, x, y, w);
-    y += 70.0;
-    pen.text(true, 46.0, x, y, ink.black, "Hausaufgaben");
-    y += 64.0;
-    if hw.is_empty() {
-        pen.text(false, 38.0, x, y, ink.black, "keine");
-        y += 56.0;
-    }
-    for (name, h) in hw {
-        pen.ring((x + 16.0) as i32, (y - 14.0) as i32, 17, 4, ink.black, ink.white);
-        let nw = pen.text(true, 38.0, x + 50.0, y, ink.black, name);
-        pen.text_fit(false, 38.0, x + 50.0 + nw + 14.0, y, w - 64.0 - nw, ink.black, h);
-        y += 56.0;
-    }
-    // tomorrow
-    if let Some(t) = d.tomorrow.as_deref().filter(|_| d.afternoon) {
-        y += 30.0;
-        divider(pen, ink, x, y, w);
-        y += 70.0;
-        pen.text(true, 46.0, x, y, ink.black, &format!("Morgen, {}", short_date(t.date)));
-        let tt = format!("{}°", t.weather.temp);
-        let tw = pen.width(true, 46.0, &tt);
-        pen.text(true, 46.0, x + w - tw, y, ink.black, &tt);
-        pen.sky(t.weather.sky, (x + w - tw - 80.0) as i32, (y - 50.0) as i32, 66, ink);
-        y += 44.0;
-        pen.text_fit(false, 34.0, x, y, w, ink.black, &t.weather.line);
-        y += 70.0;
-        for k in &t.kids {
-            y = kid_block(pen, ink, x, y, w, k, s) + 4.0;
-        }
-        if !t.events.is_empty() {
-            y += 30.0;
-            events_block(pen, ink, x, y, w, &t.events, s);
-        }
-    }
-}
-
-fn draw_band(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u32)) {
-    let (rx, ry, rw, rh) = (rect.0 as f32, rect.1 as f32, rect.2 as f32, rect.3 as f32);
-    let pad = 60.0;
-    let x = rx + pad;
-    let base = ry + rh * 0.42;
-    // date and weather on the left
-    pen.text(true, 64.0, x, base, ink.black, &long_date(d.date));
-    pen.sky(d.weather.sky, x as i32, (base + 20.0) as i32, 90, ink);
-    pen.text(false, 44.0, x + 110.0, base + 84.0, ink.black, &format!("{}° · {}", d.weather.temp, d.weather.line));
-    // the deviations as pills in the middle, the adults' events on the right
-    let mut px = rx + rw * 0.40;
-    let mut py = base - 10.0;
-    let right = rx + rw - pad;
-    let ev_w = 560.0;
-    let pills: Vec<(Status, String)> = d
-        .kids
-        .iter()
-        .filter_map(|k| k.note.as_ref().filter(|(s, _)| *s != Status::Normal).map(|(s, n)| (*s, format!("{}: {}", k.name, n))))
-        .collect();
-    let max_x = right - ev_w - 40.0;
-    for (st, text) in pills {
-        let size = 40.0;
-        let tw = pen.width(true, size, &text).min(max_x - (rx + rw * 0.40));
-        if px + tw + 40.0 > max_x {
-            px = rx + rw * 0.40;
-            py += 76.0;
-        }
-        let c = ink.status(st);
-        pen.round_rect((px - 20.0) as i32, (py - 44.0) as i32, (tw + 40.0) as i32, 62, 14, c);
-        let fg = if st == Status::Cancelled { ink.white } else { ink.black };
-        pen.text_fit(true, size, px, py, tw, fg, &text);
-        px += tw + 64.0;
-    }
-    let mut ey = base - 10.0;
-    for e in &d.events {
-        let t = pen.text(true, 40.0, right - ev_w, ey, ink.blue, &e.time);
-        pen.text_fit(false, 40.0, right - ev_w + t + 18.0, ey, ev_w - t - 18.0, ink.black, &e.text);
-        ey += 60.0;
-    }
-}
-
-/// One photo for each region: path and the crop to use (None = centred).
+/// The photo: path and the crop to use (None = centred).
 pub struct PhotoIn<'a> {
     pub path: &'a Path,
     pub crop: Option<Crop>,
 }
 
-pub fn render(layout: Layout, d: &DayData, photos: &[PhotoIn], disp: &Display, t: &Tone) -> Result<Rendered> {
+/// The photo beside the column of tiles.
+pub fn render(layout: Layout, d: &DayData, photo: &PhotoIn, disp: &Display, t: &Tone) -> Result<Rendered> {
     let (tw, th) = disp.logical_size();
     anyhow::ensure!(tw > th, "info layouts need a landscape panel");
     let ink = Inks::of(t);
     let mut canvas = RgbImage::from_pixel(tw, th, Rgb(ink.white));
     let bg = if disp.background == "black" { [0, 0, 0] } else { [255, 255, 255] };
-    for (rect, p) in layout.photo_rects().iter().zip(photos.iter().cycle()) {
-        let img = render::open_photo(p.path)?;
-        let mut part = render::compose(&img, rect.2, rect.3, "crop", p.crop, bg);
-        render::apply_tone(&mut part, t);
-        imageops::replace(&mut canvas, &part, rect.0 as i64, rect.1 as i64);
-    }
+    let rect = layout.photo_rect();
+    let img = render::open_photo(photo.path)?;
+    let mut part = render::compose(&img, rect.2, rect.3, "crop", photo.crop, bg);
+    render::apply_tone(&mut part, t);
+    imageops::replace(&mut canvas, &part, rect.0 as i64, rect.1 as i64);
     let info = layout.info_rect();
     {
         let mut pen = Pen::new(&mut canvas);
         pen.rect(info.0 as i32, info.1 as i32, info.2 as i32, info.3 as i32, ink.white);
         // a hairline between photo and information
-        match layout {
-            Layout::Band => pen.rect(0, info.1 as i32, tw as i32, 4, ink.black),
-            _ => pen.rect(info.0 as i32, 0, 4, th as i32, ink.black),
-        }
-        match layout {
-            Layout::Band => draw_band(&mut pen, &ink, d, info),
-            Layout::Quarter => draw_quarter(&mut pen, &ink, d, info),
-            Layout::Column => draw_column(&mut pen, &ink, d, info),
-            Layout::Thirds => draw_thirds(&mut pen, &ink, d, info),
-        }
+        pen.rect(info.0 as i32, 0, 4, th as i32, ink.black);
+        draw_quarter(&mut pen, &ink, d, info);
+    }
+    let idx = render::quantize(&canvas, &t.measured, t.dither != "none");
+    render::finish(&idx, disp, t)
+}
+
+/// The photo alone, the weather in a small box in its top right corner: for days with
+/// nothing else to tell. Works on either mount.
+pub fn render_overlay(w: &Weather, path: &Path, crop: Option<Crop>, fit: &str, disp: &Display, t: &Tone) -> Result<Rendered> {
+    let mut canvas = render::photo_canvas(path, crop, fit, disp, t)?;
+    let ink = Inks::of(t);
+    {
+        let tw = canvas.width() as f32;
+        let mut pen = Pen::new(&mut canvas);
+        let lw = pen.width(false, 28.0, &w.line) + 48.0;
+        let bw = lw.max(if w.hours.is_empty() { 300.0 } else { 480.0 }).min(tw * 0.45);
+        let bh = 150.0 + weather_extra(w);
+        let (ix, iy, iw) = tile(&mut pen, &ink, tw - 36.0 - bw, 36.0, bw, bh);
+        pen.text(true, 50.0, ix, iy + 48.0, ink.black, "Heute");
+        weather_body(&mut pen, &ink, w, ix, iy, iw);
     }
     let idx = render::quantize(&canvas, &t.measured, t.dither != "none");
     render::finish(&idx, disp, t)
@@ -757,6 +578,33 @@ fn marked_line(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, color: [u8; 3]
     let bw = if bold.is_empty() { 0.0 } else { pen.text(true, 28.0, x + 22.0, y + 34.0, ink.black, bold) + 12.0 };
     pen.text_fit(false, 28.0, x + 22.0 + bw, y + 34.0, w - 22.0 - bw, ink.black, text);
     y + 44.0
+}
+
+/// What the weather adds below its first 150 px: the hours strip, the second place's line.
+fn weather_extra(w: &Weather) -> f32 {
+    (if w.hours.is_empty() { 0.0 } else { 118.0 }) + (if w.away.is_some() { 52.0 } else { 0.0 })
+}
+
+/// Temperature and symbol at the right of the first line (the date goes left of them), the
+/// text line, then the hours strip and the second place, each under a rule.
+fn weather_body(pen: &mut Pen, ink: &Inks, w: &Weather, ix: f32, iy: f32, iw: f32) {
+    let t = format!("{}°", w.temp);
+    let tw = pen.width(true, 44.0, &t);
+    pen.text(true, 44.0, ix + iw - tw, iy + 46.0, ink.black, &t);
+    pen.sky(w.sky, (ix + iw - tw - 78.0) as i32, (iy - 6.0) as i32, 68, ink);
+    pen.text_fit(false, 28.0, ix, iy + 100.0, iw, ink.black, &w.line);
+    let mut y = iy + 116.0;
+    if !w.hours.is_empty() {
+        pen.rect(ix as i32, y as i32, iw as i32, 2, ink.black);
+        pen.hours(&w.hours, ix, y + 6.0, iw, ink);
+        y += 118.0;
+    }
+    if let Some(a) = &w.away {
+        pen.rect(ix as i32, y as i32, iw as i32, 2, ink.black);
+        pen.sky(a.sky, ix as i32, (y + 8.0) as i32, 40, ink);
+        let pw = pen.text(true, 28.0, ix + 52.0, y + 40.0, ink.black, &a.place) + 12.0;
+        pen.text_fit(false, 28.0, ix + 52.0 + pw, y + 40.0, iw - 52.0 - pw, ink.black, &format!("{}° {}", a.temp, a.line));
+    }
 }
 
 /// The timetable tile: per child the name, the periods as coloured blocks (green as always,
@@ -820,19 +668,10 @@ fn draw_quarter(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u3
     let school = d.kids.iter().any(|k| !k.lessons.is_empty());
 
     // date and weather, with the next hours underneath
-    let strip = if d.weather.hours.is_empty() { 0.0 } else { 118.0 };
-    let th = 150.0 + strip;
+    let th = 150.0 + weather_extra(&d.weather);
     let (ix, iy, iw) = tile(pen, ink, x, y, w, th);
     pen.text_fit(true, 50.0, ix, iy + 48.0, iw - 150.0, ink.black, &short_date(d.date));
-    let t = format!("{}°", d.weather.temp);
-    let tw = pen.width(true, 44.0, &t);
-    pen.text(true, 44.0, ix + iw - tw, iy + 46.0, ink.black, &t);
-    pen.sky(d.weather.sky, (ix + iw - tw - 78.0) as i32, (iy - 6.0) as i32, 68, ink);
-    pen.text_fit(false, 28.0, ix, iy + 100.0, iw, ink.black, &d.weather.line);
-    if strip > 0.0 {
-        pen.rect(ix as i32, (iy + 116.0) as i32, iw as i32, 2, ink.black);
-        pen.hours(&d.weather.hours, ix, iy + 122.0, iw, ink);
-    }
+    weather_body(pen, ink, &d.weather, ix, iy, iw);
     y += th + gap;
 
     // the timetable: today's on a school morning, else the next day's (the afternoon, and a

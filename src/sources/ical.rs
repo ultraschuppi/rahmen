@@ -355,6 +355,11 @@ pub fn fetch(url: &str) -> Result<String> {
     Ok(body)
 }
 
+/// The feed's own name (X-WR-CALNAME), as Google writes it.
+pub fn calendar_name(ics: &str) -> Option<String> {
+    unfold(ics).iter().find_map(|l| l.strip_prefix("X-WR-CALNAME").and_then(|r| r.split_once(':')).map(|(_, v)| unescape(v))).filter(|n| !n.trim().is_empty())
+}
+
 /// The entries of a feed for each day from `from` to `to` (inclusive), in the zone `tz`.
 pub fn events(ics: &str, calendar: &str, tz: Tz, from: NaiveDate, to: NaiveDate) -> Result<Vec<CalEvent>> {
     if !ics.contains("BEGIN:VCALENDAR") {

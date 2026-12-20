@@ -11,15 +11,18 @@ Raspberry Pi im Heimnetz läuft. Es
   Tage (anderes Bild, festhalten, selbst wählen), Anlässe wie Geburtstage, Bilder hochladen,
   Ausschnitt wählen, Zeitplan, Ausrichtung und Akkustand;
 - schlägt nach dem Hochladen Ausschnitte vor (Gesichter, Motiv, Bildschärfe; ohne Cloud, ohne KI-Dienst):
-  ganzes Panel quer und hochkant, halbes Panel, schmales Drittel, Quadrat. Man tippt an, was gefällt,
-  oder zieht eigene Ausschnitte. Der gewählte Ganzes-Panel-Ausschnitt ist der, den der Rahmen zeigt;
-  die anderen Formate sind für Collagen vorgemerkt;
-- zeigt werktags neben dem Bild Kacheln mit Informationen: Stundenpläne, Entfall und Vertretungen der
-  Kinder aus WebUntis (ein Zugang pro Kind), die Termine der Erwachsenen aus iCal-Kalendern (etwa die
-  private iCal-Adresse eines Google-Kalenders) und das Wetter (Modelle des Deutschen Wetterdienstes oder
-  Open-Meteos Auswahl, abgerufen über Open-Meteo; Tageswert plus die nächsten Stunden mit Symbol); nachmittags Hausaufgaben
-  und der Blick auf morgen. Zugangsdaten bleiben in der lokalen Datenbank. Untis wird um 06:00 geholt
-  (einstellbar) und danach alle vier Stunden, Kalender halbstündlich, Wetter stündlich.
+  ganzes Panel quer und hochkant, dazu das 4:3-Bild neben der Info-Spalte. Man tippt an, was gefällt,
+  oder zieht eigene Ausschnitte;
+- zeigt neben dem Bild eine Spalte mit Informationen, sobald es etwas zu zeigen gibt (sonst bleibt das
+  ganze Bild, das Wetter kommt als kleine Box in die Ecke): den kompletten Stundenplan jedes Kindes aus
+  WebUntis (ein Zugang pro Kind; Entfall rot, Vertretung und Raumwechsel gelb, dazu eine Zeile wie „erst
+  8:50 los“; nachmittags und an freien Tagen vor einem Schultag der Plan des nächsten Tages), die Termine
+  der Erwachsenen aus iCal-Kalendern (etwa die private iCal-Adresse eines Google-Kalenders, mit
+  Verbindungsprüfung) und das Wetter (Modelle des Deutschen Wetterdienstes oder Open-Meteos Auswahl,
+  abgerufen über Open-Meteo; Tageswert plus die nächsten Stunden mit Symbol, dazu wahlweise ein zweiter
+  Ort, etwa das Urlaubsziel); nachmittags Hausaufgaben und der Blick auf morgen. Zugangsdaten bleiben in
+  der lokalen Datenbank. Untis wird um 06:00 geholt (einstellbar) und danach alle vier Stunden, Kalender
+  halbstündlich, Wetter stündlich.
 
 Auf dem Rahmen läuft die App aus [tesserae.em32dx](https://github.com/partridgeworks/tesserae.em32dx)
 (MIT, Carl Partridge). `rahmen` spricht dieselbe Geräte-Schnittstelle wie Tesserae, die App läuft

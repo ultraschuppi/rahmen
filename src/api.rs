@@ -488,9 +488,22 @@ pub async fn settings_put(State(st): State<Shared>, Json(mut s): Json<Settings>)
     })
     .await?;
     s.info.untis.kids = resolved.map_err(|e| bad(&e))?;
-    if s.info.calendars.iter().any(|c| !c.url.trim().is_empty() && c.name.trim().is_empty()) {
-        return Err(bad("Jeder Kalender braucht einen Namen."));
-    }
+    // a calendar without a name gets the feed's own, or a number
+    let cals = s.info.calendars.clone();
+    s.info.calendars = blocking(move || {
+        cals.into_iter()
+            .filter(|c| !c.url.trim().is_empty())
+            .enumerate()
+            .map(|(i, mut c)| {
+                c.url = c.url.trim().to_string();
+                if c.name.trim().is_empty() {
+                    c.name = sources::ical::fetch(&c.url).ok().and_then(|ics| sources::ical::calendar_name(&ics)).unwrap_or_else(|| format!("Kalender {}", i + 1));
+                }
+                c
+            })
+            .collect::<Vec<_>>()
+    })
+    .await?;
     if s.schedule.timezone.parse::<chrono_tz::Tz>().is_err() {
         return Err(bad("unbekannte Zeitzone"));
     }
@@ -602,6 +615,25 @@ pub async fn info_untis_schools(Json(b): Json<NameBody>) -> R {
 #[derive(Deserialize)]
 pub struct UntisTestBody {
     pub kid: crate::settings::UntisKid,
+}
+
+#[derive(Deserialize)]
+pub struct UrlBody {
+    pub url: String,
+}
+
+/// Fetches a calendar feed with the address from the form and says what it holds.
+pub async fn info_calendar_test(State(st): State<Shared>, Json(b): Json<UrlBody>) -> R {
+    let st2 = st.clone();
+    let r = blocking(move || {
+        let sc = Sched::new(&st2.db);
+        sources::calendar_test(&b.url, sc.tz)
+    })
+    .await?;
+    match r {
+        Ok(msg) => Ok(Json(json!({ "ok": true, "message": msg })).into_response()),
+        Err(e) => Ok(Json(json!({ "ok": false, "message": e.to_string() })).into_response()),
+    }
 }
 
 /// Tries a child's login with what the form holds (the mask stands for the stored password).
@@ -768,7 +800,9 @@ pub async fn battery_history(State(st): State<Shared>) -> R {
 
 fn cutouts_json(st: &Shared, id: i64) -> Value {
     let formats: Vec<Value> = cutout::FORMATS.iter().map(|f| json!({ "key": f.key, "label": f.label, "ratio": f.ratio })).collect();
-    json!({ "formats": formats, "cutouts": st.db.cutouts(id) })
+    // cutouts in formats of earlier versions stay in the database but are not shown
+    let cutouts: Vec<cutout::Cutout> = st.db.cutouts(id).into_iter().filter(|c| cutout::format(&c.format).is_some()).collect();
+    json!({ "formats": formats, "cutouts": cutouts })
 }
 
 pub async fn cutouts(State(st): State<Shared>, Path(id): Path<i64>) -> R {
@@ -892,7 +926,11 @@ pub async fn info_preview(State(st): State<Shared>, Query(q): Query<InfoPreviewQ
     let st2 = st.clone();
     let res = blocking(move || -> anyhow::Result<Vec<u8>> {
         let sc = Sched::new(&st2.db);
-        let layout = info::Layout::parse(q.layout.as_deref().unwrap_or("column")).ok_or_else(|| anyhow::anyhow!("unbekanntes Layout"))?;
+        // "photo": the photo alone with the weather on it, as on a day without information
+        let layout = match q.layout.as_deref().unwrap_or("quarter") {
+            "photo" => None,
+            l => Some(info::Layout::parse(l).ok_or_else(|| anyhow::anyhow!("unbekanntes Layout"))?),
+        };
         let t = now();
         let mut slot = sc.frame_slot(t).or_else(|| sc.next_slot(t)).ok_or_else(|| anyhow::anyhow!("kein Termin"))?;
         slot.first_of_day = q.when.as_deref() != Some("afternoon");
@@ -907,7 +945,15 @@ pub async fn info_preview(State(st): State<Shared>, Query(q): Query<InfoPreviewQ
         let mut d = sc.s.display.clone();
         d.mount = "landscape".into();
         let sc2 = Sched { db: sc.db, s: Settings { display: d, ..sc.s.clone() }, tz: sc.tz };
-        Ok(sc2.render_slot(&st2.paths, &slot, &photo, layout)?.sim_jpeg)
+        match layout {
+            Some(layout) => Ok(sc2.render_slot(&st2.paths, &slot, &photo, layout)?.sim_jpeg),
+            None => {
+                let date = chrono::NaiveDate::parse_from_str(&slot.date, "%Y-%m-%d")?;
+                let data = sc2.slot_data(&slot, date, false);
+                let r = info::render_overlay(&data.weather, &st2.paths.original(&photo), photo.crop_for(false), photo.fit_for(false), &sc2.s.display, &sc2.s.tone)?;
+                Ok(r.sim_jpeg)
+            }
+        }
     })
     .await;
     match res {

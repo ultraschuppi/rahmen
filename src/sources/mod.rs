@@ -11,7 +11,7 @@ pub mod untis;
 pub mod weather;
 
 use anyhow::Result;
-use chrono::{Duration, NaiveDate, NaiveTime, TimeZone};
+use chrono::{Datelike, Duration, NaiveDate, NaiveTime, TimeZone};
 use chrono_tz::Tz;
 use serde::Serialize;
 
@@ -121,6 +121,11 @@ pub fn refresh(db: &Db, s: &Settings, tz: Tz, force: bool) {
         let r = weather::fetch(i.weather.lat, i.weather.lon, &s.schedule.timezone, &i.weather.model);
         note(db, WEATHER, "forecast", "Wetter", r.and_then(|d| Ok(serde_json::to_string(&d)?)));
     }
+    if i.weather.configured2() && stale(db, WEATHER, "forecast2", WEATHER_TTL, force) {
+        let model = weather::model_for(&i.weather.model, i.weather.lat2, i.weather.lon2);
+        let r = weather::fetch(i.weather.lat2, i.weather.lon2, &s.schedule.timezone, model);
+        note(db, WEATHER, "forecast2", &format!("Wetter {}", i.weather.place2), r.and_then(|d| Ok(serde_json::to_string(&d)?)));
+    }
     // calendars
     let today = tz.timestamp_opt(now(), 0).unwrap().date_naive();
     let keep: Vec<String> = i.calendars.iter().filter(|c| !c.url.trim().is_empty()).map(|c| cal_key(&c.url)).collect();
@@ -191,6 +196,11 @@ pub fn status(db: &Db, s: &Settings, tz: Tz) -> Vec<SourceStatus> {
         let sum = days.iter().find(|d| d.date == today).map(|d| format!("heute {}° bis {}°, {}", d.tmin.round() as i32, d.tmax.round() as i32, weather::describe(d.code))).unwrap_or_default();
         out.push(row(WEATHER, "forecast".into(), format!("Wetter · {}", s.info.weather.place), sum));
     }
+    if s.info.weather.configured2() {
+        let days: Vec<weather::Day> = parsed(db, WEATHER, "forecast2").unwrap_or_default();
+        let sum = days.iter().find(|d| d.date == today).map(|d| format!("heute {}° bis {}°, {}", d.tmin.round() as i32, d.tmax.round() as i32, weather::describe(d.code))).unwrap_or_default();
+        out.push(row(WEATHER, "forecast2".into(), format!("Wetter · {}", s.info.weather.place2), sum));
+    }
     for c in s.info.calendars.iter().filter(|c| !c.url.trim().is_empty()) {
         let ev: Vec<ical::CalEvent> = parsed(db, CALENDAR, &cal_key(&c.url)).unwrap_or_default();
         let n = ev.iter().filter(|e| e.date >= today && e.date < today + Duration::days(7)).count();
@@ -218,7 +228,7 @@ pub fn status(db: &Db, s: &Settings, tz: Tz) -> Vec<SourceStatus> {
 
 fn weather_for(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool) -> Weather {
     if !s.info.weather.configured() {
-        return Weather { sky: info::Sky::Cloud, temp: 0, line: "Wetter nicht eingerichtet".into(), hours: vec![] };
+        return Weather { sky: info::Sky::Cloud, temp: 0, line: "Wetter nicht eingerichtet".into(), hours: vec![], away: None };
     }
     let days: Vec<weather::Day> = parsed(db, WEATHER, "forecast").unwrap_or_default();
     match days.iter().find(|d| d.date == date) {
@@ -226,10 +236,22 @@ fn weather_for(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool) -> Weath
             let (from, to) = if afternoon { (13, 21) } else { (7, 19) };
             // the strip: morning 8–18 h, afternoon 14–22 h, every two hours
             let hours = weather::hours(d, from + 1, 2, if afternoon { 5 } else { 6 });
-            Weather { sky: weather::sky(d.code), temp: d.tmax.round() as i32, line: weather::line(d, from, to), hours }
+            Weather { sky: weather::sky(d.code), temp: d.tmax.round() as i32, line: weather::line(d, from, to), hours, away: away_for(db, s, date) }
         }
-        None => Weather { sky: info::Sky::Cloud, temp: 0, line: "keine Wetterdaten".into(), hours: vec![] },
+        None => Weather { sky: info::Sky::Cloud, temp: 0, line: "keine Wetterdaten".into(), hours: vec![], away: None },
     }
+}
+
+/// The second place's day in one line, when one is set and its forecast is there.
+fn away_for(db: &Db, s: &Settings, date: NaiveDate) -> Option<info::Away> {
+    if !s.info.weather.configured2() {
+        return None;
+    }
+    let days: Vec<weather::Day> = parsed(db, WEATHER, "forecast2").unwrap_or_default();
+    let d = days.iter().find(|d| d.date == date)?;
+    // the place as picked, without the region: "Palma de Mallorca"
+    let place = s.info.weather.place2.split(',').next().unwrap_or("").trim().to_string();
+    Some(info::Away { place, sky: weather::sky(d.code), temp: d.tmax.round() as i32, line: weather::describe(d.code).to_string() })
 }
 
 fn lesson_status(p: &untis::Period) -> Status {
@@ -380,6 +402,27 @@ pub fn day_data(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool) -> Opti
 /// Part of the render key: the same data makes the same picture.
 pub fn data_hash(d: &DayData) -> String {
     short_hash(&serde_json::to_string(d).unwrap_or_default())[..8].to_string()
+}
+
+/// The same for the weather alone (the overlay on a photo without the column).
+pub fn weather_hash(w: &crate::info::Weather) -> String {
+    short_hash(&serde_json::to_string(w).unwrap_or_default())[..8].to_string()
+}
+
+/// For the settings page: fetches a feed and says what it holds.
+pub fn calendar_test(url: &str, tz: Tz) -> Result<String> {
+    let ics = ical::fetch(url)?;
+    let today = tz.timestamp_opt(now(), 0).unwrap().date_naive();
+    let ev = ical::events(&ics, "", tz, today, today + Duration::days(14))?;
+    let name = ical::calendar_name(&ics).map(|n| format!("Kalender „{n}“")).unwrap_or_else(|| "Kalender".into());
+    let next = ev.iter().min_by_key(|e| (e.date, e.start.clone())).map(|e| {
+        let when = match &e.start {
+            Some(t) => format!("{}.{}. {}", e.date.day(), e.date.month(), t.trim_start_matches('0')),
+            None => format!("{}.{}.", e.date.day(), e.date.month()),
+        };
+        format!(", nächster: {when} {}", e.title)
+    });
+    Ok(format!("{name}: {} Termine in den nächsten 14 Tagen{}", ev.len(), next.unwrap_or_default()))
 }
 
 #[cfg(test)]

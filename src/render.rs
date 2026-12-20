@@ -298,19 +298,19 @@ pub struct Rendered {
     pub sim_jpeg: Vec<u8>,
 }
 
-pub fn render_photo(
-    path: &Path,
-    crop: Option<Crop>,
-    fit: &str,
-    d: &Display,
-    t: &Tone,
-) -> Result<Rendered> {
+/// The photo laid on the panel with the tone applied, before quantizing: for drawing on.
+pub fn photo_canvas(path: &Path, crop: Option<Crop>, fit: &str, d: &Display, t: &Tone) -> Result<RgbImage> {
     let img = open_photo(path)?;
     let (tw, th) = d.logical_size();
     let fit = effective_fit(fit, crop, img.width(), img.height(), d);
     let bg = if d.background == "black" { [0, 0, 0] } else { [255, 255, 255] };
     let mut frame = compose(&img, tw, th, fit, crop, bg);
     apply_tone(&mut frame, t);
+    Ok(frame)
+}
+
+pub fn render_photo(path: &Path, crop: Option<Crop>, fit: &str, d: &Display, t: &Tone) -> Result<Rendered> {
+    let frame = photo_canvas(path, crop, fit, d, t)?;
     let idx = quantize(&frame, &t.measured, t.dither != "none");
     finish(&idx, d, t)
 }
