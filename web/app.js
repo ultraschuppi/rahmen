@@ -100,7 +100,7 @@ async function route() {
   const [pathPart, query] = hash.split('?');
   const [name, arg] = pathPart.split('/');
   const params = new URLSearchParams(query || '');
-  const tab = { bild: 'bilder', ausschnitte: 'bilder', rahmen: 'zeitplan', protokoll: 'zeitplan', infos: 'zeitplan' }[name] || name;
+  const tab = { bild: 'bilder', ausschnitte: 'bilder', rahmen: 'zeitplan', protokoll: 'zeitplan' }[name] || name;
   $$('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
   const fn = routes[name] || routes.jetzt;
   const key = hash;
@@ -764,14 +764,14 @@ routes.infos = async () => {
 
   const render = () => {
     view.innerHTML = `
-      <div class="spread"><a href="#/zeitplan" class="btn">‹ Zeitplan</a><button class="primary" id="save" ${dirty ? '' : 'disabled'}>Speichern</button></div>
-      <h1>Informationen</h1>
-      <p class="small muted">Was neben dem Bild steht: Stundenpläne und Vertretungen der Kinder aus WebUntis, die Termine der Erwachsenen aus ihren Kalendern, das Wetter. Ohne eingerichtete Quelle zeigt der Rahmen Platzhalter.</p>
+      <div class="spread"><h1 style="margin:0">Informationen</h1><button class="primary" id="save" ${dirty ? '' : 'disabled'}>Speichern</button></div>
+      <p class="small muted">Was neben dem Bild steht: Stundenpläne und Vertretungen der Kinder aus WebUntis, die Termine der Erwachsenen aus ihren Kalendern, das Wetter, Skigebiete und der nächste Urlaub. Ohne eingerichtete Quelle zeigt der Rahmen Platzhalter.</p>
+      <div class="row" style="flex-wrap:wrap">${[['jw', 'Wetter'], ['js', 'Skigebiete'], ['ju', 'Urlaube'], ['jk', 'Kalender'], ['jun', 'Untis'], ['jv', 'Vorschau']].map(([id, l]) => `<button class="small" data-jump="${id}">${l}</button>`).join('')}</div>
       <section class="card tight list">
         ${status.sources.length ? status.sources.map(srcLine).join('') : '<div class="muted">Noch keine Quelle eingerichtet.</div>'}
         <div class="row"><button id="refresh" ${status.sources.length ? '' : 'disabled'}>Jetzt abrufen</button><span class="small muted">Sonst: Wetter stündlich, Kalender halbstündlich, Untis um ${esc(info.untis.fetch_time)} Uhr und alle vier Stunden danach.</span></div>
       </section>
-      <section class="card"><h2>Wetter</h2>
+      <section class="card" id="jw"><h2>Wetter</h2>
         <div class="small">${info.weather.place ? `<b>${esc(info.weather.place)}</b> <span class="muted">(${info.weather.lat.toFixed(3)}, ${info.weather.lon.toFixed(3)})</span>` : '<span class="muted">Kein Ort gewählt.</span>'}</div>
         <div class="row"><input type="text" id="place" class="grow" placeholder="Ort suchen, z. B. Erlangen"><button id="geo">Suchen</button></div>
         <div class="list small" id="places">${places.map((p, i) => `<button class="spread" style="width:100%;text-align:left" data-place="${i}"><span>${esc(p.name)}<span class="muted"> · ${esc([p.region, p.country].filter(Boolean).join(', '))}</span></span><span class="muted">wählen</span></button>`).join('')}</div>
@@ -786,17 +786,17 @@ routes.infos = async () => {
         </label>
         <p class="small muted">Abruf über Open-Meteo, ohne Konto. Die Kachel zeigt Tageshöchstwert und eine Zeile zum Regen, darunter die nächsten Stunden mit Symbol und Temperatur, zuletzt in einer Zeile das Wetter am zweiten Ort. Außerhalb Europas wählt Open-Meteo das Modell.</p>
       </section>
-      <section class="card"><h2>Skigebiete</h2>
+      <section class="card" id="js"><h2>Skigebiete</h2>
         <p class="small muted">Aus dem Schneebericht bei bergfex: Schneehöhe Berg und Tal, Neuschnee, offene Lifte. Jedes Gebiet bekommt eine Zeile in der Wetterkachel.</p>
         <div class="list small">${(info.ski || []).length ? info.ski.map((r, i) => `<div class="spread"><span><b>${esc(r.name)}</b></span><button class="small" data-skidel="${i}">entfernen</button></div>`).join('') : '<span class="muted">Noch keins.</span>'}</div>
         <div class="row"><input type="text" id="skiq" class="grow" placeholder="Skigebiet suchen, z. B. Sölden"><button id="skigo">Suchen</button></div>
         <div class="list small" id="skihits">${skihits.map((r, i) => `<button class="spread" style="width:100%;text-align:left" data-skiadd="${i}"><span>${esc(r.name)}<span class="muted"> · ${esc(r.country)}</span></span><span class="muted">hinzufügen</span></button>`).join('')}</div>
       </section>
-      <h2 style="margin:0">Urlaube</h2>
+      <h2 style="margin:0" id="ju">Urlaube</h2>
       <p class="small muted">Im Voraus eintragen: der laufende oder nächste Urlaub steht in der Wetterkachel mit Countdown, dem Wetter am Ziel (bis 16 Tage vorher für den Anreisetag, sonst das heutige dort) und dem Schneebericht seiner Skigebiete.</p>
       ${info.trips.map(tripCard).join('')}
       <button id="tadd">＋ Urlaub</button>
-      <section class="card"><h2>Kalender</h2>
+      <section class="card" id="jk"><h2>Kalender</h2>
         ${info.calendars.map((c, i) => `<div class="stack" style="gap:6px"><div class="row"><input type="text" data-c="name" data-i="${i}" value="${esc(c.name)}" placeholder="Name (sonst aus dem Kalender)" style="max-width:150px"><input type="url" class="grow" data-c="url" data-i="${i}" value="${esc(c.url)}" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics"><button class="icon" data-cdel="${i}" aria-label="Entfernen">✕</button></div>
           <div class="row"><button data-ctest="${i}">Verbindung testen</button><span class="small muted grow" id="ctest${i}"></span></div></div>`).join('')}
         <button id="cadd">＋ Kalender</button>
@@ -810,16 +810,17 @@ routes.infos = async () => {
           <p class="small muted">Für Landkreise, die ihre Abfuhrtermine als Kalender-Abo je Adresse anbieten. Der Kalender wird erkannt und steht als Zeile „Morgen: Restmüll“ in der Wetterkachel, nicht unter den Terminen.</p>
         </details>
       </section>
-      <div class="spread"><h2 style="margin:0">Untis</h2><label class="field" style="flex-direction:row;align-items:center;gap:8px">Abruf um<input type="time" id="ftime" value="${esc(info.untis.fetch_time)}"></label></div>
+      <div class="spread" id="jun"><h2 style="margin:0">Untis</h2><label class="field" style="flex-direction:row;align-items:center;gap:8px">Abruf um<input type="time" id="ftime" value="${esc(info.untis.fetch_time)}"></label></div>
       ${info.untis.kids.map(kidCard).join('')}
       <button id="kadd">＋ Kind</button>
-      <section class="card"><h2>Vorschau</h2>
+      <section class="card" id="jv"><h2>Vorschau</h2>
         <p class="small muted">So sähe das rechte Viertel heute aus, morgens und nachmittags.</p>
         <div class="frame landscape"><img id="pv1" src="/info-preview?layout=quarter&when=morning&t=${Date.now()}" alt="Vorschau morgens"></div>
         <div class="frame landscape"><img id="pv2" src="/info-preview?layout=quarter&when=afternoon&t=${Date.now()}" alt="Vorschau nachmittags"></div>
       </section>`;
 
     const touch = () => { dirty = true; $('#save').disabled = false; };
+    $$('[data-jump]').forEach((b) => b.onclick = () => document.getElementById(b.dataset.jump).scrollIntoView({ behavior: 'smooth', block: 'start' }));
     $('#geo').onclick = async () => {
       const name = $('#place').value.trim(); if (!name) return;
       try { places = (await api('/api/info/geocode', { method: 'POST', json: { name } })).places; if (!places.length) toast('Nichts gefunden'); render(); $('#place').value = name; } catch (e) { fail(e); }
