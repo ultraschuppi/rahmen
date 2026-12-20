@@ -128,15 +128,49 @@ pub fn app(state: Shared) -> Router {
         .with_state(state)
 }
 
+/// Logs once when an approved frame stays silent past its planned wake, and once more
+/// when it reports again, so an outage shows up in the event list and the web app.
+fn watch_wakes(st: &Shared, tz: chrono_tz::Tz, missed: &mut std::collections::HashSet<(String, i64)>) {
+    let t = db::now();
+    let clock = |at: i64| {
+        chrono::DateTime::from_timestamp(at, 0).map(|d| d.with_timezone(&tz).format("%H:%M").to_string()).unwrap_or_default()
+    };
+    for d in st.db.devices().into_iter().filter(|d| d.approved) {
+        let name = d.name.clone().unwrap_or_else(|| d.device_id.clone());
+        if let Some(w) = d.next_wake {
+            let key = (d.device_id.clone(), w);
+            if d.missed_wake(t) && !missed.contains(&key) {
+                st.db.event(
+                    "warn",
+                    &format!("Rahmen {name} hat sich zur geplanten Weckzeit {} nicht gemeldet. WLAN und Stromversorgung von Rahmen und Server prüfen.", clock(w)),
+                    Some(&d.device_id),
+                );
+                missed.insert(key);
+            }
+        }
+        let back: Vec<_> = missed.iter().filter(|(id, w)| *id == d.device_id && d.last_seen.unwrap_or(0) >= *w).cloned().collect();
+        if !back.is_empty() {
+            st.db.event("info", &format!("Rahmen {name} meldet sich wieder"), Some(&d.device_id));
+            for k in back {
+                missed.remove(&k);
+            }
+        }
+    }
+}
+
 fn worker(st: Shared) {
     tokio::spawn(async move {
         let mut n: u64 = 0;
+        // (device_id, planned wake) pairs already reported as missed
+        let missed = Arc::new(std::sync::Mutex::new(std::collections::HashSet::<(String, i64)>::new()));
         loop {
             let st2 = st.clone();
+            let missed2 = missed.clone();
             let _ = tokio::task::spawn_blocking(move || {
                 let sc = sched::Sched::new(&st2.db);
                 sources::refresh(&st2.db, &sc.s, sc.tz, false);
                 sc.prepare_ahead(&st2.paths);
+                watch_wakes(&st2, sc.tz, &mut missed2.lock().unwrap());
                 if n % 60 == 0 {
                     library::purge_trash(&st2.db, &st2.paths);
                     sc.prune_renders(&st2.paths);

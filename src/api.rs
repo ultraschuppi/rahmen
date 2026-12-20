@@ -121,6 +121,7 @@ pub async fn state(State(st): State<Shared>) -> R {
                 "device": d,
                 "battery": tel.and_then(|t| t.0), "charging": tel.and_then(|t| t.1).map(|c| c != 0),
                 "reported_at": tel.map(|t| t.2),
+                "missed_wake": d.missed_wake(t),
             })
         });
         let pending: Vec<_> = devices.iter().filter(|d| !d.approved && d.last_seen.unwrap_or(0) > t - 2 * 86400).collect();

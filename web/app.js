@@ -157,7 +157,8 @@ routes.jetzt = async () => {
   let panelLine = '';
   if (panel) {
     const d = panel.device;
-    panelLine = `<p class="hint">Der Rahmen schläft zwischen den Wechseln. Zuletzt gemeldet ${d.last_seen ? ago(d.last_seen) : 'noch nie'}${d.next_wake ? `, wacht ${when(d.next_wake)} wieder auf` : ''}. Änderungen erscheinen dann. Sofort geht es nur mit der Taste am Rahmen.</p>`;
+    if (panel.missed_wake) panelLine = `<div class="warn">Der Rahmen hat sich zur geplanten Weckzeit ${when(d.next_wake)} nicht gemeldet. Zeigt er eine Fehlermeldung, prüfe das WLAN von Rahmen und Server und drücke kurz die Taste am Rahmen.</div>`;
+    panelLine += `<p class="hint">Der Rahmen schläft zwischen den Wechseln. Zuletzt gemeldet ${d.last_seen ? ago(d.last_seen) : 'noch nie'}${d.next_wake ? `, wacht ${when(d.next_wake)} wieder auf` : ''}. Änderungen erscheinen dann. Sofort geht es nur mit der Taste am Rahmen.</p>`;
   }
 
   view.innerHTML = `
@@ -537,6 +538,7 @@ routes.rahmen = async () => {
     const d = panel.device;
     html += `<section class="card"><div class="spread"><h2>${esc(d.name || d.device_id)}</h2>${panel.battery != null ? `<span class="pill">${batteryIcon(panel.battery)} ${Math.round(panel.battery)} %${panel.charging ? ' · lädt' : ''}</span>` : ''}</div>
       <div class="small muted">Zuletzt gemeldet ${d.last_seen ? ago(d.last_seen) : '–'}${d.next_wake ? ` · nächstes Aufwachen ${when(d.next_wake)}` : ''}<br>${esc(d.ip || '')} · App ${esc(d.fw_version || '?')} · ${esc(d.mac || '')}</div>
+      ${panel.missed_wake ? `<div class="warn">Zur geplanten Weckzeit ${when(d.next_wake)} hat sich der Rahmen nicht gemeldet. Prüfe WLAN und Strom von Rahmen und Server; ein kurzer Druck auf die Taste am Rahmen weckt ihn.</div>` : ``}
       <div class="row"><button id="rename">Umbenennen</button><button class="danger" data-forget="${esc(d.device_id)}">Entfernen</button></div></section>`;
   }
   html += `<section class="card"><h2>Ausrichtung</h2>

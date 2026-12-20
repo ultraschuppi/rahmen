@@ -232,7 +232,18 @@ pub struct Device {
     pub next_wake: Option<i64>,
 }
 
+/// How long after its planned wake a frame may stay silent before we call it missing.
+pub const WAKE_GRACE: i64 = 20 * 60;
+
 impl Device {
+    /// True when the frame's planned wake is well past and it has not reported since.
+    pub fn missed_wake(&self, now: i64) -> bool {
+        match self.next_wake {
+            Some(w) => now > w + WAKE_GRACE && self.last_seen.unwrap_or(0) < w,
+            None => false,
+        }
+    }
+
     fn from_row(r: &Row) -> rusqlite::Result<Device> {
         Ok(Device {
             device_id: r.get("device_id")?,
@@ -502,4 +513,25 @@ fn cutout_row(r: &Row) -> rusqlite::Result<crate::cutout::Cutout> {
         source: r.get(9)?,
         chosen: r.get::<_, i64>(10)? != 0,
     })
+}
+
+#[cfg(test)]
+mod wake_tests {
+    use super::*;
+
+    fn dev(last_seen: Option<i64>, next_wake: Option<i64>) -> Device {
+        Device {
+            device_id: "x".into(), mac: None, name: None, kind: None, fw_version: None, approved: true,
+            token: None, first_seen: None, last_seen, ip: None, next_wake,
+        }
+    }
+
+    #[test]
+    fn missed_wake_needs_grace_and_silence() {
+        let w = 1_000_000;
+        assert!(!dev(Some(w - 10), Some(w)).missed_wake(w + 60), "still within grace");
+        assert!(dev(Some(w - 10), Some(w)).missed_wake(w + WAKE_GRACE + 1), "silent past grace");
+        assert!(!dev(Some(w + 5), Some(w)).missed_wake(w + WAKE_GRACE + 1), "reported after the wake");
+        assert!(!dev(None, None).missed_wake(w), "no wake planned");
+    }
 }
