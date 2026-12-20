@@ -900,7 +900,8 @@ routes.infos = async () => {
     $('#save').onclick = async () => {
       try {
         const r = await api('/api/settings', { method: 'PUT', json: s });
-        Object.assign(s, r.settings); dirty = false; toast('Gespeichert. Die Daten werden gleich geholt.');
+        // keep `info` the same object the handlers write to, else a second save sends stale data
+        Object.assign(info, r.settings.info); Object.assign(s, { ...r.settings, info }); dirty = false; toast('Gespeichert. Die Daten werden gleich geholt.');
         setTimeout(async () => { try { status.sources = (await api('/api/info/status')).sources; } catch (_) {} render(); }, 4000);
         render();
       } catch (e) { fail(e); }
