@@ -495,7 +495,7 @@ routes.zeitplan = async () => {
       </section>
       <section class="card tight list">
         <a href="#/rahmen" class="spread" style="text-decoration:none;color:inherit"><span>Rahmen, Ausrichtung & App</span><span class="muted">›</span></a>
-        <a href="#/infos" class="spread" style="text-decoration:none;color:inherit"><span>Informationen: Untis, Kalender, Wetter</span><span class="muted">›</span></a>
+        <a href="#/infos" class="spread" style="text-decoration:none;color:inherit"><span>Informationen: Untis, Kalender, Wetter, Urlaube</span><span class="muted">›</span></a>
         <a href="#/protokoll" class="spread" style="text-decoration:none;color:inherit"><span>Protokoll</span><span class="muted">›</span></a>
       </section>
       <section class="card tight stack">
