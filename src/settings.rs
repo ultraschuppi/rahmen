@@ -233,11 +233,13 @@ pub struct WeatherCfg {
     pub place2: String,
     pub lat2: f64,
     pub lon2: f64,
+    /// When the second place is a ski resort: the address of its snow report at bergfex.
+    pub ski2: String,
 }
 
 impl Default for WeatherCfg {
     fn default() -> Self {
-        WeatherCfg { place: String::new(), lat: 0.0, lon: 0.0, model: "dwd".into(), place2: String::new(), lat2: 0.0, lon2: 0.0 }
+        WeatherCfg { place: String::new(), lat: 0.0, lon: 0.0, model: "dwd".into(), place2: String::new(), lat2: 0.0, lon2: 0.0, ski2: String::new() }
     }
 }
 
@@ -247,6 +249,11 @@ impl WeatherCfg {
     }
     pub fn configured2(&self) -> bool {
         self.configured() && (self.lat2 != 0.0 || self.lon2 != 0.0)
+    }
+
+    /// The second place is a ski resort with a snow report to show.
+    pub fn ski(&self) -> bool {
+        self.configured2() && !self.ski2.trim().is_empty()
     }
 }
 

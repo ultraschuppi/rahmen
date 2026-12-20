@@ -1003,3 +1003,12 @@ pub async fn info_waste_feed(Json(b): Json<WasteBody>) -> R {
     let r = blocking(move || sources::waste::provider(&b.provider).and_then(|p| sources::waste::feed(p, &b.town, &b.street, &b.number))).await?;
     r.map(|url| Json(json!({ "url": url })).into_response()).map_err(|e| bad(&e.to_string()))
 }
+
+/// Loads a bergfex snow report with the address from the form and says what it holds.
+pub async fn info_ski_test(Json(b): Json<UrlBody>) -> R {
+    let r = blocking(move || sources::ski::fetch(&b.url)).await?;
+    match r {
+        Ok(s) => Ok(Json(json!({ "ok": true, "message": s.summary() })).into_response()),
+        Err(e) => Ok(Json(json!({ "ok": false, "message": e.to_string() })).into_response()),
+    }
+}

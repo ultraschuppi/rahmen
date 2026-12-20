@@ -9,6 +9,7 @@
 pub mod ical;
 pub mod untis;
 pub mod waste;
+pub mod ski;
 pub mod weather;
 
 use anyhow::Result;
@@ -129,6 +130,10 @@ pub fn refresh(db: &Db, s: &Settings, tz: Tz, force: bool) {
         let r = weather::fetch(i.weather.lat2, i.weather.lon2, &s.schedule.timezone, model);
         note(db, WEATHER, "forecast2", &format!("Wetter {}", i.weather.place2), r.and_then(|d| Ok(serde_json::to_string(&d)?)));
     }
+    if i.weather.ski() && stale(db, WEATHER, "ski2", WEATHER_TTL, force) {
+        let r = ski::fetch(&i.weather.ski2);
+        note(db, WEATHER, "ski2", "Schneebericht", r.and_then(|d| Ok(serde_json::to_string(&d)?)));
+    }
     // calendars
     let today = tz.timestamp_opt(now(), 0).unwrap().date_naive();
     let keep: Vec<String> = i.calendars.iter().filter(|c| !c.url.trim().is_empty()).map(|c| cal_key(&c.url)).collect();
@@ -204,6 +209,11 @@ pub fn status(db: &Db, s: &Settings, tz: Tz) -> Vec<SourceStatus> {
         let sum = days.iter().find(|d| d.date == today).map(|d| format!("heute {}° bis {}°, {}", d.tmin.round() as i32, d.tmax.round() as i32, weather::describe(d.code))).unwrap_or_default();
         out.push(row(WEATHER, "forecast2".into(), format!("Wetter · {}", s.info.weather.place2), sum));
     }
+    if s.info.weather.ski() {
+        let snow: Option<ski::Snow> = parsed(db, WEATHER, "ski2");
+        let name = snow.as_ref().map(|x| x.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| s.info.weather.place2.clone());
+        out.push(row(WEATHER, "ski2".into(), format!("Schneebericht · {name}"), snow.map(|x| x.summary()).unwrap_or_default()));
+    }
     for c in s.info.calendars.iter().filter(|c| !c.url.trim().is_empty()) {
         let ev: Vec<ical::CalEvent> = parsed(db, CALENDAR, &cal_key(&c.url)).unwrap_or_default();
         let n = ev.iter().filter(|e| e.date >= today && e.date < today + Duration::days(7)).count();
@@ -254,7 +264,9 @@ fn away_for(db: &Db, s: &Settings, date: NaiveDate) -> Option<info::Away> {
     let d = days.iter().find(|d| d.date == date)?;
     // the place as picked, without the region: "Palma de Mallorca"
     let place = s.info.weather.place2.split(',').next().unwrap_or("").trim().to_string();
-    Some(info::Away { place, sky: weather::sky(d.code), temp: d.tmax.round() as i32, line: weather::describe(d.code).to_string() })
+    // the resort's latest snow report, when the second place is one
+    let ski = if s.info.weather.ski() { parsed::<ski::Snow>(db, WEATHER, "ski2").and_then(|x| x.line()) } else { None };
+    Some(info::Away { place, sky: weather::sky(d.code), temp: d.tmax.round() as i32, line: weather::describe(d.code).to_string(), ski })
 }
 
 fn lesson_status(p: &untis::Period) -> Status {

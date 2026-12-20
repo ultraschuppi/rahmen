@@ -27,7 +27,7 @@ static REGULAR: &[u8] = include_bytes!("../fonts/FiraSans-Regular.ttf");
 static BOLD: &[u8] = include_bytes!("../fonts/FiraSans-Bold.ttf");
 
 /// Bump when the placeholder data or the drawing changes, so cached renders are redone.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 /// Where the information goes: a 640 px column of tiles beside a 4:3 photo. The one layout
 /// there is; whether a picture gets it at all is `layout_for`'s answer.
@@ -140,6 +140,8 @@ pub struct Away {
     pub sky: Sky,
     pub temp: i32,
     pub line: String,
+    /// A ski resort's snow line: "130 cm Berg · 20 cm Tal · neu 15 cm · Lifte 28/31"
+    pub ski: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -225,7 +227,8 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
         Weather { sky: Sky::Cloud, temp: 4, line: "abends trocken".into(), hours, away: None, sun: Some(("8:12".into(), "16:30".into())), waste: Some("Morgen: Wertstoff · Restmüll Fr 9.1.".into()) }
     } else {
         let hours = vec![hc(8, Sky::Sun, -1), hc(10, Sky::SunCloud, 1), hc(12, Sky::Cloud, 3), hc(14, Sky::Rain, 3), hc(16, Sky::Rain, 2), hc(18, Sky::Cloud, 1)];
-        Weather { sky: Sky::Rain, temp: 3, line: "Regen ab 14 Uhr · Schirm".into(), hours, away: None, sun: Some(("8:12".into(), "16:30".into())), waste: Some("Heute: Restmüll · Papier Mi 7.1.".into()) }
+        let away = Some(Away { place: "Sölden".into(), sky: Sky::Snow, temp: -2, line: "Schneefall".into(), ski: Some("130 cm Berg · 20 cm Tal · neu 15 cm · Lifte 28/31".into()) });
+        Weather { sky: Sky::Rain, temp: 3, line: "Regen ab 14 Uhr · Schirm".into(), hours, away, sun: Some(("8:12".into(), "16:30".into())), waste: Some("Heute: Restmüll · Papier Mi 7.1.".into()) }
     };
     let events = vec![
         Event { time: "12:30".into(), text: "Zahnarzt Tim".into() },
@@ -605,6 +608,7 @@ fn weather_extra(w: &Weather) -> f32 {
     (if w.hours.is_empty() { 0.0 } else { 118.0 })
         + (if w.waste.is_some() { 52.0 } else { 0.0 })
         + (if w.away.is_some() { 52.0 } else { 0.0 })
+        + (if w.away.as_ref().is_some_and(|a| a.ski.is_some()) { 36.0 } else { 0.0 })
 }
 
 /// Temperature and symbol at the right of the first line, the sunrise and sunset as a small
@@ -657,6 +661,10 @@ fn weather_body(pen: &mut Pen, ink: &Inks, w: &Weather, ix: f32, iy: f32, iw: f3
         pen.sky(a.sky, ix as i32, (y + 8.0) as i32, 40, ink);
         let pw = pen.text(true, 28.0, ix + 52.0, y + 40.0, ink.black, &a.place) + 12.0;
         pen.text_fit(false, 28.0, ix + 52.0 + pw, y + 40.0, iw - 52.0 - pw, ink.black, &format!("{}° {}", a.temp, a.line));
+        // the snow under it, when the place is a ski resort
+        if let Some(sk) = &a.ski {
+            pen.text_fit(false, 24.0, ix + 52.0, y + 74.0, iw - 52.0, ink.black, sk);
+        }
     }
 }
 

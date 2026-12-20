@@ -755,6 +755,8 @@ routes.infos = async () => {
         <div class="small" style="margin-top:10px">Zweiter Ort, etwa das Urlaubsziel: ${info.weather.place2 ? `<b>${esc(info.weather.place2)}</b> <button class="small" id="place2del">entfernen</button>` : '<span class="muted">keiner</span>'}</div>
         <div class="row"><input type="text" id="place2" class="grow" placeholder="Ort suchen, z. B. Palma"><button id="geo2">Suchen</button></div>
         <div class="list small" id="places2">${places2.map((p, i) => `<button class="spread" style="width:100%;text-align:left" data-place2="${i}"><span>${esc(p.name)}<span class="muted"> · ${esc([p.region, p.country].filter(Boolean).join(', '))}</span></span><span class="muted">wählen</span></button>`).join('')}</div>
+        ${info.weather.place2 ? `<label class="field">Ist der zweite Ort ein Skigebiet: Link zu seinem Schneebericht bei bergfex<input type="text" id="ski2" value="${esc(info.weather.ski2 || '')}" placeholder="https://www.bergfex.at/soelden/schneebericht/"></label>
+        <div class="row"><button id="skitest" class="small" ${info.weather.ski2 ? '' : 'disabled'}>Schneebericht testen</button><span class="small" id="skiout"></span></div>` : ''}
         <label class="field">Wettermodell
           <select id="wmodel">
             <option value="dwd" ${info.weather.model === 'dwd' ? 'selected' : ''}>Deutscher Wetterdienst (ICON-D2 / ICON-EU)</option>
@@ -807,7 +809,15 @@ routes.infos = async () => {
       info.weather = { ...info.weather, place2: [p.name, p.region].filter(Boolean).join(', '), lat2: p.lat, lon2: p.lon }; places2 = []; dirty = true; render();
     });
     const del2 = $('#place2del');
-    if (del2) del2.onclick = () => { info.weather = { ...info.weather, place2: '', lat2: 0, lon2: 0 }; dirty = true; render(); };
+    if (del2) del2.onclick = () => { info.weather = { ...info.weather, place2: '', lat2: 0, lon2: 0, ski2: '' }; dirty = true; render(); };
+    const ski2 = $('#ski2');
+    if (ski2) {
+      ski2.onchange = () => { info.weather.ski2 = ski2.value.trim(); $('#skitest').disabled = !info.weather.ski2; touch(); };
+      $('#skitest').onclick = async () => {
+        const out = $('#skiout'); out.textContent = 'Lade …'; out.style.color = '';
+        try { const r = await api('/api/info/ski-test', { method: 'POST', json: { url: ski2.value.trim() } }); out.textContent = r.message; out.style.color = r.ok ? 'var(--green, #1E6B2E)' : 'var(--red)'; } catch (e) { out.textContent = e.message; out.style.color = 'var(--red)'; }
+      };
+    }
     $$('[data-c]').forEach((i) => i.onchange = () => { info.calendars[i.dataset.i][i.dataset.c] = i.value.trim(); touch(); });
     $$('[data-cdel]').forEach((b) => b.onclick = () => { info.calendars.splice(b.dataset.cdel, 1); dirty = true; render(); });
     $('#cadd').onclick = () => { info.calendars.push({ name: '', url: '' }); dirty = true; render(); };
