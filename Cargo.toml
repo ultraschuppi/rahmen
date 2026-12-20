@@ -28,6 +28,7 @@ rustface = { version = "0.1", default-features = false }
 ab_glyph = "0.2"
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip", "json"] }
 argon2 = "0.5"
+rpassword = "7"
 sha2 = "0.10"
 base64 = "0.22"
 p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }

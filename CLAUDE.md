@@ -84,7 +84,7 @@ die Kachelspalte (`draw_quarter`) und ins Overlay (`render_overlay`). Rahmen hä
 
 ## Arbeitsweise mit Tim
 
-- Nie pushen ohne sein ausdrückliches Wort („Ja, pushen“). Commits auf Deutsch, was und warum.
+- Pushen darf Claude selbst, wenn es sinnvoll ist (Tims Freigabe vom 20.12.2026). Commits auf Deutsch, was und warum.
 - Erst Daten und Funktion, dann Feinschliff; Vorschaubilder zeigen statt lange beschreiben.
 - Selbstständig arbeiten, nicht nachfragen, außer bei echten Weichen.
 - Erweiterungsideen stehen in docs/ERWEITERUNGSIDEEN.md.
@@ -104,5 +104,5 @@ Im WLAN ein Haushaltspasswort (Argon2 in `settings`-Key `auth.password`), über 
 zu Hause mit Einmalcode unter Einstellungen › Zugang einrichtet. Rein lokal ohne Tailscale muss immer gehen.
 „WLAN“ = private Absender-IP ohne Weiterleitungs-Header und ohne `.ts.net`-Host. Offen ohne Anmeldung: Seite,
 Symbole, `/api/auth*`, Geräteschnittstelle, `/install`, `/renders`. Neue Daten-Routen gehören in den `ui`-Router
-(hinter `auth::require`). Testinstanzen auf der Datenkopie brauchen beim ersten Aufruf ein eigenes Passwort.
+(hinter `auth::require`). Passwort am Server neu setzen: `rahmen set-password`. Testinstanzen auf der Datenkopie brauchen beim ersten Aufruf ein eigenes Passwort.
 Nie zwei `db.conn()` gleichzeitig halten (Mutex, hängt den Server auf).

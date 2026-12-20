@@ -295,14 +295,34 @@ pub async fn setup(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<Sock
 }
 
 fn set_password(st: &Shared, pw: &str) -> Result<(), Response> {
+    store_password(&st.db, pw).map_err(|e| err(StatusCode::BAD_REQUEST, &e))
+}
+
+/// Hashes and stores the household password. Also used by `rahmen set-password` on the server.
+pub fn store_password(db: &db::Db, pw: &str) -> Result<(), String> {
     if pw.chars().count() < 8 {
-        return Err(err(StatusCode::BAD_REQUEST, "Das Passwort braucht mindestens 8 Zeichen."));
+        return Err("Das Passwort braucht mindestens 8 Zeichen.".into());
     }
     let hash = Argon2::default()
         .hash_password(pw.as_bytes(), &SaltString::generate(&mut OsRng))
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))?
+        .map_err(|e| e.to_string())?
         .to_string();
-    st.db.set_kv(KV_PASSWORD, &hash).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string()))
+    db.set_kv(KV_PASSWORD, &hash).map_err(|e| e.to_string())
+}
+
+/// `rahmen set-password`: sets a new password from a terminal on the server (forgotten, or
+/// to be sure nobody else still knows it). Ends every password sign-in; passkeys stay.
+pub fn set_password_cli(db: &db::Db) -> anyhow::Result<()> {
+    let first = rpassword::prompt_password("Neues Passwort für die Web-App (mindestens 8 Zeichen): ")?;
+    let second = rpassword::prompt_password("Noch einmal: ")?;
+    if first != second {
+        anyhow::bail!("Die beiden Eingaben sind verschieden, nichts geändert.");
+    }
+    store_password(db, &first).map_err(anyhow::Error::msg)?;
+    let n = db.conn().execute("DELETE FROM sessions WHERE via='password'", [])?;
+    db.event("info", &format!("Passwort der Web-App am Server neu gesetzt, {n} Anmeldungen beendet"), None);
+    println!("Passwort gesetzt. {n} Geräte müssen sich im WLAN neu anmelden; Passkeys bleiben.");
+    Ok(())
 }
 
 fn password_ok(st: &Shared, pw: &str) -> bool {

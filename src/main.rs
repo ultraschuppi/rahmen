@@ -36,6 +36,14 @@ struct Args {
     /// Address to listen on. The panel and the phones must reach it on the LAN.
     #[arg(long, env = "RAHMEN_LISTEN", default_value = "0.0.0.0:8765")]
     listen: SocketAddr,
+    #[command(subcommand)]
+    cmd: Option<Cmd>,
+}
+
+#[derive(clap::Subcommand)]
+enum Cmd {
+    /// Set a new password for the web app (asks for it twice; ends all password sign-ins).
+    SetPassword,
 }
 
 pub struct AppState {
@@ -213,6 +221,9 @@ async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let paths = library::Paths::new(&args.data)?;
     let db = db::Db::open(&args.data.join("rahmen.db"))?;
+    if let Some(Cmd::SetPassword) = args.cmd {
+        return auth::set_password_cli(&db);
+    }
     let state = Arc::new(AppState { db, paths, port: args.listen.port(), auth: auth::Auth::default() });
     state.db.event("info", &format!("rahmen {} gestartet auf {}", env!("CARGO_PKG_VERSION"), args.listen), None);
     worker(state.clone());

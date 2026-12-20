@@ -93,8 +93,8 @@ und bleiben angemeldet. Ohne Anmeldung erreichbar bleibt nur, was der Rahmen sel
 (Geräteschnittstelle, `/install`, `/renders`). Von außen, also über Tailscale, geht das Passwort nicht, nur ein
 Passkey: unter **Einstellungen › Zugang** zu Hause einen Code holen (10 Minuten gültig, mit QR-Code), auf dem
 Gerät die HTTPS-Adresse öffnen, Code eingeben, Passkey anlegen. Passkeys lassen sich dort einzeln entfernen.
-Passwort vergessen: den Eintrag `auth.password` aus der Tabelle `settings` in `rahmen-data/rahmen.db` löschen,
-dann fragt die Web-App im WLAN wieder nach einem neuen.
+Passwort vergessen oder neu setzen: auf dem Server im Projekt- bzw. Datenordner `rahmen set-password` aufrufen
+(fragt zweimal, beendet alle Passwort-Anmeldungen, Passkeys bleiben; geht auch bei laufendem Server).
 
 ## Handy: App installieren und „Teilen → Bilderrahmen“
 Freiwillig: Ohne Tailscale funktioniert alles im WLAN, nur nicht von unterwegs und nicht „Teilen“ aus Android.
