@@ -11,7 +11,7 @@ Der Server wird aus dem Projektordner gestartet, damit `.\rahmen-data` gefunden 
 
 ```powershell
 cargo build --release          # web/ ist per include_str! eingebettet: nach JS/CSS-Änderungen neu bauen
-cargo test --release           # 32 Tests + 2 ignorierte (echte bergfex-Seite, Länderindex)
+cargo test --release           # 34 Tests + 3 ignorierte (echte bergfex-Seite, Länderindex, Vorschau)
 .\rahmen.exe                   # lauscht auf 0.0.0.0:8765, Daten in .\rahmen-data (RAHMEN_DATA, RAHMEN_LISTEN)
 ```
 
@@ -54,7 +54,11 @@ cargo test --release           # 32 Tests + 2 ignorierte (echte bergfex-Seite, L
 ## Layout (src/info.rs)
 
 Tim will ein einziges Design: 640-px-Spalte rechts mit Kacheln (Wetter mit Stundenleiste, zweiter Ort,
-Skigebiete; Stundenplan je Kind mit Farbcode; Kalender; nachmittags Hausaufgaben). Die Spalte nur, wenn es
+Skigebiete; Stundenplan je Kind mit Farbcode, nachmittags je Kind heute und nächster Schultag; Hausaufgaben;
+Kalender mit Abschnitten Heute / Morgen (nachmittags) / „Die nächsten Tage“ = mehrtägige Termine der nächsten
+7 Tage, je Kalender `multiday`; bei Platzmangel fällt zuerst „Heute“ weg). Untis-Abrufe behalten die Stunden
+von heute aus früheren Abrufen (`keep_days`). Beispielbilder: `cargo test --release preview_placeholder --
+--ignored --nocapture` (Temp-Ordner). Die Spalte nur, wenn es
 etwas zu zeigen gibt; sonst nur das Bild mit Wetter-Overlay in der Ecke. Keine neuen Layouts, neue Elemente in
 die Kachelspalte (`draw_quarter`) und ins Overlay (`render_overlay`). Rahmen hängt QUER (mount `landscape`).
 `info::VERSION` hochzählen, wenn sich das Zeichnen ändert (Render-Cache).

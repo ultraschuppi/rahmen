@@ -261,11 +261,19 @@ impl WeatherCfg {
 }
 
 /// One iCal feed, e.g. a Google calendar's private iCal address.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Calendar {
     pub name: String,
     pub url: String,
+    /// Its multi-day entries (a business trip, a class trip) go to the tile "Die nächsten Tage".
+    pub multiday: bool,
+}
+
+impl Default for Calendar {
+    fn default() -> Self {
+        Calendar { name: String::new(), url: String::new(), multiday: true }
+    }
 }
 
 /// One child's WebUntis login.

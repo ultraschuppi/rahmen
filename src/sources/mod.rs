@@ -182,10 +182,24 @@ pub fn refresh(db: &Db, s: &Settings, tz: Tz, force: bool) {
     for k in i.untis.kids.iter().filter(|k| k.configured()) {
         let key = kid_key(k);
         if untis_due(db, &key, s, tz, force) {
-            let r = untis::fetch(k, today - Duration::days(1), today + Duration::days(7)).and_then(|d| Ok(serde_json::to_string(&d)?));
+            let old: Option<untis::KidData> = parsed(db, UNTIS, &key);
+            let r = untis::fetch(k, today - Duration::days(1), today + Duration::days(7))
+                .map(|d| keep_days(d, old, today))
+                .and_then(|d| Ok(serde_json::to_string(&d)?));
             note(db, UNTIS, &key, &format!("Untis {}", k.name), r);
         }
     }
+}
+
+/// Some schools give pupils only the next school day: a fetch later in the day may no longer
+/// contain today. Days from today on that the new data lacks keep their periods from before,
+/// so the afternoon still shows today's timetable.
+fn keep_days(mut new: untis::KidData, old: Option<untis::KidData>, today: NaiveDate) -> untis::KidData {
+    let Some(old) = old.filter(|o| o.element == new.element) else { return new };
+    let have: std::collections::HashSet<NaiveDate> = new.periods.iter().map(|p| p.date).collect();
+    new.periods.extend(old.periods.into_iter().filter(|p| p.date >= today && !have.contains(&p.date)));
+    new.periods.sort_by(|a, b| (a.date, &a.start).cmp(&(b.date, &b.start)));
+    new
 }
 
 /// Stores a fetch result and logs changes of fortune (not every repeat of the same error).
@@ -475,11 +489,17 @@ fn next_school_day(d: &untis::KidData, date: NaiveDate) -> Option<NaiveDate> {
 /// The day's entries of every calendar, each marked whether its calendar is a waste
 /// collection schedule (those go to the weather tile, not the appointments).
 fn cal_events(db: &Db, s: &Settings, date: NaiveDate) -> Vec<(bool, ical::CalEvent)> {
+    cal_events_ext(db, s, date).into_iter().map(|(w, _, e)| (w, e)).collect()
+}
+
+/// As `cal_events`, also saying whether the calendar sends its multi-day entries to "Die
+/// nächsten Tage" (then they leave the day lists).
+fn cal_events_ext(db: &Db, s: &Settings, date: NaiveDate) -> Vec<(bool, bool, ical::CalEvent)> {
     let mut out = vec![];
     for c in s.info.calendars.iter().filter(|c| !c.url.trim().is_empty()) {
         let ev: Vec<ical::CalEvent> = parsed(db, CALENDAR, &cal_key(&c.url)).unwrap_or_default();
         let waste = waste_calendar(c, &ev);
-        out.extend(ev.into_iter().filter(|e| e.date == date).map(|e| (waste, e)));
+        out.extend(ev.into_iter().filter(|e| e.date == date).map(|e| (waste, c.multiday, e)));
     }
     out
 }
@@ -551,7 +571,7 @@ fn waste_line(next: &[(String, NaiveDate)], today: NaiveDate) -> Option<String> 
 fn events_for(db: &Db, s: &Settings, date: NaiveDate) -> Vec<Event> {
     let mut out = vec![];
     {
-        for (_, e) in cal_events(db, s, date).into_iter().filter(|(w, _)| !*w) {
+        for (_, _, e) in cal_events_ext(db, s, date).into_iter().filter(|(w, m, e)| !*w && !(*m && e.day_of.1 > 1)) {
             let time = match (&e.start, e.all_day, e.day_of) {
                 (Some(t), _, _) => t.trim_start_matches('0').to_string(),
                 (None, true, (1, 1)) => String::new(),
@@ -581,7 +601,33 @@ fn one_day(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool, with_homewor
             kid_for_day(&k.name, d.as_ref(), date, due)
         })
         .collect();
-    DayData { date, weather: weather_for(db, s, date, afternoon), kids, events: events_for(db, s, date), afternoon, tomorrow: None }
+    DayData { date, weather: weather_for(db, s, date, afternoon), kids, events: events_for(db, s, date), afternoon, spans: vec![], next_school: None, tomorrow: None }
+}
+
+/// How far ahead "Die nächsten Tage" looks.
+const SPAN_DAYS: i64 = 7;
+
+/// Multi-day entries running now or starting within a week, from the calendars that send
+/// them there (not the bins), soonest first; each once, with its whole stretch.
+fn spans(db: &Db, s: &Settings, date: NaiveDate) -> Vec<info::Span> {
+    let end = date + Duration::days(SPAN_DAYS);
+    let mut out: Vec<info::Span> = vec![];
+    for c in s.info.calendars.iter().filter(|c| c.multiday && !c.url.trim().is_empty()) {
+        let ev: Vec<ical::CalEvent> = parsed(db, CALENDAR, &cal_key(&c.url)).unwrap_or_default();
+        if waste_calendar(c, &ev) {
+            continue;
+        }
+        for e in ev.iter().filter(|e| e.day_of.1 > 1) {
+            let from = e.date - Duration::days(e.day_of.0 as i64 - 1);
+            let to = from + Duration::days(e.day_of.1 as i64 - 1);
+            if to < date || from > end || out.iter().any(|x| x.text == e.title && x.from == from && x.who == c.name) {
+                continue;
+            }
+            out.push(info::Span { who: c.name.clone(), text: e.title.clone(), from, to });
+        }
+    }
+    out.sort_by_key(|x| (x.from, x.to));
+    out
 }
 
 /// The day as the sources know it, or None when nothing is set up (the placeholder then).
@@ -592,6 +638,13 @@ pub fn day_data(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool) -> Opti
     let mut d = one_day(db, s, date, afternoon, afternoon);
     // the next day too: the afternoon shows it, and so does a free day before a school day
     d.tomorrow = Some(Box::new(one_day(db, s, date + Duration::days(1), false, false)));
+    // the afternoon's second timetable: the next day with lessons (Monday on a Friday)
+    d.next_school = (1..=7)
+        .map(|i| date + Duration::days(i))
+        .map(|n| if n == date + Duration::days(1) { d.tomorrow.as_deref().cloned().unwrap() } else { one_day(db, s, n, false, false) })
+        .find(|n| n.kids.iter().any(|k| !k.lessons.is_empty()))
+        .map(Box::new);
+    d.spans = spans(db, s, date);
     // the bins: in the afternoon today's pickup is done, so from tomorrow on
     let from = if afternoon { date + Duration::days(1) } else { date };
     d.weather.waste = waste_line(&waste_next(db, s, from), date);
@@ -628,6 +681,34 @@ pub fn calendar_test(url: &str, tz: Tz) -> Result<String> {
 mod tests {
     use super::*;
 
+
+    #[test]
+    fn later_fetch_keeps_today() {
+        let day = |d: &str| NaiveDate::parse_from_str(d, "%Y-%m-%d").unwrap();
+        let morning = untis::KidData { periods: vec![p("2026-12-21", "08:00", "08:45", 1, "D", ""), p("2026-12-21", "08:50", "09:35", 2, "M", "")], ..Default::default() };
+        // at noon the school gives only the next school day
+        let noon = untis::KidData { periods: vec![p("2026-12-22", "08:00", "08:45", 1, "E", "")], ..Default::default() };
+        let merged = keep_days(noon.clone(), Some(morning.clone()), day("2026-12-21"));
+        assert_eq!(merged.periods.len(), 3);
+        assert_eq!(merged.periods[0].subject, "D");
+        // yesterday's are not carried along
+        assert_eq!(keep_days(noon.clone(), Some(morning.clone()), day("2026-12-22")).periods.len(), 1);
+        // a day the new data has wins (changes come through)
+        let changed = untis::KidData { periods: vec![p("2026-12-21", "08:00", "08:45", 1, "D", "cancelled")], ..Default::default() };
+        assert_eq!(keep_days(changed, Some(morning), day("2026-12-21")).periods.len(), 1);
+    }
+
+    #[test]
+    fn span_when() {
+        let day = |d: &str| NaiveDate::parse_from_str(d, "%Y-%m-%d").unwrap();
+        let s = |f: &str, t: &str| info::Span { who: "Tim".into(), text: "Dienstreise".into(), from: day(f), to: day(t) };
+        let today = day("2026-12-21");
+        assert_eq!(s("2026-12-20", "2026-12-23").when(today), "bis Mi 23.12.");
+        assert_eq!(s("2026-12-20", "2026-12-22").when(today), "bis morgen");
+        assert_eq!(s("2026-12-19", "2026-12-21").when(today), "bis heute");
+        assert_eq!(s("2026-12-24", "2026-12-26").when(today), "Do 24.–Sa 26.12.");
+        assert_eq!(s("2026-12-30", "2027-01-02").when(today), "Mi 30.12.–Sa 2.1.");
+    }
     fn p(date: &str, start: &str, end: &str, no: u32, su: &str, code: &str) -> untis::Period {
         untis::Period {
             date: NaiveDate::parse_from_str(date, "%Y-%m-%d").unwrap(),
@@ -685,7 +766,7 @@ mod waste_tests {
 
     #[test]
     fn waste_calendar_by_name_address_or_content() {
-        let c = |name: &str, url: &str| crate::settings::Calendar { name: name.into(), url: url.into() };
+        let c = |name: &str, url: &str| crate::settings::Calendar { name: name.into(), url: url.into(), multiday: true };
         let ev = |title: &str| ical::CalEvent {
             date: NaiveDate::from_ymd_opt(2026, 12, 29).unwrap(),
             start: None,

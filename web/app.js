@@ -1017,6 +1017,7 @@ infoPages.kalender = () => infoPage({
   body: ({ s }) => `
     <section class="card">
       ${s.info.calendars.map((c, i) => `<div class="stack" style="gap:6px"><div class="row"><input type="text" data-c="name" data-i="${i}" value="${esc(c.name)}" placeholder="Name (sonst aus dem Kalender)" style="max-width:150px"><input type="url" class="grow" data-c="url" data-i="${i}" value="${esc(c.url)}" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics"><button class="icon" data-cdel="${i}" aria-label="Entfernen">✕</button></div>
+        <label class="switch small"><span>Mehrtägige Termine unter „Die nächsten Tage“<br><span class="muted">etwa Dienstreisen oder Klassenfahrten, damit sie niemand vergisst</span></span><input type="checkbox" data-cm="${i}" ${c.multiday !== false ? 'checked' : ''}></label>
         <div class="row"><button data-ctest="${i}">Verbindung testen</button><span class="small muted grow" id="ctest${i}"></span></div></div>`).join('')}
       <button id="cadd">＋ Kalender</button>
       <p class="small muted">Google Kalender: Einstellungen des Kalenders › „Kalender integrieren“ › <b>Privatadresse im iCal-Format</b> kopieren. Die Adresse ist geheim wie ein Passwort und bleibt auf diesem Server.</p>
@@ -1031,7 +1032,8 @@ infoPages.kalender = () => infoPage({
     const info = ctx.s.info;
     $$('[data-c]').forEach((i) => i.onchange = () => { info.calendars[i.dataset.i][i.dataset.c] = i.value.trim(); ctx.touch(); });
     $$('[data-cdel]').forEach((b) => b.onclick = () => { info.calendars.splice(b.dataset.cdel, 1); ctx.redraw(); });
-    $('#cadd').onclick = () => { info.calendars.push({ name: '', url: '' }); ctx.redraw(); };
+    $$('[data-cm]').forEach((i) => i.onchange = () => { info.calendars[i.dataset.cm].multiday = i.checked; ctx.touch(); });
+    $('#cadd').onclick = () => { info.calendars.push({ name: '', url: '', multiday: true }); ctx.redraw(); };
     $$('[data-ctest]').forEach((b) => b.onclick = async () => {
       const c = info.calendars[b.dataset.ctest]; const out = $('#ctest' + b.dataset.ctest);
       if (!c.url.trim()) { out.textContent = 'Adresse fehlt'; out.style.color = 'var(--red)'; return; }
@@ -1066,7 +1068,7 @@ infoPages.kalender = () => infoPage({
       go.disabled = true; say('Suche …');
       try {
         const r = await api('/api/info/waste-feed', { method: 'POST', json: { provider: prov.value, town: town.value, street: street.value, number: nr.value } });
-        if (!info.calendars.some((c) => c.url === r.url)) info.calendars.push({ name: 'Abfuhrtermine', url: r.url });
+        if (!info.calendars.some((c) => c.url === r.url)) info.calendars.push({ name: 'Abfuhrtermine', url: r.url, multiday: false });
         ctx.redraw();
         toast('Abfuhrkalender eingetragen. Oben speichern, dann wird er geholt.');
       } catch (e) { say(e.message, true); go.disabled = false; }
