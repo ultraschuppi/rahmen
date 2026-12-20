@@ -76,7 +76,8 @@ die Kachelspalte (`draw_quarter`) und ins Overlay (`render_overlay`). Rahmen hä
   Signieren mit `tizen package` über `tools/tizen-cli.sh` (TIZEN_CLI). Partner-Zertifikat Profil „Rahmen“ in
   C:\Users\<user>\SamsungCertificate\Rahmen, gültig bis 2027-12-19. Pakete des Tizen-Paketmanagers in einem
   normalen PowerShell-Fenster installieren (die App-Shells setzen NoDefaultCurrentDirectoryInExePath).
-- HTTPS fürs Handy: Tailscale Serve auf dem PC, `https://mein-pc.tailnet-name.ts.net` → 127.0.0.1:8765
+- HTTPS fürs Handy: Tailscale ist installiert, aber aus (`tailscale down`, kein serve), bis die Anmeldung steht.
+  Dann: Tailscale Serve auf dem PC, `https://mein-pc.tailnet-name.ts.net` → 127.0.0.1:8765
   (Tailnet-IP 100.64.0.10). Nur so installiert Android die Web-App und bietet „Teilen → Bilderrahmen“.
 - Verpasste Weckzeit: der Server warnt in Log und Web-App, wenn sich der Rahmen 20 Minuten nach `next_wake`
   nicht gemeldet hat.

@@ -88,6 +88,9 @@ TESSERAE_APP=/pfad/zu/tesserae.em32dx/app node tests/panel_compat.js http://loca
 
 ## Handy: App installieren und „Teilen → Bilderrahmen“
 
+**Noch nicht freigeschaltet:** erst wenn die Anmeldung gebaut ist (Passwort im WLAN, Passkey über Tailscale,
+siehe docs/ERWEITERUNGSIDEEN.md). Bis dahin ist Tailscale auf dem PC aus.
+
 Android bietet die Web-App als Teilen-Ziel erst an, wenn sie über HTTPS läuft und installiert ist.
 Dafür läuft auf dem PC Tailscale mit
 
