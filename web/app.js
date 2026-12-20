@@ -709,6 +709,7 @@ routes.infos = async () => {
   const info = s.info;
   let dirty = false;
   let places = [];
+  const schools = {}; // kid index → school search hits
 
   const srcLine = (x) => {
     const when = x.ok_at ? `geholt ${ago(x.ok_at)}` : 'noch nicht geholt';
@@ -721,8 +722,11 @@ routes.infos = async () => {
     <section class="card" data-kid="${i}">
       <div class="spread"><h2>${esc(k.name || 'Kind')}</h2><button class="icon" data-kdel="${i}" aria-label="Entfernen">✕</button></div>
       <label class="field">Name auf dem Rahmen<input type="text" data-k="name" data-i="${i}" value="${esc(k.name)}" placeholder="z. B. Mia"></label>
-      <div class="row"><label class="field grow">WebUntis-Server<input type="text" data-k="server" data-i="${i}" value="${esc(k.server)}" placeholder="z. B. neilo.webuntis.com"></label>
-        <label class="field grow">Schule<input type="text" data-k="school" data-i="${i}" value="${esc(k.school)}" placeholder="Anmeldename der Schule"></label></div>
+      <div class="row"><input type="text" class="grow" data-ksearch="${i}" placeholder="Schule suchen, z. B. Gymnasium Stutensee"><button data-kfind="${i}">Suchen</button></div>
+      <div class="list small">${(schools[i] || []).map((sc, j) => `<button class="spread" style="width:100%;text-align:left" data-kpick="${i}" data-j="${j}"><span>${esc(sc.name)}<span class="muted"> · ${esc(sc.address)}</span></span><span class="muted">wählen</span></button>`).join('')}</div>
+      <div class="row"><label class="field grow">Schule<input type="text" data-k="school" data-i="${i}" value="${esc(k.school)}" placeholder="Name oder Anmeldename der Schule"></label>
+        <label class="field grow">WebUntis-Server <span class="muted">(wird ermittelt)</span><input type="text" data-k="server" data-i="${i}" value="${esc(k.server)}" placeholder="leer lassen"></label></div>
+      <p class="small muted">Schule reicht: Server und Anmeldename der Schule ermittelt rahmen beim Testen und Speichern selbst. Die Suche oben hilft bei mehreren Treffern.</p>
       <div class="row"><label class="field grow">Benutzername<input type="text" data-k="user" data-i="${i}" value="${esc(k.user)}" autocomplete="off"></label>
         <label class="field grow">Passwort<input type="password" data-k="password" data-i="${i}" value="${esc(k.password)}" autocomplete="new-password"></label></div>
       <details><summary class="small muted">Elternzugang: wessen Stundenplan?</summary>
@@ -789,7 +793,20 @@ routes.infos = async () => {
       if (i.dataset.k === 'name') $('h2', i.closest('[data-kid]')).textContent = k.name || 'Kind';
     });
     $$('[data-kdel]').forEach((b) => b.onclick = () => { if (confirm('Dieses Kind entfernen?')) { info.untis.kids.splice(b.dataset.kdel, 1); dirty = true; render(); } });
-    $('#kadd').onclick = () => { info.untis.kids.push({ name: '', server: '', school: '', user: '', password: '', element_type: 0, element_id: 0 }); dirty = true; render(); };
+    $('#kadd').onclick = () => {
+      const last = info.untis.kids[info.untis.kids.length - 1] || { server: '', school: '' }; // siblings: same school
+      info.untis.kids.push({ name: '', server: last.server, school: last.school, user: '', password: '', element_type: 0, element_id: 0 }); dirty = true; render();
+    };
+    $$('[data-kfind]').forEach((b) => b.onclick = async () => {
+      const i = b.dataset.kfind; const inp = $(`[data-ksearch="${i}"]`); const name = inp.value.trim(); if (!name) return;
+      b.disabled = true;
+      try { schools[i] = (await api('/api/info/untis-schools', { method: 'POST', json: { name } })).schools; if (!schools[i].length) toast('Keine Schule gefunden'); render(); $(`[data-ksearch="${i}"]`).value = name; } catch (e) { fail(e); b.disabled = false; }
+    });
+    $$('[data-ksearch]').forEach((inp) => inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); $(`[data-kfind="${inp.dataset.ksearch}"]`).click(); } });
+    $$('[data-kpick]').forEach((b) => b.onclick = () => {
+      const sc = schools[b.dataset.kpick][b.dataset.j]; const k = info.untis.kids[b.dataset.kpick];
+      k.server = sc.server; k.school = sc.login_name; delete schools[b.dataset.kpick]; dirty = true; render();
+    });
     $$('[data-ktest]').forEach((b) => b.onclick = async () => {
       const out = $(`#ktest${b.dataset.ktest}`); out.textContent = 'Prüfe …'; b.disabled = true;
       try { const r = await api('/api/info/untis-test', { method: 'POST', json: { kid: info.untis.kids[b.dataset.ktest] } }); out.textContent = r.message; out.style.color = r.ok ? 'var(--green, #1E6B2E)' : 'var(--red)'; } catch (e) { out.textContent = e.message; out.style.color = 'var(--red)'; }

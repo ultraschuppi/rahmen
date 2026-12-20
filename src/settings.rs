@@ -269,7 +269,7 @@ pub struct UntisKid {
 
 impl UntisKid {
     pub fn configured(&self) -> bool {
-        !self.server.is_empty() && !self.school.is_empty() && !self.user.is_empty()
+        (!self.server.is_empty() || !self.school.is_empty()) && !self.user.is_empty()
     }
 }
 
@@ -314,11 +314,15 @@ impl Info {
     pub fn unmask(&mut self, stored: &Info) {
         for k in &mut self.untis.kids {
             if k.password == PASSWORD_MASK {
+                // same user and school; else the same user alone (the school may have been retyped)
+                let same = |o: &&UntisKid| o.user == k.user.trim() && o.school == k.school.trim();
+                let user_only = |o: &&UntisKid| o.user == k.user.trim();
                 k.password = stored
                     .untis
                     .kids
                     .iter()
-                    .find(|o| o.user == k.user && o.school == k.school)
+                    .find(same)
+                    .or_else(|| stored.untis.kids.iter().find(user_only))
                     .map(|o| o.password.clone())
                     .unwrap_or_default();
             }

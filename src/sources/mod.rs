@@ -363,7 +363,7 @@ fn one_day(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool, with_homewor
             kid_for_day(&k.name, d.as_ref(), date, due)
         })
         .collect();
-    DayData { date, weather: weather_for(db, s, date, afternoon), kids, events: events_for(db, s, date), tomorrow: None }
+    DayData { date, weather: weather_for(db, s, date, afternoon), kids, events: events_for(db, s, date), afternoon, tomorrow: None }
 }
 
 /// The day as the sources know it, or None when nothing is set up (the placeholder then).
@@ -372,9 +372,8 @@ pub fn day_data(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool) -> Opti
         return None;
     }
     let mut d = one_day(db, s, date, afternoon, afternoon);
-    if afternoon {
-        d.tomorrow = Some(Box::new(one_day(db, s, date + Duration::days(1), false, false)));
-    }
+    // the next day too: the afternoon shows it, and so does a free day before a school day
+    d.tomorrow = Some(Box::new(one_day(db, s, date + Duration::days(1), false, false)));
     Some(d)
 }
 

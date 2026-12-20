@@ -479,6 +479,15 @@ pub async fn settings_put(State(st): State<Shared>, Json(mut s): Json<Settings>)
     if s.info.untis.kids.iter().any(|k| k.configured() && k.name.trim().is_empty()) {
         return Err(bad("Jedes Kind braucht einen Namen."));
     }
+    // server and login name of the school from whatever was typed (needs the network at times)
+    let kids = s.info.untis.kids.clone();
+    let resolved = blocking(move || {
+        kids.into_iter()
+            .map(|k| if k.configured() { sources::untis::resolve(&k).map_err(|e| format!("{}: {e}", k.name)) } else { Ok(k) })
+            .collect::<Result<Vec<_>, String>>()
+    })
+    .await?;
+    s.info.untis.kids = resolved.map_err(|e| bad(&e))?;
     if s.info.calendars.iter().any(|c| !c.url.trim().is_empty() && c.name.trim().is_empty()) {
         return Err(bad("Jeder Kalender braucht einen Namen."));
     }
@@ -576,6 +585,18 @@ pub async fn info_geocode(Json(b): Json<NameBody>) -> R {
     }
     let places = blocking(move || sources::weather::geocode(&b.name)).await??;
     Ok(Json(json!({ "places": places })).into_response())
+}
+
+/// WebUntis school search: name → server and login name for the kid card.
+pub async fn info_untis_schools(Json(b): Json<NameBody>) -> R {
+    if b.name.trim().len() < 3 {
+        return Err(bad("Mindestens drei Zeichen, bitte."));
+    }
+    let r = blocking(move || sources::untis::search_schools(&b.name)).await?;
+    match r {
+        Ok(schools) => Ok(Json(json!({ "schools": schools })).into_response()),
+        Err(e) => Err(bad(&e.to_string())),
+    }
 }
 
 #[derive(Deserialize)]

@@ -1,6 +1,7 @@
 //! WebUntis, one login per child: the timetable with cancellations and substitutions
-//! (JSON-RPC, the long-standing public interface) and homework (the same endpoint the
-//! WebUntis web app uses, with the session's cookie).
+//! (JSON-RPC, the long-standing public interface; where a school has switched that off,
+//! the weekly-timetable endpoint of the WebUntis web app) and homework (the web app's
+//! endpoint too), both with the session's cookie.
 
 use anyhow::{anyhow, bail, Result};
 use chrono::{Datelike, NaiveDate};
@@ -38,6 +39,86 @@ pub struct Homework {
     pub subject: String,
     pub text: String,
     pub done: bool,
+}
+
+/// A hit of the WebUntis school search.
+#[derive(Clone, Debug, Serialize)]
+pub struct School {
+    pub name: String,
+    pub address: String,
+    pub server: String,
+    /// What the "Schule" field needs: the login name, not the display name.
+    pub login_name: String,
+}
+
+/// The school search behind the WebUntis login page (no account needed).
+pub fn search_schools(name: &str) -> Result<Vec<School>> {
+    let body = json!({ "id": "rahmen", "method": "searchSchool", "params": [{ "search": name.trim() }], "jsonrpc": "2.0" });
+    let resp = super::agent()
+        .post("https://mobile.webuntis.com/ms/schoolquery2")
+        .header("Content-Type", "application/json")
+        .send_json(&body)
+        .map_err(|e| anyhow!("Schulsuche nicht erreichbar: {e}"))?;
+    let v: Value = resp.into_body().read_json().map_err(|e| anyhow!("Schulsuche: Antwort unverständlich: {e}"))?;
+    if let Some(err) = v.get("error") {
+        let code = err.get("code").and_then(|c| c.as_i64()).unwrap_or(0);
+        if code == -6003 {
+            bail!("zu viele Treffer, bitte genauer eingeben");
+        }
+        bail!("Schulsuche: {} ({code})", err.get("message").and_then(|m| m.as_str()).unwrap_or(""));
+    }
+    let hits = v.pointer("/result/schools").and_then(|s| s.as_array()).cloned().unwrap_or_default();
+    let str_of = |h: &Value, k: &str| h.get(k).and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+    Ok(hits
+        .iter()
+        .map(|h| School { name: str_of(h, "displayName"), address: str_of(h, "address"), server: str_of(h, "server"), login_name: str_of(h, "loginName") })
+        .filter(|s| !s.login_name.is_empty())
+        .collect())
+}
+
+/// Fills in what was left out or typed as the school's display name: the server from the
+/// school, the login name from a dedicated server, both from the school search.
+pub fn resolve(kid: &UntisKid) -> Result<UntisKid> {
+    let mut k = kid.clone();
+    k.server = host(&k.server);
+    k.school = k.school.trim().to_string();
+    k.user = k.user.trim().to_string();
+    if k.server.is_empty() && k.school.is_empty() {
+        bail!("Schule fehlt: Name oder Anmeldename der Schule eintragen");
+    }
+    if k.school.is_empty() {
+        // a dedicated server such as thomasm-gym.webuntis.com carries the login name
+        k.school = k.server.split('.').next().unwrap_or("").to_string();
+        return Ok(k);
+    }
+    let display_like = k.school.contains(char::is_whitespace) || k.school.contains('.');
+    if !k.server.is_empty() && !display_like {
+        return Ok(k);
+    }
+    let hits = search_schools(&k.school)?;
+    let hit = match hits.len() {
+        0 if !display_like => {
+            // a login name the search does not know: perhaps on a dedicated server
+            let server = format!("{}.webuntis.com", k.school.to_lowercase());
+            let r = rpc(&server, &k.school, "", "authenticate", json!({ "user": "probe", "password": "probe", "client": "rahmen" }));
+            match r {
+                Err(e) if e.to_string().contains("Passwort falsch") => {
+                    k.server = server;
+                    return Ok(k);
+                }
+                _ => bail!("Schule „{}“ nicht gefunden: Namen der Schule eintragen, z. B. „Gymnasium Musterstadt“", k.school),
+            }
+        }
+        0 => bail!("Schule „{}“ nicht gefunden: anders schreiben oder den Ort dazu", k.school),
+        1 => &hits[0],
+        _ => hits
+            .iter()
+            .find(|h| h.login_name.eq_ignore_ascii_case(&k.school) || (!k.server.is_empty() && h.server == k.server))
+            .ok_or_else(|| anyhow!("Schule „{}“ ist mehrdeutig: {}", k.school, hits.iter().map(|h| format!("{} ({})", h.name, h.address)).collect::<Vec<_>>().join("; ")))?,
+    };
+    k.server = hit.server.clone();
+    k.school = hit.login_name.clone();
+    Ok(k)
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -92,10 +173,77 @@ fn host(server: &str) -> String {
 pub struct Session {
     host: String,
     school: String,
+    /// JSON-RPC session (authenticate).
     cookie: String,
+    /// The web app's own session (j_spring_security_check), for its endpoints; None if that login failed.
+    web_cookie: Option<String>,
+    /// Bearer token of the web session, for the REST API.
+    token: Option<String>,
+    tenant: Option<String>,
+    /// What went wrong on the web side, for the settings page.
+    pub web_note: Option<String>,
+    /// The Untis Mobile session, once something needed it (Err: why it could not be made).
+    mobile: std::cell::OnceCell<std::result::Result<Mobile, String>>,
     pub person_type: i64,
     pub person_id: i64,
     pub klasse_id: i64,
+}
+
+/// Cookies from a response's Set-Cookie headers as one Cookie header value.
+fn cookie_header(resp: &ureq::http::Response<ureq::Body>) -> String {
+    resp.headers()
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .filter_map(|v| v.split(';').next())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// The web app's login: cookies that its endpoints accept.
+fn web_login(host: &str, school: &str, user: &str, password: &str) -> Result<String> {
+    let url = format!("https://{host}/WebUntis/j_spring_security_check");
+    let resp = super::agent()
+        .post(&url)
+        .header("Accept", "application/json")
+        .send_form([("school", school), ("j_username", user), ("j_password", password), ("token", "")])
+        .map_err(|e| anyhow!("Web-Login: {e}"))?;
+    let status = resp.status().as_u16();
+    let cookie = cookie_header(&resp);
+    let body = resp.into_body().read_to_string().unwrap_or_default();
+    let state = serde_json::from_str::<Value>(&body).ok().and_then(|v| v.get("state").and_then(|s| s.as_str()).map(|s| s.to_string())).unwrap_or_default();
+    if status >= 400 {
+        bail!("Web-Login: HTTP {status}");
+    }
+    if state != "SUCCESS" {
+        bail!("Web-Login: {}", if state.is_empty() { "unerwartete Antwort".to_string() } else { state });
+    }
+    if !cookie.contains("JSESSIONID") {
+        bail!("Web-Login: keine Sitzung erhalten");
+    }
+    Ok(cookie)
+}
+
+/// The payload of a JWT, if it parses.
+fn jwt_payload(token: &str) -> Option<Value> {
+    let part = token.split('.').nth(1)?;
+    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut bits = 0u32;
+    let mut n = 0;
+    let mut out = vec![];
+    for c in part.bytes() {
+        let v = T.iter().position(|&t| t == c)? as u32;
+        bits = (bits << 6) | v;
+        n += 6;
+        if n >= 8 {
+            n -= 8;
+            out.push((bits >> n) as u8);
+            bits &= (1 << n) - 1;
+        }
+    }
+    serde_json::from_slice(&out).ok()
 }
 
 fn rpc_url(host: &str, school: &str) -> String {
@@ -131,16 +279,38 @@ pub fn login(kid: &UntisKid) -> Result<Session> {
     if host.is_empty() || kid.school.trim().is_empty() || kid.user.trim().is_empty() {
         bail!("Server, Schule und Benutzername fehlen");
     }
-    let r = rpc(&host, kid.school.trim(), "", "authenticate", json!({ "user": kid.user.trim(), "password": kid.password, "client": "rahmen" }))?;
+    let school = kid.school.trim().to_string();
+    let r = rpc(&host, &school, "", "authenticate", json!({ "user": kid.user.trim(), "password": kid.password, "client": "rahmen" }))?;
     let sid = r.get("sessionId").and_then(|s| s.as_str()).ok_or_else(|| anyhow!("WebUntis: keine Sitzung"))?;
-    Ok(Session {
-        cookie: format!("JSESSIONID={sid}; schoolname=\"_{}\"", base64(kid.school.trim())),
+    let mut s = Session {
+        cookie: format!("JSESSIONID={sid}; schoolname=\"_{}\"", base64(&school)),
         host,
-        school: kid.school.trim().to_string(),
+        school,
+        web_cookie: None,
+        token: None,
+        tenant: None,
+        web_note: None,
+        mobile: std::cell::OnceCell::new(),
         person_type: r.get("personType").and_then(|v| v.as_i64()).unwrap_or(0),
         person_id: r.get("personId").and_then(|v| v.as_i64()).unwrap_or(0),
         klasse_id: r.get("klasseId").and_then(|v| v.as_i64()).unwrap_or(0),
-    })
+    };
+    // the web app's session as well: its endpoints do not take the JSON-RPC one
+    match web_login(&s.host, &s.school, kid.user.trim(), &kid.password) {
+        Ok(c) => {
+            s.web_cookie = Some(c);
+            match s.web_get_text("api/token/new") {
+                Ok(t) if t.split('.').count() == 3 => {
+                    s.tenant = jwt_payload(&t).and_then(|p| p.get("tenant_id").map(|v| v.to_string().trim_matches('"').to_string()));
+                    s.token = Some(t.trim().to_string());
+                }
+                Ok(_) => s.web_note = Some("kein Token".into()),
+                Err(e) => s.web_note = Some(format!("Token: {e}")),
+            }
+        }
+        Err(e) => s.web_note = Some(e.to_string()),
+    }
+    Ok(s)
 }
 
 fn ymd(v: Option<&Value>) -> Option<NaiveDate> {
@@ -191,15 +361,177 @@ impl Session {
         Ok(r.as_array().cloned().unwrap_or_default())
     }
 
+    /// GET on the web app's own API with its session (falls back to the JSON-RPC one); body as text.
+    fn web_get_text(&self, path_and_query: &str) -> Result<String> {
+        let url = format!("https://{}/WebUntis/{path_and_query}", self.host);
+        let mut req = super::agent()
+            .get(&url)
+            .header("Cookie", self.web_cookie.as_deref().unwrap_or(&self.cookie))
+            .header("Accept", "application/json, text/plain, */*")
+            .header("X-Requested-With", "XMLHttpRequest");
+        if let Some(t) = &self.token {
+            req = req.header("Authorization", &format!("Bearer {t}"));
+        }
+        if let Some(t) = &self.tenant {
+            req = req.header("Tenant-Id", t);
+        }
+        let resp = req.call().map_err(|e| anyhow!("{e}"))?;
+        let status = resp.status().as_u16();
+        if !(200..300).contains(&status) {
+            // WebUntis says why in a small JSON body
+            let body = resp.into_body().read_to_string().unwrap_or_default();
+            let why = serde_json::from_str::<Value>(&body).ok().and_then(|v| v.get("errorMessage").and_then(|m| m.as_str()).map(|m| format!(": {m}"))).unwrap_or_default();
+            bail!(match status {
+                401 | 403 => format!("kein Zugriff (HTTP {status}{why})"),
+                404 => "Schnittstelle nicht vorhanden (HTTP 404)".to_string(),
+                s => format!("HTTP {s}{why}"),
+            });
+        }
+        resp.into_body().read_to_string().map_err(|e| anyhow!("unlesbar: {e}"))
+    }
+
+    fn web_get(&self, path_and_query: &str) -> Result<Value> {
+        let t = self.web_get_text(path_and_query)?;
+        serde_json::from_str(&t).map_err(|e| anyhow!("unverständlich: {e}"))
+    }
+
+    /// The REST API's weekly timetable (what the current WebUntis web app shows).
+    /// `elem_type` 5 = student, 1 = class, 2 = teacher.
+    pub fn timetable_rest(&self, elem_type: i64, elem_id: i64, from: NaiveDate, to: NaiveDate) -> Result<Vec<Period>> {
+        if self.token.is_none() {
+            bail!("kein Token");
+        }
+        let (rt, tt) = match elem_type {
+            5 => ("STUDENT", "MY_TIMETABLE"),
+            2 => ("TEACHER", "MY_TIMETABLE"),
+            _ => ("CLASS", "STANDARD"),
+        };
+        let v = self.web_get(&format!(
+            "api/rest/view/v1/timetable/entries?start={}&end={}&format=2&resourceType={rt}&resources={elem_id}&periodTypes=&timetableType={tt}",
+            from.format("%Y-%m-%d"),
+            to.format("%Y-%m-%d")
+        ))?;
+        if v.get("days").is_none() {
+            bail!("REST: keine Tage in der Antwort");
+        }
+        Ok(map_periods_rest(&v))
+    }
+
     /// The homework interface of the WebUntis web app.
     pub fn homework(&self, from: NaiveDate, to: NaiveDate) -> Result<Vec<Homework>> {
-        let url = format!("https://{}/WebUntis/api/homeworks/lessons?startDate={}&endDate={}", self.host, to_int(from), to_int(to));
-        let resp = super::agent().get(&url).header("Cookie", &self.cookie).header("Accept", "application/json").call().map_err(|e| anyhow!("{e}"))?;
-        if !resp.status().is_success() {
-            bail!("HTTP {}", resp.status().as_u16());
-        }
-        let v: Value = resp.into_body().read_json().map_err(|e| anyhow!("unverständlich: {e}"))?;
+        let v = self.web_get(&format!("api/homeworks/lessons?startDate={}&endDate={}", to_int(from), to_int(to)))?;
         Ok(map_homework(&v))
+    }
+
+    /// The weekly timetable as the WebUntis web app loads it: the week that holds `day`.
+    /// Works where a school has switched JSON-RPC timetables off for pupils.
+    pub fn timetable_week_web(&self, elem_type: i64, elem_id: i64, day: NaiveDate) -> Result<Vec<Period>> {
+        let v = self.web_get(&format!(
+            "api/public/timetable/weekly/data?elementType={elem_type}&elementId={elem_id}&date={}&formatId=1",
+            day.format("%Y-%m-%d")
+        ))?;
+        if let Some(e) = v.pointer("/data/error").or_else(|| v.pointer("/data/result/error")) {
+            let msg = e.pointer("/data/messageKey").or_else(|| e.get("message")).and_then(|m| m.as_str()).unwrap_or("Fehler");
+            bail!("WebUntis: {msg}");
+        }
+        if v.pointer("/data/result/data").is_none() {
+            bail!("WebUntis: keine Stundenplandaten in der Antwort");
+        }
+        Ok(map_periods_web(&v, elem_id))
+    }
+
+    /// Periods between two dates: JSON-RPC first, then the Untis Mobile app's interface, then the
+    /// web app's weekly data, then its REST API. Returns the periods, homework the app's interface
+    /// delivered along (empty otherwise) and the name of the interface that answered.
+    pub fn periods(&self, kid: &UntisKid, elem_type: i64, elem_id: i64, from: NaiveDate, to: NaiveDate, grid: &Grid) -> Result<(Vec<Period>, Vec<Homework>, &'static str)> {
+        let first = match self.periods_range(kid, elem_type, elem_id, from, to, grid, true) {
+            Ok(r) => return Ok(r),
+            Err(e) => e,
+        };
+        // Some schools let pupils see only today and the next school day: a wider request is
+        // refused outright. Then ask day by day and keep what is allowed.
+        let (mut periods, mut homework, mut via) = (vec![], vec![], "");
+        let mut last = first.to_string();
+        let mut day = from;
+        while day <= to {
+            match self.periods_range(kid, elem_type, elem_id, day, day, grid, false) {
+                Ok((p, h, v)) => {
+                    periods.extend(p);
+                    homework.extend(h);
+                    via = v;
+                }
+                Err(e) => last = e.to_string(),
+            }
+            day += chrono::Duration::days(1);
+        }
+        if via.is_empty() {
+            bail!("{last}");
+        }
+        tracing::info!("Untis {}: nur tageweise abrufbar ({via}), {} Stunden", kid.name, periods.len());
+        Ok((periods, homework, via))
+    }
+
+    /// The Untis Mobile session, made on first use (one password login per session).
+    fn mobile(&self, kid: &UntisKid) -> Result<&Mobile> {
+        self.mobile.get_or_init(|| Mobile::login(kid).map_err(|e| e.to_string())).as_ref().map_err(|e| anyhow!("{e}"))
+    }
+
+    /// One range through the interfaces in turn; `all_ways` adds the two weekly web interfaces.
+    fn periods_range(&self, kid: &UntisKid, elem_type: i64, elem_id: i64, from: NaiveDate, to: NaiveDate, grid: &Grid, all_ways: bool) -> Result<(Vec<Period>, Vec<Homework>, &'static str)> {
+        let mut errors = vec![];
+        match self.timetable(elem_type, elem_id, from, to) {
+            Ok(raw) => return Ok((map_periods(&raw, grid), vec![], "JSON-RPC")),
+            Err(e) => errors.push(e.to_string()),
+        };
+        // the app's way; its own idea of who this is, unless the kid names an element
+        let want = (kid.element_type != 0 && kid.element_id != 0).then_some((elem_type, elem_id));
+        match self.mobile(kid).and_then(|m| mobile_fetch(m, want, from, to)) {
+            Ok((p, h, _)) => return Ok((p, h, "App-Schnittstelle")),
+            Err(e) => errors.push(format!("App-Schnittstelle: {e}")),
+        }
+        if !all_ways {
+            bail!("{}", errors.join(" · "));
+        }
+        let finish = |mut all: Vec<Period>, via: &'static str| {
+            for p in &mut all {
+                let wd = p.date.weekday().num_days_from_sunday() + 1;
+                let start_i: i64 = p.start.replace(':', "").parse().unwrap_or(0);
+                p.no = grid.get(&wd).and_then(|g| g.iter().find(|(s, _)| *s == start_i).map(|(_, n)| *n));
+            }
+            all.retain(|p| p.date >= from && p.date <= to);
+            all.sort_by(|a, b| (a.date, &a.start, &a.subject).cmp(&(b.date, &b.start, &b.subject)));
+            (all, via)
+        };
+        // the web app's weekly data, week by week from Monday
+        let weekly = (|| -> Result<Vec<Period>> {
+            let mut day = from - chrono::Duration::days(from.weekday().num_days_from_monday() as i64);
+            let mut all = vec![];
+            while day <= to {
+                all.extend(self.timetable_week_web(elem_type, elem_id, day)?);
+                day += chrono::Duration::days(7);
+            }
+            Ok(all)
+        })();
+        match weekly {
+            Ok(p) => {
+                let (p, via) = finish(p, "Web-Schnittstelle");
+                return Ok((p, vec![], via));
+            }
+            Err(e) => errors.push(format!("Web-Schnittstelle: {e}")),
+        }
+        match self.timetable_rest(elem_type, elem_id, from, to) {
+            Ok(p) => {
+                let (p, via) = finish(p, "REST");
+                Ok((p, vec![], via))
+            }
+            Err(e) => {
+                errors.push(format!("REST: {e}"));
+                if let Some(n) = &self.web_note {
+                    errors.push(n.clone());
+                }
+                bail!("{}", errors.join(" · "))
+            }
+        }
     }
 
     pub fn logout(self) {
@@ -298,28 +630,506 @@ pub fn map_periods(raw: &[Value], grid: &Grid) -> Vec<Period> {
     out
 }
 
+/// The web app's weekly data → our periods. `elem_id` picks the list in `elementPeriods`.
+pub fn map_periods_web(v: &Value, elem_id: i64) -> Vec<Period> {
+    let data = match v.pointer("/data/result/data") {
+        Some(d) => d,
+        None => return vec![],
+    };
+    // (type, id) → (name, long name)
+    let mut names: HashMap<(i64, i64), (String, String)> = HashMap::new();
+    for e in data.get("elements").and_then(|e| e.as_array()).cloned().unwrap_or_default() {
+        let (Some(t), Some(id)) = (e.get("type").and_then(|x| x.as_i64()), e.get("id").and_then(|x| x.as_i64())) else { continue };
+        let name = e.get("name").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+        let long = e.get("longName").and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+        names.insert((t, id), (name, long));
+    }
+    let name_of = |t: i64, id: i64| names.get(&(t, id)).map(|(n, _)| n.clone()).unwrap_or_default();
+    let periods = data
+        .get("elementPeriods")
+        .and_then(|p| p.get(elem_id.to_string()).or_else(|| p.as_object().and_then(|o| o.values().next())))
+        .and_then(|p| p.as_array())
+        .cloned()
+        .unwrap_or_default();
+    periods
+        .iter()
+        .filter_map(|p| {
+            let date = ymd(p.get("date"))?;
+            let state = p.get("cellState").and_then(|s| s.as_str()).unwrap_or("STANDARD");
+            let mut subject = String::new();
+            let mut subject_long = String::new();
+            let (mut teacher, mut orig_teacher, mut room, mut orig_room) = (vec![], vec![], vec![], vec![]);
+            for e in p.get("elements").and_then(|e| e.as_array()).cloned().unwrap_or_default() {
+                let (t, id) = (e.get("type").and_then(|x| x.as_i64()).unwrap_or(0), e.get("id").and_then(|x| x.as_i64()).unwrap_or(0));
+                let org = e.get("orgId").and_then(|x| x.as_i64()).unwrap_or(0);
+                match t {
+                    3 => {
+                        if let Some((n, l)) = names.get(&(3, id)) {
+                            if subject.is_empty() {
+                                subject = n.clone();
+                                subject_long = l.clone();
+                            }
+                        }
+                    }
+                    2 => {
+                        let n = name_of(2, id);
+                        if !n.is_empty() {
+                            teacher.push(n);
+                        }
+                        if org != 0 && org != id {
+                            let o = name_of(2, org);
+                            if !o.is_empty() {
+                                orig_teacher.push(o);
+                            }
+                        }
+                    }
+                    4 => {
+                        let n = name_of(4, id);
+                        if !n.is_empty() {
+                            room.push(n);
+                        }
+                        if org != 0 && org != id {
+                            let o = name_of(4, org);
+                            if !o.is_empty() {
+                                orig_room.push(o);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let text = ["substText", "periodText", "lessonText", "periodInfo"]
+                .iter()
+                .filter_map(|k| p.get(*k).and_then(|v| v.as_str()))
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let code = match state {
+                "CANCEL" | "FREE" => "cancelled",
+                "STANDARD" | "EXAM" | "" => "",
+                _ => "irregular", // SUBSTITUTION, ROOMSUBSTITUTION, ADDITIONAL, SHIFT …
+            };
+            Some(Period {
+                date,
+                start: hhmm(p.get("startTime")),
+                end: hhmm(p.get("endTime")),
+                no: None,
+                subject: if subject.is_empty() { subject_long.clone() } else { subject },
+                subject_long,
+                teacher: teacher.join(", "),
+                orig_teacher: (!orig_teacher.is_empty()).then(|| orig_teacher.join(", ")),
+                room: room.join(", "),
+                orig_room: (!orig_room.is_empty()).then(|| orig_room.join(", ")),
+                code: code.to_string(),
+                text,
+            })
+        })
+        .collect()
+}
+
+/// The REST API's `timetable/entries` → our periods. Resources are told apart by their type,
+/// not by their column, so the school's layout does not matter.
+pub fn map_periods_rest(v: &Value) -> Vec<Period> {
+    let mut out = vec![];
+    let str_of = |v: &Value, k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+    for day in v.get("days").and_then(|d| d.as_array()).cloned().unwrap_or_default() {
+        for e in day.get("gridEntries").and_then(|g| g.as_array()).cloned().unwrap_or_default() {
+            let start = str_of(e.get("duration").unwrap_or(&Value::Null), "start");
+            let end = str_of(e.get("duration").unwrap_or(&Value::Null), "end");
+            let Ok(date) = NaiveDate::parse_from_str(start.get(..10).unwrap_or(""), "%Y-%m-%d") else { continue };
+            let mut p = Period { date, start: start.get(11..16).unwrap_or("").to_string(), end: end.get(11..16).unwrap_or("").to_string(), ..Default::default() };
+            let (mut teachers, mut orig_teachers, mut rooms, mut orig_rooms) = (vec![], vec![], vec![], vec![]);
+            for k in ["position1", "position2", "position3", "position4", "position5"] {
+                for slot in e.get(k).and_then(|p| p.as_array()).cloned().unwrap_or_default() {
+                    let cur = slot.get("current").filter(|c| !c.is_null());
+                    let rem = slot.get("removed").filter(|c| !c.is_null());
+                    let typ = cur.or(rem).map(|c| str_of(c, "type")).unwrap_or_default();
+                    let name = |c: Option<&Value>| c.map(|c| if str_of(c, "shortName").is_empty() { str_of(c, "displayName") } else { str_of(c, "shortName") }).unwrap_or_default();
+                    match typ.as_str() {
+                        "SUBJECT" => {
+                            if p.subject.is_empty() {
+                                p.subject = name(cur.or(rem));
+                                p.subject_long = cur.or(rem).map(|c| str_of(c, "longName")).unwrap_or_default();
+                            }
+                        }
+                        "TEACHER" => {
+                            let n = name(cur);
+                            if !n.is_empty() {
+                                teachers.push(n);
+                            }
+                            let o = name(rem);
+                            if !o.is_empty() {
+                                orig_teachers.push(o);
+                            }
+                        }
+                        "ROOM" => {
+                            let n = name(cur);
+                            if !n.is_empty() {
+                                rooms.push(n);
+                            }
+                            let o = name(rem);
+                            if !o.is_empty() {
+                                orig_rooms.push(o);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            p.teacher = teachers.join(", ");
+            p.orig_teacher = (!orig_teachers.is_empty()).then(|| orig_teachers.join(", "));
+            p.room = rooms.join(", ");
+            p.orig_room = (!orig_rooms.is_empty()).then(|| orig_rooms.join(", "));
+            let status = str_of(&e, "status");
+            p.code = match status.as_str() {
+                "CANCELLED" => "cancelled",
+                "REGULAR" | "EXAM" | "" => "",
+                _ => "irregular", // CHANGED, SUBSTITUTION, ADDITIONAL, SHIFTED …
+            }
+            .to_string();
+            let texts = e.get("texts").cloned().unwrap_or(Value::Null);
+            p.text = ["substitutionText", "lessonText", "lessonInfo", "notesAll"]
+                .iter()
+                .map(|k| str_of(&e, k))
+                .chain(["substitution", "lesson", "info"].iter().map(|k| str_of(&texts, k)))
+                .filter(|s| !s.is_empty())
+                .fold(Vec::<String>::new(), |mut acc, s| {
+                    if !acc.contains(&s) {
+                        acc.push(s);
+                    }
+                    acc
+                })
+                .join(" · ");
+            if p.subject.is_empty() {
+                p.subject = str_of(&e, "name");
+            }
+            out.push(p);
+        }
+    }
+    out
+}
+
+// -- the Untis Mobile app's interface ----------------------------------------------------
+//
+// Every school that lets pupils use the Untis Mobile app serves this one, whatever rights the
+// other interfaces have. Login once with the password gives an app secret; each call then
+// carries a one-time code computed from it (TOTP), as the app does.
+
+fn sha1(data: &[u8]) -> [u8; 20] {
+    sha1_smol::Sha1::from(data).digest().bytes()
+}
+
+fn hmac_sha1(key: &[u8], msg: &[u8]) -> [u8; 20] {
+    let mut k = [0u8; 64];
+    if key.len() > 64 {
+        k[..20].copy_from_slice(&sha1(key));
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let mut inner: Vec<u8> = k.iter().map(|b| b ^ 0x36).collect();
+    inner.extend_from_slice(msg);
+    let ih = sha1(&inner);
+    let mut outer: Vec<u8> = k.iter().map(|b| b ^ 0x5c).collect();
+    outer.extend_from_slice(&ih);
+    sha1(&outer)
+}
+
+/// Six-digit TOTP (RFC 6238, SHA-1, 30 s) for the given time in milliseconds.
+fn totp(secret: &[u8], t_ms: i64) -> u32 {
+    let counter = ((t_ms / 1000) / 30) as u64;
+    let h = hmac_sha1(secret, &counter.to_be_bytes());
+    let o = (h[19] & 0x0f) as usize;
+    let code = u32::from_be_bytes([h[o] & 0x7f, h[o + 1], h[o + 2], h[o + 3]]);
+    code % 1_000_000
+}
+
+fn base32_decode(s: &str) -> Vec<u8> {
+    let mut out = vec![];
+    let (mut bits, mut n) = (0u32, 0);
+    for c in s.trim().bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a',
+            b'2'..=b'7' => c - b'2' + 26,
+            _ => continue, // padding, spaces
+        } as u32;
+        bits = (bits << 5) | v;
+        n += 5;
+        if n >= 8 {
+            n -= 8;
+            out.push((bits >> n) as u8);
+            bits &= (1 << n) - 1;
+        }
+    }
+    out
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
+}
+
+pub struct Mobile {
+    host: String,
+    school: String,
+    user: String,
+    secret: Vec<u8>,
+}
+
+fn rpc_intern(host: &str, school: &str, method: &str, params: Value) -> Result<Value> {
+    let url = rpc_url(host, school).replace("jsonrpc.do", "jsonrpc_intern.do");
+    let body = json!({ "id": "rahmen", "method": method, "params": [params], "jsonrpc": "2.0" });
+    let resp = super::agent().post(&url).header("Content-Type", "application/json").send_json(&body).map_err(|e| anyhow!("{host} nicht erreichbar: {e}"))?;
+    let v: Value = resp.into_body().read_json().map_err(|e| anyhow!("Antwort von {host} unverständlich: {e}"))?;
+    if let Some(err) = v.get("error") {
+        let code = err.get("code").and_then(|c| c.as_i64()).unwrap_or(0);
+        let msg = err.get("message").and_then(|m| m.as_str()).unwrap_or("");
+        bail!(match code {
+            -8504 => "Benutzername oder Passwort falsch".to_string(),
+            -8500 => "Schule unbekannt".to_string(),
+            -8509 => "kein Recht".to_string(),
+            _ => format!("{msg} ({code})"),
+        });
+    }
+    v.get("result").cloned().ok_or_else(|| anyhow!("leere Antwort auf {method}"))
+}
+
+impl Mobile {
+    pub fn login(kid: &UntisKid) -> Result<Mobile> {
+        let host = host(&kid.server);
+        let school = kid.school.trim().to_string();
+        let r = rpc_intern(&host, &school, "getAppSharedSecret", json!({ "userName": kid.user.trim(), "password": kid.password }))?;
+        let secret = r.as_str().ok_or_else(|| anyhow!("kein App-Geheimnis erhalten"))?;
+        Ok(Mobile { host, school, user: kid.user.trim().to_string(), secret: base32_decode(secret) })
+    }
+
+    fn auth(&self) -> Value {
+        let t = now_ms();
+        json!({ "user": self.user, "otp": totp(&self.secret, t), "clientTime": t })
+    }
+
+    /// Who this login is: ("STUDENT" | "TEACHER" | "CLASS" | …, id, display name).
+    pub fn user_data(&self) -> Result<(String, i64, String)> {
+        let r = rpc_intern(&self.host, &self.school, "getUserData2017", json!({ "auth": self.auth() }))?;
+        let u = r.get("userData").cloned().unwrap_or(Value::Null);
+        Ok((
+            u.get("elemType").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            u.get("elemId").and_then(|v| v.as_i64()).unwrap_or(0),
+            u.get("displayName").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        ))
+    }
+
+    /// Timetable with master data (names, time grid) in one answer.
+    pub fn timetable(&self, elem_type: &str, elem_id: i64, from: NaiveDate, to: NaiveDate) -> Result<Value> {
+        rpc_intern(
+            &self.host,
+            &self.school,
+            "getTimetable2017",
+            json!({
+                "id": elem_id, "type": elem_type,
+                "startDate": from.format("%Y-%m-%d").to_string(), "endDate": to.format("%Y-%m-%d").to_string(),
+                "masterDataTimestamp": 0, "timetableTimestamp": 0, "timetableTimestamps": [],
+                "auth": self.auth()
+            }),
+        )
+    }
+}
+
+fn mobile_type(elem_type: i64) -> &'static str {
+    match elem_type {
+        5 => "STUDENT",
+        2 => "TEACHER",
+        4 => "ROOM",
+        _ => "CLASS",
+    }
+}
+
+/// getTimetable2017's answer → periods (with period numbers from its time grid) and homework.
+pub fn map_mobile(v: &Value) -> (Vec<Period>, Vec<Homework>) {
+    let md = v.get("masterData").cloned().unwrap_or(Value::Null);
+    let names = |kind: &str| -> HashMap<i64, (String, String)> {
+        md.get(kind)
+            .and_then(|a| a.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|e| {
+                        let id = e.get("id")?.as_i64()?;
+                        let name = e.get("name").and_then(|n| n.as_str()).unwrap_or("").trim().to_string();
+                        let long = e.get("longName").and_then(|n| n.as_str()).unwrap_or("").trim().to_string();
+                        Some((id, (name, long)))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let (subjects, teachers, rooms) = (names("subjects"), names("teachers"), names("rooms"));
+    // time grid: weekday (1 = Sunday) → (hhmm, label)
+    let mut grid = Grid::new();
+    for d in md.pointer("/timeGrid/days").and_then(|a| a.as_array()).cloned().unwrap_or_default() {
+        let wd = match d.get("day").and_then(|x| x.as_str()).unwrap_or("") {
+            "SUN" => 1,
+            "MON" => 2,
+            "TUE" => 3,
+            "WED" => 4,
+            "THU" => 5,
+            "FRI" => 6,
+            "SAT" => 7,
+            _ => continue,
+        };
+        let units = d
+            .get("units")
+            .and_then(|u| u.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|u| {
+                        let st = u.get("startTime")?.as_str()?.trim_start_matches('T').replace(':', "").parse::<i64>().ok()?;
+                        let label = u.get("label")?.as_str()?.trim().parse::<u32>().ok()?;
+                        Some((st, label))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        grid.insert(wd, units);
+    }
+    let mut periods = vec![];
+    let mut homework = vec![];
+    for p in v.pointer("/timetable/periods").and_then(|a| a.as_array()).cloned().unwrap_or_default() {
+        let start = p.get("startDateTime").and_then(|s| s.as_str()).unwrap_or("");
+        let end = p.get("endDateTime").and_then(|s| s.as_str()).unwrap_or("");
+        let Ok(date) = NaiveDate::parse_from_str(start.get(..10).unwrap_or(""), "%Y-%m-%d") else { continue };
+        let mut per = Period { date, start: start.get(11..16).unwrap_or("").to_string(), end: end.get(11..16).unwrap_or("").to_string(), ..Default::default() };
+        let (mut te, mut te_o, mut ro, mut ro_o) = (vec![], vec![], vec![], vec![]);
+        for e in p.get("elements").and_then(|a| a.as_array()).cloned().unwrap_or_default() {
+            let id = e.get("id").and_then(|x| x.as_i64()).unwrap_or(0);
+            let org = e.get("orgId").and_then(|x| x.as_i64()).unwrap_or(0);
+            match e.get("type").and_then(|t| t.as_str()).unwrap_or("") {
+                "SUBJECT" => {
+                    if let Some((n, l)) = subjects.get(&id) {
+                        if per.subject.is_empty() {
+                            per.subject = n.clone();
+                            per.subject_long = l.clone();
+                        }
+                    }
+                }
+                "TEACHER" => {
+                    if let Some((n, _)) = teachers.get(&id) {
+                        if !n.is_empty() {
+                            te.push(n.clone());
+                        }
+                    }
+                    if org != 0 && org != id {
+                        if let Some((n, _)) = teachers.get(&org) {
+                            te_o.push(n.clone());
+                        }
+                    }
+                }
+                "ROOM" => {
+                    if let Some((n, _)) = rooms.get(&id) {
+                        if !n.is_empty() {
+                            ro.push(n.clone());
+                        }
+                    }
+                    if org != 0 && org != id {
+                        if let Some((n, _)) = rooms.get(&org) {
+                            ro_o.push(n.clone());
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        per.teacher = te.join(", ");
+        per.orig_teacher = (!te_o.is_empty()).then(|| te_o.join(", "));
+        per.room = ro.join(", ");
+        per.orig_room = (!ro_o.is_empty()).then(|| ro_o.join(", "));
+        let states: Vec<String> = p.get("is").and_then(|a| a.as_array()).map(|a| a.iter().filter_map(|s| s.as_str().map(|s| s.to_string())).collect()).unwrap_or_default();
+        per.code = if states.iter().any(|s| s == "CANCELLED") {
+            "cancelled"
+        } else if states.iter().all(|s| s == "REGULAR" || s == "EXAM") && per.orig_teacher.is_none() && per.orig_room.is_none() {
+            ""
+        } else {
+            "irregular"
+        }
+        .to_string();
+        let texts = p.get("text").cloned().unwrap_or(Value::Null);
+        per.text = ["substitution", "lesson", "info"]
+            .iter()
+            .filter_map(|k| texts.get(*k).and_then(|t| t.as_str()))
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let wd = date.weekday().num_days_from_sunday() + 1;
+        let start_i: i64 = per.start.replace(':', "").parse().unwrap_or(0);
+        per.no = grid.get(&wd).and_then(|g| g.iter().find(|(s, _)| *s == start_i).map(|(_, n)| *n));
+        for h in p.get("homeWorks").and_then(|a| a.as_array()).cloned().unwrap_or_default() {
+            let d = |k: &str| h.get(k).and_then(|s| s.as_str()).and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+            if let (Some(hd), Some(due)) = (d("startDate"), d("endDate")) {
+                let hw = Homework {
+                    date: hd,
+                    due,
+                    subject: per.subject.clone(),
+                    text: h.get("text").and_then(|t| t.as_str()).unwrap_or("").trim().to_string(),
+                    done: h.get("completed").and_then(|c| c.as_bool()).unwrap_or(false),
+                };
+                if !hw.text.is_empty() && !homework.contains(&hw) {
+                    homework.push(hw);
+                }
+            }
+        }
+        periods.push(per);
+    }
+    periods.sort_by(|a, b| (a.date, &a.start, &a.subject).cmp(&(b.date, &b.start, &b.subject)));
+    (periods, homework)
+}
+
+/// The app's way: find out who this is, fetch. `want` is the kid's explicit element, if any.
+pub fn mobile_fetch(m: &Mobile, want: Option<(i64, i64)>, from: NaiveDate, to: NaiveDate) -> Result<(Vec<Period>, Vec<Homework>, (String, i64))> {
+    let (t, id) = match want {
+        Some((t, id)) => (mobile_type(t).to_string(), id),
+        None => {
+            let (t, id, _) = m.user_data()?;
+            if id == 0 {
+                bail!("App-Schnittstelle: Zugang ohne eigenen Stundenplan");
+            }
+            (t, id)
+        }
+    };
+    let v = m.timetable(&t, id, from, to)?;
+    let (p, h) = map_mobile(&v);
+    Ok((p, h, (t, id)))
+}
+
+/// The plan for the login's own element, else (pupils) the class's plan.
+/// Returns periods, homework that came along, the element used and the interface that answered.
+fn plan(s: &Session, kid: &UntisKid, from: NaiveDate, to: NaiveDate, grid: &Grid) -> Result<(Vec<Period>, Vec<Homework>, (i64, i64), &'static str)> {
+    let (t, id) = s.element_for(kid)?;
+    match s.periods(kid, t, id, from, to, grid) {
+        Ok((p, h, via)) => Ok((p, h, (t, id), via)),
+        // a student login without the right to its own plan: the class's plan
+        Err(e) if t == 5 && kid.element_type == 0 && s.klasse_id != 0 => {
+            tracing::info!("Untis {}: {e}; nehme den Klassenplan", kid.name);
+            let (p, h, via) = s.periods(kid, 1, s.klasse_id, from, to, grid).map_err(|e2| anyhow!("{e} · Klassenplan: {e2}"))?;
+            Ok((p, h, (1, s.klasse_id), via))
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// Everything for one child between two dates.
 pub fn fetch(kid: &UntisKid, from: NaiveDate, to: NaiveDate) -> Result<KidData> {
+    let kid = &resolve(kid)?;
     let s = login(kid)?;
     let result = (|| -> Result<KidData> {
         let grid = s.timegrid().unwrap_or_default();
-        let (mut t, mut id) = s.element_for(kid)?;
-        let raw = match s.timetable(t, id, from, to) {
-            Ok(r) => r,
-            // a student login without the right to its own plan: the class's plan
-            Err(e) if t == 5 && kid.element_type == 0 && s.klasse_id != 0 => {
-                tracing::info!("Untis {}: {e}; nehme den Klassenplan", kid.name);
-                (t, id) = (1, s.klasse_id);
-                s.timetable(t, id, from, to)?
-            }
-            Err(e) => return Err(e),
-        };
-        let periods = map_periods(&raw, &grid);
+        let (periods, app_homework, element, via) = plan(&s, kid, from, to, &grid)?;
+        tracing::debug!("Untis {}: {} Stunden über {via}", kid.name, periods.len());
         let (homework, homework_error) = match s.homework(from, to) {
             Ok(h) => (h, None),
+            Err(_) if !app_homework.is_empty() => (app_homework, None),
             Err(e) => (vec![], Some(e.to_string())),
         };
-        Ok(KidData { from, to, element: (t, id), periods, homework, homework_error })
+        Ok(KidData { from, to, element, periods, homework, homework_error })
     })();
     s.logout();
     result
@@ -327,6 +1137,9 @@ pub fn fetch(kid: &UntisKid, from: NaiveDate, to: NaiveDate) -> Result<KidData> 
 
 /// For the settings page: logs in, fetches today, says what it found.
 pub fn test(kid: &UntisKid, today: NaiveDate) -> Result<String> {
+    let given = kid;
+    let kid = &resolve(kid)?;
+    let found = if kid.server != host(&given.server) || kid.school != given.school.trim() { format!("Schule {} auf {} · ", kid.school, kid.server) } else { String::new() };
     let s = login(kid)?;
     let who = match s.person_type {
         5 => "Schüler",
@@ -335,15 +1148,22 @@ pub fn test(kid: &UntisKid, today: NaiveDate) -> Result<String> {
         _ => "Zugang",
     };
     let result = (|| -> Result<String> {
-        let (t, id) = s.element_for(kid)?;
         let grid = s.timegrid().unwrap_or_default();
         let week_end = today + chrono::Duration::days(6);
-        let raw = s.timetable(t, id, today, week_end)?;
-        let periods = map_periods(&raw, &grid);
+        let (periods, app_hw, (t, id), via) = plan(&s, kid, today, week_end, &grid)?;
         let today_n = periods.iter().filter(|p| p.date == today).count();
-        let hw = s.homework(today, week_end).map(|h| format!("{} Hausaufgaben", h.len())).unwrap_or_else(|e| format!("Hausaufgaben nicht abrufbar ({e})"));
+        let hw = match s.homework(today, week_end) {
+            Ok(h) => format!("{} Hausaufgaben", h.len()),
+            Err(_) if !app_hw.is_empty() => format!("{} Hausaufgaben (App)", app_hw.len()),
+            Err(e) => format!("Hausaufgaben nicht abrufbar ({e})"),
+        };
+        let web = match (&s.web_cookie, &s.token, &s.web_note) {
+            (Some(_), Some(_), _) => String::new(),
+            (_, _, Some(n)) => format!(" · Web-Sitzung: {n}"),
+            _ => String::new(),
+        };
         Ok(format!(
-            "Angemeldet als {who} (Id {}), Stundenplan von {} {id}: heute {today_n} Stunden, diese Woche {} · {hw}",
+            "{found}Angemeldet als {who} (Id {}), Stundenplan von {} {id} über {via}: heute {today_n} Stunden, bis {} {} · {hw}{web}",
             s.person_id,
             match t {
                 1 => "Klasse",
@@ -351,6 +1171,7 @@ pub fn test(kid: &UntisKid, today: NaiveDate) -> Result<String> {
                 2 => "Lehrkraft",
                 _ => "Element",
             },
+            week_end.format("%d.%m."),
             periods.len()
         ))
     })();
@@ -379,6 +1200,104 @@ mod tests {
         assert_eq!(p[1].code, "cancelled");
         assert_eq!(p[2].orig_room.as_deref(), Some("R12"));
         assert_eq!(p[2].start, "09:55");
+    }
+
+    #[test]
+    fn maps_web_app_week() {
+        let v = json!({"data":{"result":{"data":{
+            "elementIds":[77],
+            "elementPeriods":{"77":[
+                {"date":20261221,"startTime":800,"endTime":845,"cellState":"SUBSTITUTION","substText":"Vertretung","lessonText":"",
+                 "elements":[{"type":1,"id":1,"orgId":0},{"type":2,"id":3,"orgId":4},{"type":3,"id":9,"orgId":0},{"type":4,"id":2,"orgId":0}]},
+                {"date":20261221,"startTime":850,"endTime":935,"cellState":"CANCEL",
+                 "elements":[{"type":2,"id":4,"orgId":0},{"type":3,"id":10,"orgId":0},{"type":4,"id":2,"orgId":0}]},
+                {"date":20261221,"startTime":955,"endTime":1040,"cellState":"ROOMSUBSTITUTION",
+                 "elements":[{"type":3,"id":11,"orgId":0},{"type":4,"id":5,"orgId":2}]}
+            ]},
+            "elements":[
+                {"type":1,"id":1,"name":"5b","longName":"5b"},
+                {"type":2,"id":3,"name":"KOCH","longName":"Koch"},{"type":2,"id":4,"name":"MEIER","longName":"Meier"},
+                {"type":3,"id":9,"name":"M","longName":"Mathematik"},{"type":3,"id":10,"name":"D","longName":"Deutsch"},{"type":3,"id":11,"name":"E","longName":"Englisch"},
+                {"type":4,"id":2,"name":"R12","longName":""},{"type":4,"id":5,"name":"R20","longName":""}
+            ]}}}});
+        let p = map_periods_web(&v, 77);
+        assert_eq!(p.len(), 3);
+        assert_eq!(p[0].subject, "M");
+        assert_eq!(p[0].teacher, "KOCH");
+        assert_eq!(p[0].orig_teacher.as_deref(), Some("MEIER"));
+        assert_eq!(p[0].code, "irregular");
+        assert_eq!(p[0].text, "Vertretung");
+        assert_eq!(p[1].code, "cancelled");
+        assert_eq!(p[2].orig_room.as_deref(), Some("R12"));
+        assert_eq!(p[2].start, "09:55");
+    }
+
+    #[test]
+    fn maps_rest_entries() {
+        let v = json!({"days":[{"date":"2026-12-21","gridEntries":[
+            {"duration":{"start":"2026-12-21T08:00","end":"2026-12-21T08:45"},"status":"SUBSTITUTION","substitutionText":"Vertretung",
+             "position1":[{"current":{"type":"SUBJECT","shortName":"M","longName":"Mathematik"},"removed":null}],
+             "position2":[{"current":{"type":"TEACHER","shortName":"KOCH"},"removed":{"type":"TEACHER","shortName":"MEIER"}}],
+             "position3":[{"current":{"type":"ROOM","shortName":"R12"},"removed":null}]},
+            {"duration":{"start":"2026-12-21T08:50","end":"2026-12-21T09:35"},"status":"CANCELLED",
+             "position1":[{"current":{"type":"SUBJECT","shortName":"D","longName":"Deutsch"},"removed":null}],
+             "position2":[{"current":{"type":"TEACHER","shortName":"MEIER"},"removed":null}]},
+            {"duration":{"start":"2026-12-21T09:55","end":"2026-12-21T10:40"},"status":"REGULAR",
+             "position1":[{"current":{"type":"SUBJECT","shortName":"E","longName":"Englisch"},"removed":null}],
+             "position3":[{"current":{"type":"ROOM","shortName":"R20"},"removed":{"type":"ROOM","shortName":"R12"}}]}
+        ]}]});
+        let p = map_periods_rest(&v);
+        assert_eq!(p.len(), 3);
+        assert_eq!(p[0].subject, "M");
+        assert_eq!(p[0].orig_teacher.as_deref(), Some("MEIER"));
+        assert_eq!(p[0].code, "irregular");
+        assert_eq!(p[0].text, "Vertretung");
+        assert_eq!(p[1].code, "cancelled");
+        assert_eq!(p[2].orig_room.as_deref(), Some("R12"));
+        assert_eq!(p[2].start, "09:55");
+    }
+
+    #[test]
+    fn totp_matches_rfc6238() {
+        // RFC 6238, SHA-1, secret "12345678901234567890", T = 59 s → 94287082
+        assert_eq!(totp(b"12345678901234567890", 59_000), 287082);
+        assert_eq!(hmac_sha1(&[0x0b; 20], b"Hi There")[..4], [0xb6, 0x17, 0x31, 0x86]);
+        assert_eq!(base32_decode("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"), b"12345678901234567890");
+    }
+
+    #[test]
+    fn maps_mobile_timetable() {
+        let v = json!({"masterData":{
+            "timeGrid":{"days":[{"day":"MON","units":[{"label":"1","startTime":"T08:00","endTime":"T08:45"},{"label":"2","startTime":"T08:50","endTime":"T09:35"}]}]},
+            "subjects":[{"id":9,"name":"M","longName":"Mathematik"},{"id":10,"name":"D","longName":"Deutsch"}],
+            "teachers":[{"id":3,"name":"KOCH"},{"id":4,"name":"MEIER"}],
+            "rooms":[{"id":2,"name":"R12"},{"id":5,"name":"R20"}]},
+          "timetable":{"periods":[
+            {"startDateTime":"2026-12-21T08:00Z","endDateTime":"2026-12-21T08:45Z","is":["IRREGULAR"],"text":{"substitution":"Vertretung","lesson":"","info":""},
+             "elements":[{"type":"SUBJECT","id":9,"orgId":0},{"type":"TEACHER","id":3,"orgId":4},{"type":"ROOM","id":2,"orgId":0}],
+             "homeWorks":[{"startDate":"2026-12-21","endDate":"2026-12-23","text":"S. 42 Nr. 3","completed":false}]},
+            {"startDateTime":"2026-12-21T08:50Z","endDateTime":"2026-12-21T09:35Z","is":["CANCELLED"],"text":{},
+             "elements":[{"type":"SUBJECT","id":10,"orgId":0},{"type":"TEACHER","id":4,"orgId":0},{"type":"ROOM","id":5,"orgId":2}]}
+          ]}});
+        let (p, h) = map_mobile(&v);
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[0].no, Some(1));
+        assert_eq!(p[0].subject, "M");
+        assert_eq!(p[0].orig_teacher.as_deref(), Some("MEIER"));
+        assert_eq!(p[0].code, "irregular");
+        assert_eq!(p[0].text, "Vertretung");
+        assert_eq!(p[1].code, "cancelled");
+        assert_eq!(p[1].orig_room.as_deref(), Some("R12"));
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].subject, "M");
+        assert_eq!(h[0].due, NaiveDate::from_ymd_opt(2026, 12, 23).unwrap());
+    }
+
+    #[test]
+    fn jwt_payload_decodes() {
+        // header.payload.sig with payload {"tenant_id":4154800}
+        let p = jwt_payload("eyJhbGciOiJIUzI1NiJ9.eyJ0ZW5hbnRfaWQiOjQxNTQ4MDB9.sig").unwrap();
+        assert_eq!(p.get("tenant_id").and_then(|v| v.as_i64()), Some(4154800));
     }
 
     #[test]

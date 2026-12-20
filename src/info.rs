@@ -6,10 +6,11 @@
 //!   column  – photo 1280×1440 left (the "half panel" cutout), information right (school mornings)
 //!   thirds  – two 853×1440 photos (the "narrow third" cutouts), information in the last third
 //!   quarter – photo 1920×1440 (4:3), a 640 px column of tiles on the right (school days)
-//!             (afternoons: homework and tomorrow)
+//!             (the timetable of the next school day in the afternoon and on free days,
+//!             afternoons also the homework)
 //!
-//! The data behind it is a placeholder for now: `placeholder()` makes up a school day. Untis,
-//! Google Calendar and a weather service will fill the same `DayData` later.
+//! `DayData` comes from the sources (Untis, iCal calendars, weather); `placeholder()` makes up
+//! a school day while nothing is set up.
 //!
 //! Text is drawn with Fira Sans (OFL, see fonts/) straight in the measured ink colours and
 //! without anti-aliasing, so the dither leaves it crisp.
@@ -29,7 +30,7 @@ static REGULAR: &[u8] = include_bytes!("../fonts/FiraSans-Regular.ttf");
 static BOLD: &[u8] = include_bytes!("../fonts/FiraSans-Bold.ttf");
 
 /// Bump when the placeholder data or the drawing changes, so cached renders are redone.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Layout {
@@ -177,7 +178,9 @@ pub struct DayData {
     pub weather: Weather,
     pub kids: Vec<Kid>,
     pub events: Vec<Event>,
-    /// Tomorrow, for the afternoon picture.
+    /// The afternoon picture: homework, and tomorrow instead of today's changes.
+    pub afternoon: bool,
+    /// The next day, as far as the sources know it (its own `tomorrow` is None).
     pub tomorrow: Option<Box<DayData>>,
 }
 
@@ -245,22 +248,39 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
         Event { time: "12:30".into(), text: "Zahnarzt Tim".into() },
         Event { time: "18:00".into(), text: "Elternabend Ben".into() },
     ];
-    let tomorrow = afternoon.then(|| {
+    let tomorrow = {
         let t = date + chrono::Duration::days(1);
         let school_t = !matches!(t.weekday(), Weekday::Sat | Weekday::Sun);
+        let l = |v: Vec<Lesson>| if school_t { v } else { vec![] };
         Box::new(DayData {
             date: t,
             weather: Weather { sky: Sky::Sun, temp: 8, line: "sonnig, kalt".into(), hours: vec![] },
             kids: vec![
-                Kid { name: "Mia".into(), lessons: vec![], note: school_t.then(|| (Normal, "wie immer".into())), homework: vec![] },
-                Kid { name: "Ben".into(), lessons: vec![], note: school_t.then(|| (Cancelled, "1. Stunde entfällt · erst 8:35 los".into())), homework: vec![] },
-                Kid { name: "Lea".into(), lessons: vec![], note: school_t.then(|| (Changed, "Sport · Turnbeutel".into())), homework: vec![] },
+                Kid {
+                    name: "Mia".into(),
+                    lessons: l(vec![lesson("M", Normal), lesson("D", Normal), lesson("Sp", Normal), lesson("Sp", Normal), lesson("E", Normal), lesson("Mu", Normal)]),
+                    note: None,
+                    homework: vec![],
+                },
+                Kid {
+                    name: "Ben".into(),
+                    lessons: l(vec![lesson("E", Cancelled), lesson("D", Normal), lesson("M", Normal), lesson("Ge", Normal), lesson("Bio", Normal), lesson("Ku", Normal), lesson("Ku", Normal)]),
+                    note: school_t.then(|| (Cancelled, "1. Stunde entfällt · erst 8:35 los".into())),
+                    homework: vec![],
+                },
+                Kid {
+                    name: "Lea".into(),
+                    lessons: l(vec![lesson("D", Normal), lesson("M", Normal), lesson("Sp", Changed), lesson("Sp", Changed), lesson("Rel", Normal)]),
+                    note: school_t.then(|| (Changed, "Sport · Turnbeutel".into())),
+                    homework: vec![],
+                },
             ],
             events: vec![Event { time: "9:00".into(), text: "Kinderarzt Anna".into() }],
+            afternoon: false,
             tomorrow: None,
         })
-    });
-    DayData { date, weather, kids, events, tomorrow }
+    };
+    DayData { date, weather, kids, events, afternoon, tomorrow: Some(tomorrow) }
 }
 
 // -- drawing primitives ----------------------------------------------------------------
@@ -514,7 +534,7 @@ fn lesson_row(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, lessons: &[Less
     }
     let gap = h * 0.12;
     let bw = ((w + gap) / lessons.len().max(6) as f32 - gap).min(h * 1.9);
-    let size = h * 0.5;
+    let size = (h * 0.5).min(bw * 0.55);
     for (i, l) in lessons.iter().enumerate() {
         let bx = x + i as f32 * (bw + gap);
         let c = ink.status(l.status);
@@ -616,7 +636,7 @@ fn draw_thirds(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u32
         y += 56.0;
     }
     // tomorrow
-    if let Some(t) = &d.tomorrow {
+    if let Some(t) = d.tomorrow.as_deref().filter(|_| d.afternoon) {
         y += 30.0;
         divider(pen, ink, x, y, w);
         y += 70.0;
@@ -739,13 +759,64 @@ fn marked_line(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, color: [u8; 3]
     y + 44.0
 }
 
+/// The timetable tile: per child the name, the periods as coloured blocks (green as always,
+/// red cancelled, yellow substitution or other change) and, when something is different,
+/// the one line that says what. `weather` adds the day's weather under the title (tomorrow).
+/// Returns the y below the tile.
+fn timetable_tile(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, title: &str, d: &DayData, weather: bool) -> f32 {
+    let school = d.kids.iter().any(|k| !k.lessons.is_empty());
+    let rows: Vec<&Kid> = if school { d.kids.iter().collect() } else { vec![] };
+    let row_h = |k: &Kid| -> f32 {
+        if k.lessons.is_empty() {
+            44.0
+        } else {
+            70.0 + if k.note.as_ref().is_some_and(|(s, _)| *s != Status::Normal) { 36.0 } else { 0.0 }
+        }
+    };
+    let extra = if weather { 44.0 } else { 0.0 };
+    let body: f32 = if rows.is_empty() { 44.0 } else { rows.iter().map(|k| row_h(k)).sum() };
+    let h = 58.0 + extra + body + 48.0;
+    let (ix, iy, iw) = tile(pen, ink, x, y, w, h);
+    let mut ty = tile_title(pen, ink, ix, iy, title);
+    if weather {
+        let t = format!("{}° {}", d.weather.temp, d.weather.line);
+        pen.text_fit(false, 28.0, ix, ty + 30.0, iw, ink.black, &t);
+        ty += 44.0;
+    }
+    if rows.is_empty() {
+        pen.text(false, 28.0, ix, ty + 34.0, ink.black, "schulfrei");
+        return y + h;
+    }
+    // the blocks start in one column, after the longest name
+    let nw = rows.iter().map(|k| pen.width(true, 32.0, &k.name)).fold(0.0_f32, f32::max).max(72.0) + 16.0;
+    for k in rows {
+        if k.lessons.is_empty() {
+            // this child only: no school, or no data
+            let nw2 = pen.text(true, 28.0, ix, ty + 34.0, ink.black, &k.name) + 12.0;
+            let what = k.note.as_ref().map(|(_, n)| n.as_str()).unwrap_or("frei");
+            pen.text_fit(false, 28.0, ix + nw2, ty + 34.0, iw - nw2, ink.black, what);
+            ty += 44.0;
+            continue;
+        }
+        pen.text(true, 32.0, ix, ty + 40.0, ink.black, &k.name);
+        lesson_row(pen, ink, ix + nw, ty + 4.0, iw - nw, &k.lessons, 52.0);
+        ty += 70.0;
+        if let Some((st, note)) = k.note.as_ref().filter(|(s, _)| *s != Status::Normal) {
+            pen.rect((ix + nw) as i32, (ty - 6.0) as i32, 8, 28, ink.status(*st));
+            pen.text_fit(false, 26.0, ix + nw + 20.0, ty + 18.0, iw - nw - 20.0, ink.black, note);
+            ty += 36.0;
+        }
+    }
+    y + h
+}
+
 fn draw_quarter(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u32)) {
     let (rx, ry, rw, rh) = (rect.0 as f32, rect.1 as f32, rect.2 as f32, rect.3 as f32);
     let pad = 28.0;
     let (x, w) = (rx + pad + 4.0, rw - 2.0 * pad - 4.0);
     let gap = 24.0;
     let mut y = ry + pad;
-    let morning = d.tomorrow.is_none();
+    let morning = !d.afternoon;
     let school = d.kids.iter().any(|k| !k.lessons.is_empty());
 
     // date and weather, with the next hours underneath
@@ -764,40 +835,15 @@ fn draw_quarter(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u3
     }
     y += th + gap;
 
-    if morning && school {
-        // timetables: name, then the periods as blocks
-        let rows: Vec<&Kid> = d.kids.iter().filter(|k| !k.lessons.is_empty()).collect();
-        let h = 58.0 + rows.len() as f32 * 70.0 + 48.0;
-        let (ix, iy, iw) = tile(pen, ink, x, y, w, h);
-        let mut ty = tile_title(pen, ink, ix, iy, "Stundenplan");
-        for k in rows {
-            pen.text(true, 32.0, ix, ty + 40.0, ink.black, &k.name);
-            lesson_row(pen, ink, ix + 88.0, ty + 4.0, iw - 88.0, &k.lessons, 52.0);
-            ty += 70.0;
-        }
-        y += h + gap;
-    }
-
-    // what is different today (or tomorrow's changes in the afternoon)
-    let (title, src): (&str, &DayData) = if morning { ("Heute anders", d) } else { ("Morgen", d.tomorrow.as_deref().unwrap_or(d)) };
-    let changes: Vec<(&Kid, &(Status, String))> =
-        src.kids.iter().filter_map(|k| k.note.as_ref().filter(|(s, _)| *s != Status::Normal).map(|n| (k, n))).collect();
-    let extra = if morning { 0.0 } else { 44.0 };
-    let h = 58.0 + extra + changes.len().max(1) as f32 * 44.0 + 48.0;
-    let (ix, iy, iw) = tile(pen, ink, x, y, w, h);
-    let mut ty = tile_title(pen, ink, ix, iy, title);
-    if !morning {
-        let t = format!("{} · {}° {}", short_date(src.date), src.weather.temp, src.weather.line);
-        pen.text_fit(false, 28.0, ix, ty + 30.0, iw, ink.black, &t);
-        ty += 44.0;
-    }
-    if changes.is_empty() {
-        pen.text(false, 28.0, ix, ty + 34.0, ink.black, if school || !morning { "nichts, alles wie immer" } else { "schulfrei" });
-    }
-    for (k, (st, note)) in changes {
-        ty = marked_line(pen, ink, ix, ty, iw, ink.status(*st), &k.name, note);
-    }
-    y += h + gap;
+    // the timetable: today's on a school morning, else the next day's (the afternoon, and a
+    // free day before a school day); every period as a block, changes coloured and in words
+    let tomorrow = d.tomorrow.as_deref();
+    let (title, src): (String, &DayData) = match tomorrow {
+        _ if morning && school => ("Stundenplan".into(), d),
+        Some(t) if !morning || t.kids.iter().any(|k| !k.lessons.is_empty()) => (format!("Morgen, {}", short_date(t.date)), t),
+        _ => ("Heute".into(), d),
+    };
+    y = timetable_tile(pen, ink, x, y, w, &title, src, !morning) + gap;
 
     if !morning {
         let hw: Vec<(&str, &str)> = d.kids.iter().flat_map(|k| k.homework.iter().map(move |h| (k.name.as_str(), h.as_str()))).collect();
