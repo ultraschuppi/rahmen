@@ -4,6 +4,7 @@
 //! panel app works unchanged), prepares the pictures, and serves the web app for the phones.
 
 mod api;
+mod auth;
 mod cutout;
 mod info;
 mod db;
@@ -41,6 +42,7 @@ pub struct AppState {
     pub db: db::Db,
     pub paths: library::Paths,
     pub port: u16,
+    pub auth: auth::Auth,
 }
 pub type Shared = Arc<AppState>;
 
@@ -116,6 +118,22 @@ pub fn app(state: Shared) -> Router {
         .route("/test-pattern", get(api::test_pattern_preview))
         .route("/info-preview", get(api::info_preview))
         .route("/share", post(api::share))
+        .route("/api/auth/code", post(auth::new_code))
+        .route("/api/auth/access", get(auth::access))
+        .route("/api/auth/passkeys/{id}", axum::routing::delete(auth::passkey_delete))
+        .route("/api/auth/password", post(auth::change_password))
+        .route_layer(middleware::from_fn_with_state(state.clone(), auth::require));
+
+    // open to everyone: the page itself and signing in
+    let public = Router::new()
+        .route("/api/auth", get(auth::status))
+        .route("/api/auth/setup", post(auth::setup))
+        .route("/api/auth/login", post(auth::login))
+        .route("/api/auth/logout", post(auth::logout))
+        .route("/api/auth/passkey/register-options", post(auth::register_options))
+        .route("/api/auth/passkey/register", post(auth::register))
+        .route("/api/auth/passkey/login-options", post(auth::login_options))
+        .route("/api/auth/passkey/login", post(auth::passkey_login))
         .route("/", asset!("index.html", "text/html; charset=utf-8"))
         .route("/app.js", asset!("app.js", "text/javascript; charset=utf-8"))
         .route("/app.css", asset!("app.css", "text/css; charset=utf-8"))
@@ -127,6 +145,7 @@ pub fn app(state: Shared) -> Router {
 
     device
         .merge(ui)
+        .merge(public)
         .layer(DefaultBodyLimit::max(200 * 1024 * 1024))
         .with_state(state)
 }
@@ -194,7 +213,7 @@ async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
     let paths = library::Paths::new(&args.data)?;
     let db = db::Db::open(&args.data.join("rahmen.db"))?;
-    let state = Arc::new(AppState { db, paths, port: args.listen.port() });
+    let state = Arc::new(AppState { db, paths, port: args.listen.port(), auth: auth::Auth::default() });
     state.db.event("info", &format!("rahmen {} gestartet auf {}", env!("CARGO_PKG_VERSION"), args.listen), None);
     worker(state.clone());
     let listener = tokio::net::TcpListener::bind(args.listen).await?;

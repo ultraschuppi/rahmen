@@ -12,6 +12,7 @@ async function api(path, opts = {}) {
   const r = await fetch(path, o);
   const ct = r.headers.get('content-type') || '';
   const data = ct.includes('json') ? await r.json() : null;
+  if (r.status === 401 && !path.startsWith('/api/auth')) { needLogin(); throw new Error('Bitte anmelden.'); }
   if (!r.ok) throw new Error((data && data.error) || `Fehler ${r.status}`);
   return data;
 }
@@ -122,7 +123,8 @@ async function route() {
   const [pathPart, query] = hash.split('?');
   const [name, arg] = pathPart.split('/');
   const params = new URLSearchParams(query || '');
-  const tab = { bild: 'bilder', ausschnitte: 'bilder', zeitplan: 'einstellungen', rahmen: 'einstellungen', farben: 'einstellungen', app: 'einstellungen', protokoll: 'einstellungen' }[name] || name;
+  document.body.classList.toggle('locked', name === 'anmelden');
+  const tab = { bild: 'bilder', ausschnitte: 'bilder', zugang: 'einstellungen', zeitplan: 'einstellungen', rahmen: 'einstellungen', farben: 'einstellungen', app: 'einstellungen', protokoll: 'einstellungen' }[name] || name;
   $$('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
   const fn = routes[name] || routes.jetzt;
   const key = hash;
@@ -564,6 +566,7 @@ routes.einstellungen = async () => {
       ${hubRow('#/rahmen', 'Rahmen', `${mount}${s.display.test_pattern ? ' · Testbild an' : ''}`)}
       ${hubRow('#/farben', 'Bild und Farben', `Rand ${s.display.background === 'black' ? 'schwarz' : 'weiß'} · zuschneiden bis ${Math.round(s.display.auto_crop_limit * 100)} %`)}
       ${hubRow('#/app', 'Rahmen-App', st.package ? `Version ${st.package.version}` : 'noch keine hochgeladen')}
+      ${hubRow('#/zugang', 'Zugang', 'Passwort, Passkeys für unterwegs, abmelden')}
       ${hubRow('#/protokoll', 'Protokoll', problems ? `${problems} Fehler in den letzten 24 Stunden` : 'keine Fehler in den letzten 24 Stunden', problems ? 'bad' : '')}
     </section>
     <label class="field">Dein Name (steht bei deinen Bildern)<input type="text" id="who" value="${esc(localStorage.getItem('rahmen.who') || '')}" placeholder="z. B. Anna"></label>`;
@@ -1128,6 +1131,140 @@ infoPages.schule = () => {
       });
     },
   });
+};
+
+// -- Anmelden und Zugang ------------------------------------------------------------
+// At home (WLAN) one household password; from outside (Tailscale, HTTPS) passkeys only,
+// set up with a one-time code that a phone at home creates under Einstellungen › Zugang.
+
+function needLogin() {
+  if (location.hash.startsWith('#/anmelden')) return;
+  sessionStorage.setItem('rahmen.back', location.hash || '#/jetzt');
+  location.hash = '#/anmelden';
+}
+function afterLogin() {
+  const back = sessionStorage.getItem('rahmen.back');
+  sessionStorage.removeItem('rahmen.back');
+  location.hash = back && !back.startsWith('#/anmelden') ? back : '#/jetzt';
+}
+
+const b64u = {
+  enc: (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''),
+  dec: (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - s.length % 4) % 4)), (c) => c.charCodeAt(0)),
+};
+const deviceName = () => /iPhone/.test(navigator.userAgent) ? 'iPhone' : /iPad/.test(navigator.userAgent) ? 'iPad' : /Android/.test(navigator.userAgent) ? 'Android-Handy' : 'Computer';
+
+async function passkeyRegister(code, name) {
+  const o = await api('/api/auth/passkey/register-options', { method: 'POST', json: { code, name } });
+  o.challenge = b64u.dec(o.challenge);
+  o.user.id = b64u.dec(o.user.id);
+  o.excludeCredentials = o.excludeCredentials.map((c) => ({ ...c, id: b64u.dec(c.id) }));
+  const cred = await navigator.credentials.create({ publicKey: o });
+  const r = cred.response;
+  await api('/api/auth/passkey/register', { method: 'POST', json: {
+    code, name, id: b64u.enc(cred.rawId), client_data: b64u.enc(r.clientDataJSON),
+    auth_data: b64u.enc(r.getAuthenticatorData()), public_key: b64u.enc(r.getPublicKey()), alg: r.getPublicKeyAlgorithm(),
+  } });
+}
+async function passkeyLogin() {
+  const o = await api('/api/auth/passkey/login-options', { method: 'POST' });
+  o.challenge = b64u.dec(o.challenge);
+  const cred = await navigator.credentials.get({ publicKey: o });
+  const r = cred.response;
+  await api('/api/auth/passkey/login', { method: 'POST', json: {
+    id: b64u.enc(cred.rawId), client_data: b64u.enc(r.clientDataJSON), auth_data: b64u.enc(r.authenticatorData), signature: b64u.enc(r.signature),
+  } });
+}
+// the browser's own messages when the passkey dialog is closed are not helpful
+const passkeyError = (e) => e.name === 'NotAllowedError' ? 'Abgebrochen.' : e.name === 'InvalidStateError' ? 'Auf diesem Gerät gibt es schon einen Passkey für den Rahmen.' : (e.message || String(e));
+
+routes.anmelden = async (_, params) => {
+  const a = await api('/api/auth');
+  if (a.signed_in) return afterLogin();
+  const shared = params.get('geteilt') ? '<div class="warn">Das geteilte Bild ist nicht angekommen, weil du nicht angemeldet warst. Bitte nach dem Anmelden noch einmal teilen.</div>' : '';
+  const head = `<div class="login stack"><div style="text-align:center"><img src="/icon.svg" width="72" height="72" alt=""><h1>Bilderrahmen</h1></div>${shared}`;
+  const code = params.get('code') || '';
+  if (a.lan && a.setup) {
+    view.innerHTML = `${head}<section class="card stack">
+      <b>Willkommen! Lege zuerst ein Passwort fest.</b>
+      <p class="small muted">Alle im Haushalt melden sich im WLAN damit an. Mehr braucht es nicht; nur wer den Rahmen später über Tailscale auch von unterwegs öffnen will, richtet dafür zusätzlich einen Passkey ein.</p>
+      <label class="field">Passwort (mindestens 8 Zeichen)<input type="password" id="pw1" autocomplete="new-password"></label>
+      <label class="field">Noch einmal<input type="password" id="pw2" autocomplete="new-password"></label>
+      <button class="primary big" id="go">Festlegen und anmelden</button></section></div>`;
+    $('#go').onclick = async () => {
+      if ($('#pw1').value !== $('#pw2').value) return toast('Die beiden Eingaben sind verschieden.');
+      try { await api('/api/auth/setup', { method: 'POST', json: { password: $('#pw1').value } }); toast('Passwort festgelegt'); afterLogin(); } catch (e) { fail(e); }
+    };
+    onEnter('#pw2', () => $('#go'));
+  } else if (a.lan) {
+    view.innerHTML = `${head}<section class="card stack">
+      <label class="field">Passwort<input type="password" id="pw" autocomplete="current-password" autofocus></label>
+      <button class="primary big" id="go">Anmelden</button>
+      <p class="small muted">Das Passwort hat festgelegt, wer den Rahmen eingerichtet hat. Du bleibst auf diesem Gerät angemeldet.</p></section></div>`;
+    $('#go').onclick = async () => {
+      try { await api('/api/auth/login', { method: 'POST', json: { password: $('#pw').value } }); afterLogin(); } catch (e) { fail(e); $('#pw').select(); }
+    };
+    onEnter('#pw', () => $('#go'));
+    $('#pw').focus();
+  } else if (a.https && window.PublicKeyCredential) {
+    view.innerHTML = `${head}<section class="card stack">
+      <button class="primary big" id="pk">Mit Passkey anmelden</button>
+      <p class="small muted">Von unterwegs meldest du dich mit dem Passkey dieses Geräts an (Fingerabdruck, Gesicht oder Displaysperre).</p></section>
+      <section class="card stack"><b>Neues Gerät einrichten</b>
+      <p class="small muted">Zu Hause im WLAN unter Einstellungen › Zugang einen Code holen, dann hier eingeben.</p>
+      <label class="field">Code<input type="text" id="code" inputmode="numeric" autocomplete="one-time-code" value="${esc(code)}" placeholder="1234 5678"></label>
+      <label class="field">Name dieses Geräts<input type="text" id="pkname" value="${esc(deviceName())}"></label>
+      <button class="btn big" id="reg">Passkey anlegen</button></section></div>`;
+    $('#pk').onclick = async () => { try { await passkeyLogin(); afterLogin(); } catch (e) { toast(passkeyError(e), 5000); } };
+    $('#reg').onclick = async () => {
+      try { await passkeyRegister($('#code').value, $('#pkname').value); toast('Passkey angelegt'); afterLogin(); } catch (e) { toast(passkeyError(e), 6000); }
+    };
+    if (code) $('#reg').classList.add('primary');
+  } else {
+    view.innerHTML = `${head}<div class="warn">Von hier aus geht keine Anmeldung. Öffne den Bilderrahmen zu Hause im WLAN (oder, falls eingerichtet, über die HTTPS-Adresse von Tailscale).</div></div>`;
+  }
+};
+
+routes.zugang = async () => {
+  const [a, z] = await Promise.all([api('/api/auth'), api('/api/auth/access')]);
+  const keys = z.passkeys.map((k) => `<div class="spread" style="padding:8px 0;border-top:1px solid var(--line)">
+      <span><b>${esc(k.name)}</b>${k.this ? ' <span class="pill">dieses Gerät</span>' : ''}<br>
+      <span class="small muted">eingerichtet ${fmtDay(k.created_at)}${k.last_used ? ` · zuletzt ${ago(k.last_used)}` : ''}</span></span>
+      <button class="btn" data-del="${k.id}">Entfernen</button></div>`).join('');
+  view.innerHTML = `<div class="spread"><a class="btn" href="#/einstellungen">‹ Einstellungen</a></div>
+    <h1>Zugang</h1>
+    <p class="small muted">Zu Hause im WLAN meldet ihr euch mit dem gemeinsamen Passwort an. Das reicht für alles im Haus.</p>
+    <section class="card stack"><b>Von unterwegs (freiwillig)</b>
+      <p class="small muted">Nur wenn der Rahmen über Tailscale erreichbar ist: dann kommt ihr mit einem Passkey auch von unterwegs hinein, und Android bietet „Teilen → Bilderrahmen“ an. Ohne Tailscale funktioniert alles andere genauso.</p>
+      ${keys || '<p class="small muted">Noch keiner eingerichtet.</p>'}
+      ${a.lan ? '<button class="primary" id="newcode">Gerät für unterwegs einrichten</button><div id="codebox"></div>' : '<p class="small muted">Neue Passkeys richtet ihr zu Hause im WLAN ein.</p>'}
+    </section>
+    ${a.lan ? `<section class="card stack"><b>Passwort ändern</b>
+      <label class="field">Bisheriges Passwort<input type="password" id="old" autocomplete="current-password"></label>
+      <label class="field">Neues Passwort (mindestens 8 Zeichen)<input type="password" id="new" autocomplete="new-password"></label>
+      <button class="btn" id="chpw">Ändern</button>
+      <p class="small muted">Alle anderen Geräte, die mit dem Passwort angemeldet sind (gerade ${z.password_sessions}), müssen sich danach neu anmelden.</p></section>` : ''}
+    <button class="btn big" id="logout">Auf diesem Gerät abmelden</button>`;
+  $$('[data-del]').forEach((b) => b.onclick = async () => {
+    if (!confirm('Diesen Passkey entfernen? Das Gerät kommt dann von unterwegs nicht mehr hinein.')) return;
+    try { await api(`/api/auth/passkeys/${b.dataset.del}`, { method: 'DELETE' }); toast('Entfernt'); route(); } catch (e) { fail(e); }
+  });
+  if ($('#newcode')) $('#newcode').onclick = async () => {
+    try {
+      const c = await api('/api/auth/code', { method: 'POST' });
+      $('#codebox').innerHTML = `<div class="hint stack">
+        <div class="code">${esc(c.code)}</div>
+        <div class="small">Gilt ${c.minutes} Minuten und nur einmal.</div>
+        ${c.url ? `<div class="qr">${c.qr}</div>
+          <div class="small">Mit dem Gerät, das den Passkey bekommen soll: Tailscale einschalten, dann den QR-Code scannen oder <a href="${esc(c.url)}">diesen Link</a> öffnen. Dort „Passkey anlegen“ tippen.</div>`
+        : '<div class="small">Auf dem Gerät mit Tailscale die HTTPS-Adresse des Rahmens öffnen (…ts.net) und dort den Code eingeben. Der Server kennt noch keine Tailscale-Adresse: Tailscale ist hier aus oder nicht installiert. Ohne Tailscale braucht es keinen Passkey.</div>'}
+      </div>`;
+    } catch (e) { fail(e); }
+  };
+  if ($('#chpw')) $('#chpw').onclick = async () => {
+    try { const r = await api('/api/auth/password', { method: 'POST', json: { old: $('#old').value, new: $('#new').value } }); toast(`Passwort geändert${r.signed_out ? `, ${r.signed_out} andere abgemeldet` : ''}`); route(); } catch (e) { fail(e); }
+  };
+  $('#logout').onclick = async () => { await api('/api/auth/logout', { method: 'POST' }); location.hash = '#/anmelden'; };
 };
 
 // last: every route above must exist before the first one runs (a direct link to #/infos)

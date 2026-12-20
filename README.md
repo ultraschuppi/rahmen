@@ -86,9 +86,19 @@ TESSERAE_APP=/pfad/zu/tesserae.em32dx/app node tests/panel_compat.js http://loca
 `tests/panel_compat.js` lässt die echte Logik der Rahmen-App gegen einen laufenden Server laufen
 (Verbinden, Bild holen, 304 beim nächsten Aufwachen, Schlafdauer).
 
-## Handy: App installieren und „Teilen → Bilderrahmen“
+## Anmeldung
 
-**Noch nicht freigeschaltet:** erst wenn die Anmeldung gebaut ist (Passwort im WLAN, Passkey über Tailscale,
+Beim ersten Öffnen legt man im WLAN ein Passwort für den Haushalt fest; damit melden sich alle im WLAN an
+und bleiben angemeldet. Ohne Anmeldung erreichbar bleibt nur, was der Rahmen selbst braucht
+(Geräteschnittstelle, `/install`, `/renders`). Von außen, also über Tailscale, geht das Passwort nicht, nur ein
+Passkey: unter **Einstellungen › Zugang** zu Hause einen Code holen (10 Minuten gültig, mit QR-Code), auf dem
+Gerät die HTTPS-Adresse öffnen, Code eingeben, Passkey anlegen. Passkeys lassen sich dort einzeln entfernen.
+Passwort vergessen: den Eintrag `auth.password` aus der Tabelle `settings` in `rahmen-data/rahmen.db` löschen,
+dann fragt die Web-App im WLAN wieder nach einem neuen.
+
+## Handy: App installieren und „Teilen → Bilderrahmen“
+Freiwillig: Ohne Tailscale funktioniert alles im WLAN, nur nicht von unterwegs und nicht „Teilen“ aus Android.
+Zum Einschalten zuerst unter **Einstellungen › Zugang** zu Hause einen Passkey-Code holen (siehe Anmeldung).
 siehe docs/ERWEITERUNGSIDEEN.md). Bis dahin ist Tailscale auf dem PC aus.
 
 Android bietet die Web-App als Teilen-Ziel erst an, wenn sie über HTTPS läuft und installiert ist.
@@ -107,5 +117,5 @@ Handy die Tailscale-App mit demselben Konto anmelden, in Chrome die `https://…
 
 - Akkustand und Textzeile der Anlässe auf dem Bild
 - Collagen aus mehreren Ausschnitten
-- Anmeldung: im Heimnetz ist die App offen. Gelöschtes landet 30 Tage im Papierkorb.
+- Gelöschtes landet 30 Tage im Papierkorb.
 - Google-Fotos-Auswahl

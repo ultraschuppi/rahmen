@@ -120,7 +120,8 @@ Sitzungs-Cookie), `mod.rs` (Abrufplan, Cache-Tabelle `info_cache`, Cache → `Da
 - Drag-and-drop für mehrere Bilder. „Teilen → Bilderrahmen“ aus Android: über Tailscale Serve vorbereitet, aber aus, bis die Anmeldung steht
   (installierbare PWA mit share_target).
 
-## Anmeldung (Voraussetzung für Tailscale, Entwurf 20.12.2026)
+## Anmeldung (gebaut 20.12.2026, src/auth.rs)
+Tims Vorgabe dazu: rein lokal ohne Tailscale muss immer gehen, auch mit Einschränkungen.
 Tims Vorgabe: im WLAN reicht ein Passwort, über Tailscale nur Passkey; Passkeys werden im WLAN eingerichtet.
 - Offen bleibt nur, was der Rahmen braucht: `/api/v1/device/*` und `/install/*`.
 - Erster Start: solange kein Passwort gesetzt ist, legt man es im WLAN fest (nur aus dem LAN). Gespeichert als
@@ -129,7 +130,8 @@ Tims Vorgabe: im WLAN reicht ein Passwort, über Tailscale nur Passkey; Passkeys
 - „Im WLAN“ heißt: Absender aus 192.168.x/10.x/172.16–31.x und keine Weiterleitungs-Header. Was über
   `tailscale serve` kommt (127.0.0.1 mit X-Forwarded-For/Tailscale-Headern) oder direkt an die 100.x-Adresse,
   gilt als fern: dort nur Passkey, Passwort-Anmeldung abgelehnt.
-- Passkeys (WebAuthn, Crate webauthn-rs) brauchen HTTPS und gehören zur ts.net-Adresse. Einrichten: im WLAN
+- Passkeys (WebAuthn, selbst geprüft mit p256/rsa statt webauthn-rs, das OpenSSL bräuchte; ES256 und RS256,
+  ohne Attestation) brauchen HTTPS und gehören zur ts.net-Adresse. Einrichten: im WLAN
   angemeldet unter Einstellungen › Zugang „Gerät hinzufügen“ → Einmalcode (10 Min.) bzw. QR mit der ts.net-
   Adresse; das Handy öffnet sie über Tailscale, gibt den Code ein und legt den Passkey an. Liste der Passkeys
   mit Name und letzter Nutzung, einzeln widerrufbar.

@@ -11,7 +11,7 @@ Der Server wird aus dem Projektordner gestartet, damit `.\rahmen-data` gefunden 
 
 ```powershell
 cargo build --release          # web/ ist per include_str! eingebettet: nach JS/CSS-Änderungen neu bauen
-cargo test --release           # 27 Tests + 2 ignorierte (echte bergfex-Seite, Länderindex)
+cargo test --release           # 32 Tests + 2 ignorierte (echte bergfex-Seite, Länderindex)
 .\rahmen.exe                   # lauscht auf 0.0.0.0:8765, Daten in .\rahmen-data (RAHMEN_DATA, RAHMEN_LISTEN)
 ```
 
@@ -97,3 +97,12 @@ sind Übersichten mit je einer Zeile pro Bereich; Unterseiten `#/infos/wetter|ur
 `settingsPage()` (eigenes Speichern, zeichnet nach jedem Speichern mit der Antwort des Servers neu).
 `schedule.vacations` gibt es nur noch für alte Daten: `Settings::migrate` macht beim Laden Urlaube daraus.
 Bilder lassen sich auf jede Seite ziehen (mehrere auf einmal). Nach einem Umbau die Seite im Browser neu laden.
+
+## Anmeldung (src/auth.rs, Stand 20.12.2026)
+
+Im WLAN ein Haushaltspasswort (Argon2 in `settings`-Key `auth.password`), über Tailscale nur Passkeys, die man
+zu Hause mit Einmalcode unter Einstellungen › Zugang einrichtet. Rein lokal ohne Tailscale muss immer gehen.
+„WLAN“ = private Absender-IP ohne Weiterleitungs-Header und ohne `.ts.net`-Host. Offen ohne Anmeldung: Seite,
+Symbole, `/api/auth*`, Geräteschnittstelle, `/install`, `/renders`. Neue Daten-Routen gehören in den `ui`-Router
+(hinter `auth::require`). Testinstanzen auf der Datenkopie brauchen beim ersten Aufruf ein eigenes Passwort.
+Nie zwei `db.conn()` gleichzeitig halten (Mutex, hängt den Server auf).
