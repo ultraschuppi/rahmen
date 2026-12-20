@@ -570,8 +570,8 @@ pub fn render_overlay(w: &Weather, path: &Path, crop: Option<Crop>, fit: &str, d
         let bw = lw.max(if w.hours.is_empty() { 300.0 } else { 480.0 }).min(tw * 0.45);
         let bh = 150.0 + weather_extra(w);
         let (ix, iy, iw) = tile(&mut pen, &ink, tw - 36.0 - bw, 36.0, bw, bh);
-        pen.text(true, 50.0, ix, iy + 48.0, ink.black, "Heute");
-        weather_body(&mut pen, &ink, w, ix, iy, iw);
+        let lw = pen.text(true, 50.0, ix, iy + 48.0, ink.black, "Heute");
+        weather_body(&mut pen, &ink, w, ix, iy, iw, lw);
     }
     let idx = render::quantize(&canvas, &t.measured, t.dither != "none");
     render::finish(&idx, disp, t)
@@ -603,31 +603,35 @@ fn marked_line(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, color: [u8; 3]
 /// the second place's line.
 fn weather_extra(w: &Weather) -> f32 {
     (if w.hours.is_empty() { 0.0 } else { 118.0 })
-        + (if w.sun.is_some() { 52.0 } else { 0.0 })
         + (if w.waste.is_some() { 52.0 } else { 0.0 })
         + (if w.away.is_some() { 52.0 } else { 0.0 })
 }
 
-/// Temperature and symbol at the right of the first line (the date goes left of them), the
-/// text line, then the hours strip and the second place, each under a rule.
-fn weather_body(pen: &mut Pen, ink: &Inks, w: &Weather, ix: f32, iy: f32, iw: f32) {
+/// Temperature and symbol at the right of the first line, the sunrise and sunset as a small
+/// stack left of them when there is room (`left` is the width of the caller's title at the
+/// line's left), the text line, then the hours strip and the second place, each under a rule.
+fn weather_body(pen: &mut Pen, ink: &Inks, w: &Weather, ix: f32, iy: f32, iw: f32, left: f32) {
     let t = format!("{}°", w.temp);
     let tw = pen.width(true, 44.0, &t);
     pen.text(true, 44.0, ix + iw - tw, iy + 46.0, ink.black, &t);
-    pen.sky(w.sky, (ix + iw - tw - 78.0) as i32, (iy - 6.0) as i32, 68, ink);
+    let sky_x = ix + iw - tw - 78.0;
+    pen.sky(w.sky, sky_x as i32, (iy - 6.0) as i32, 68, ink);
+    // the day's light, tucked between the title and the symbol: a small sun, the times stacked
+    if let Some((up, down)) = &w.sun {
+        let sw = pen.width(false, 24.0, up).max(pen.width(false, 24.0, down));
+        let x = sky_x - 16.0 - sw;
+        if x - 34.0 >= ix + left + 16.0 {
+            pen.sun((x - 20.0) as i32, (iy + 26.0) as i32, 26, ink);
+            pen.text(false, 24.0, x, iy + 24.0, ink.black, up);
+            pen.text(false, 24.0, x, iy + 50.0, ink.black, down);
+        }
+    }
     pen.text_fit(false, 28.0, ix, iy + 100.0, iw, ink.black, &w.line);
     let mut y = iy + 116.0;
     if !w.hours.is_empty() {
         pen.rect(ix as i32, y as i32, iw as i32, 2, ink.black);
         pen.hours(&w.hours, ix, y + 6.0, iw, ink);
         y += 118.0;
-    }
-    // the day's light
-    if let Some((up, down)) = &w.sun {
-        pen.rect(ix as i32, y as i32, iw as i32, 2, ink.black);
-        pen.sun((ix + 20.0) as i32, (y + 28.0) as i32, 40, ink);
-        pen.text(false, 26.0, ix + 48.0, y + 38.0, ink.black, &format!("{up} – {down}"));
-        y += 52.0;
     }
     // the bins: "Morgen: Restmüll · Wertstoff Mo 5.1.", the first part bold when it is a day's name
     if let Some(t) = &w.waste {
@@ -719,8 +723,8 @@ fn draw_quarter(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u3
     // date and weather, with the next hours underneath
     let th = 150.0 + weather_extra(&d.weather);
     let (ix, iy, iw) = tile(pen, ink, x, y, w, th);
-    pen.text_fit(true, 50.0, ix, iy + 48.0, iw - 150.0, ink.black, &short_date(d.date));
-    weather_body(pen, ink, &d.weather, ix, iy, iw);
+    let dw = pen.text_fit(true, 50.0, ix, iy + 48.0, iw - 150.0, ink.black, &short_date(d.date));
+    weather_body(pen, ink, &d.weather, ix, iy, iw, dw);
     y += th + gap;
 
     // the timetable: today's on a school morning, else the next day's (the afternoon, and a
