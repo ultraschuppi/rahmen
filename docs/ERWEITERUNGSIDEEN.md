@@ -136,3 +136,8 @@ Tims Vorgabe: im WLAN reicht ein Passwort, über Tailscale nur Passkey; Passkeys
   Adresse; das Handy öffnet sie über Tailscale, gibt den Code ein und legt den Passkey an. Liste der Passkeys
   mit Name und letzter Nutzung, einzeln widerrufbar.
 - Prüfen: kommt das Cookie beim Teilen-POST (`/share`) aus der installierten App mit?
+- iPhone-Teilen: Safari kennt kein share_target. Weg: Kurzbefehl (Shortcuts) im Teilen-Menü, der das Bild
+  an `/share` bzw. `/api/photos` schickt, mit eigenem widerrufbarem Geräte-Schlüssel (Kurzbefehle können
+  keine Passkeys). Nach dem Android-Test.
+- Zugriff von unterwegs ohne Tailscale auf jedem Handy: Tailscale Funnel (öffentlich, nur Passkey). Rahmen-Routen
+  sind dafür schon auf WLAN beschränkt (`auth::lan_only`).

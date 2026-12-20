@@ -103,6 +103,7 @@ Bilder lassen sich auf jede Seite ziehen (mehrere auf einmal). Nach einem Umbau 
 Im WLAN ein Haushaltspasswort (Argon2 in `settings`-Key `auth.password`), über Tailscale nur Passkeys, die man
 zu Hause mit Einmalcode unter Einstellungen › Zugang einrichtet. Rein lokal ohne Tailscale muss immer gehen.
 „WLAN“ = private Absender-IP ohne Weiterleitungs-Header und ohne `.ts.net`-Host. Offen ohne Anmeldung: Seite,
-Symbole, `/api/auth*`, Geräteschnittstelle, `/install`, `/renders`. Neue Daten-Routen gehören in den `ui`-Router
+Symbole, `/api/auth*`; nur aus dem WLAN, aber ohne Anmeldung (`auth::lan_only`): Geräteschnittstelle, `/install`,
+`/renders`. Neue Daten-Routen gehören in den `ui`-Router
 (hinter `auth::require`). Passwort am Server neu setzen: `rahmen set-password`. Testinstanzen auf der Datenkopie brauchen beim ersten Aufruf ein eigenes Passwort.
 Nie zwei `db.conn()` gleichzeitig halten (Mutex, hängt den Server auf).

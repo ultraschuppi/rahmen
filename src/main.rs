@@ -84,6 +84,7 @@ pub fn app(state: Shared) -> Router {
         .route("/api/v1/device/{id}/log", post(device::log))
         .route("/renders/{name}", get(device::renders))
         .route("/install/{name}", get(device::install))
+        .route_layer(middleware::from_fn(auth::lan_only))
         .layer(middleware::from_fn(cors));
 
     let ui = Router::new()

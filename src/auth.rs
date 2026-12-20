@@ -250,6 +250,17 @@ pub async fn require(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<So
     }
 }
 
+/// The panel's own routes (device API, /install, /renders): open without sign-in, but only on
+/// the LAN. The panel hangs at home; from outside nobody needs them, and the renders show
+/// family photos and calendar entries.
+pub async fn lan_only(ConnectInfo(addr): ConnectInfo<SocketAddr>, req: Request, next: Next) -> Response {
+    if origin(addr, req.headers()).lan {
+        next.run(req).await
+    } else {
+        err(StatusCode::FORBIDDEN, "Nur im WLAN zu Hause.")
+    }
+}
+
 // -- public endpoints ------------------------------------------------------------------
 
 /// What the sign-in page needs to know.
@@ -876,5 +887,9 @@ mod flow {
         assert_eq!(t.call(true, "GET", "/api/auth/access", Some(&phone), Value::Null).await.0, 401);
         // the panel's routes stay open
         assert_ne!(t.call(false, "GET", "/install/sssp_config.xml", None, Value::Null).await.0, 401);
+        // ... but only at home: from outside, even signed in with a passkey, they are closed
+        assert_eq!(t.call(true, "GET", "/install/sssp_config.xml", Some(&phone), Value::Null).await.0, 403);
+        assert_eq!(t.call(true, "GET", "/renders/x.png", None, Value::Null).await.0, 403);
+        assert_eq!(t.call(true, "POST", "/api/v1/device/discover", None, json!({})).await.0, 403);
     }
 }
