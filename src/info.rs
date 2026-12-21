@@ -27,7 +27,7 @@ static REGULAR: &[u8] = include_bytes!("../fonts/FiraSans-Regular.ttf");
 static BOLD: &[u8] = include_bytes!("../fonts/FiraSans-Bold.ttf");
 
 /// Bump when the placeholder data or the drawing changes, so cached renders are redone.
-pub const VERSION: u32 = 15;
+pub const VERSION: u32 = 16;
 
 /// Where the information goes: a 640 px column of tiles beside a 4:3 photo. The one layout
 /// there is; whether a picture gets it at all is `layout_for`'s answer.
@@ -652,7 +652,7 @@ impl<'a> Pen<'a> {
             return;
         }
         let col = w / hours.len() as f32;
-        let icon = (col * 0.5).min(44.0) as i32;
+        let icon = (col * 0.5).min(40.0) as i32;
         for (i, h) in hours.iter().enumerate() {
             let cx = x + col * (i as f32 + 0.5);
             let label = format!("{} Uhr", h.hour);
@@ -661,7 +661,7 @@ impl<'a> Pen<'a> {
             self.sky(h.sky, (cx - icon as f32 / 2.0) as i32, (y + 26.0) as i32, icon, ink);
             let t = format!("{}°", h.temp);
             let tw = self.width(true, 26.0, &t);
-            self.text(true, 26.0, cx - tw / 2.0, y + 32.0 + icon as f32 + 28.0, ink.black, &t);
+            self.text(true, 26.0, cx - tw / 2.0, y + 26.0 + icon as f32 + 26.0, ink.black, &t);
         }
     }
 
@@ -809,9 +809,26 @@ fn tile(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, h: f32) -> (f32, f32,
     (x + 24.0, y + 24.0, w - 48.0)
 }
 
+/// Height of a tile's title line from the inner top; without a title the first line starts
+/// a little higher (`NO_TITLE_H`).
+const TITLE_H: f32 = 50.0;
+const NO_TITLE_H: f32 = -8.0;
+
 fn tile_title(pen: &mut Pen, ink: &Inks, x: f32, y: f32, title: &str) -> f32 {
     pen.text(true, 32.0, x, y + 30.0, ink.black, title);
-    y + 58.0
+    y + TITLE_H
+}
+
+/// A title when there is one, else nothing: the tiles show what they are without one.
+fn tile_head(pen: &mut Pen, ink: &Inks, x: f32, y: f32, title: Option<&str>) -> f32 {
+    match title {
+        Some(t) => tile_title(pen, ink, x, y, t),
+        None => y + NO_TITLE_H,
+    }
+}
+
+fn head_h(title: Option<&str>) -> f32 {
+    if title.is_some() { TITLE_H } else { NO_TITLE_H }
 }
 
 /// One line with a coloured bar: "Mia · 3. Stunde entfällt".
@@ -824,8 +841,11 @@ fn marked_line(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, color: [u8; 3]
 
 /// What the weather adds below its first 150 px: the hours strip, the sun and bins line,
 /// the second place's line.
+/// Height of the hours strip under the weather, rule included.
+const HOURS_H: f32 = 104.0;
+
 fn weather_extra(w: &Weather) -> f32 {
-    (if w.hours.is_empty() { 0.0 } else { 118.0 })
+    (if w.hours.is_empty() { 0.0 } else { HOURS_H })
         + (if w.waste.is_some() { 52.0 } else { 0.0 })
         + (if w.away.is_some() { 52.0 } else { 0.0 })
         + 80.0 * w.ski.len() as f32
@@ -856,7 +876,7 @@ fn weather_body(pen: &mut Pen, ink: &Inks, w: &Weather, ix: f32, iy: f32, iw: f3
     if !w.hours.is_empty() {
         pen.rect(ix as i32, y as i32, iw as i32, 2, ink.black);
         pen.hours(&w.hours, ix, y + 6.0, iw, ink);
-        y += 118.0;
+        y += HOURS_H;
     }
     // the bins: "Morgen: Restmüll · Wertstoff Mo 5.1.", the first part bold when it is a day's name
     if let Some(t) = &w.waste {
@@ -954,7 +974,7 @@ const DENSE: [Dense; 4] = [
     Dense { gap: 12.0, note_lines: 1, block: 0.82, homework: 1, hours: false, trip: 0 },
 ];
 
-fn timetable_tile(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, title: &str, d: &DayData, weather: bool, dn: Dense) -> f32 {
+fn timetable_tile(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, title: Option<&str>, d: &DayData, dn: Dense) -> f32 {
     let bh = 52.0 * dn.block;
     let school = d.kids.iter().any(|k| !k.lessons.is_empty());
     let rows: Vec<&Kid> = if school { d.kids.iter().collect() } else { vec![] };
@@ -971,16 +991,10 @@ fn timetable_tile(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, title: &str
             NAME_H + bh + 18.0 + note_h(&notes[i])
         }
     };
-    let extra = if weather { 44.0 } else { 0.0 };
     let body: f32 = if rows.is_empty() { 44.0 } else { rows.iter().enumerate().map(|(i, k)| row_h(i, k)).sum() };
-    let h = 58.0 + extra + body + 48.0;
+    let h = head_h(title) + body + 48.0;
     let (ix, iy, iw) = tile(pen, ink, x, y, w, h);
-    let mut ty = tile_title(pen, ink, ix, iy, title);
-    if weather {
-        let t = format!("{}° {}", d.weather.temp, d.weather.line);
-        pen.text_fit(false, 28.0, ix, ty + 30.0, iw, ink.black, &t);
-        ty += 44.0;
-    }
+    let mut ty = tile_head(pen, ink, ix, iy, title);
     if rows.is_empty() {
         pen.text(false, 28.0, ix, ty + 34.0, ink.black, "schulfrei");
         return y + h;
@@ -1012,7 +1026,7 @@ struct Line([u8; 3], String, String);
 const LINE_H: f32 = 44.0;
 const HEAD_H: f32 = 40.0;
 /// A tile's title and bottom margin.
-const TILE_FRAME: f32 = 58.0 + 36.0;
+const TILE_FRAME: f32 = NO_TITLE_H + 36.0;
 
 /// The calendar tile: sections ("Heute", "Morgen, Mo 21.12.", "Die nächsten Tage"), each with
 /// its lines. When the space is short every section keeps at least one line and the rest is
@@ -1022,13 +1036,13 @@ const TILE_FRAME: f32 = 58.0 + 36.0;
 /// Height of the calendar with one line in each of `n` sections (`flagged` of them always
 /// carry their heading).
 fn cal_min_h(n: usize, flagged: usize) -> f32 {
-    TILE_FRAME + n.max(1) as f32 * LINE_H + if n > 1 { n as f32 * HEAD_H } else { flagged as f32 * HEAD_H }
+    TILE_FRAME + n.max(1) as f32 * LINE_H + if n > 1 { n as f32 * HEAD_H } else { flagged.min(1) as f32 * HEAD_H }
 }
 
-fn sections_tile(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, title: &str, sections: Vec<(String, Vec<Line>, bool)>, drop: &[&str], max_h: f32) -> f32 {
+fn sections_tile(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, sections: Vec<(String, Vec<Line>, bool)>, drop: &[&str], max_h: f32) -> f32 {
     let mut sections: Vec<(String, Vec<Line>, bool)> = sections.into_iter().filter(|s| !s.1.is_empty()).collect();
     // too little room for a line of each: sections go in the order of `drop` (by heading start)
-    let min_h = |v: &[(String, Vec<Line>, bool)]| cal_min_h(v.len(), v.iter().filter(|s| s.2).count());
+    let min_h = |v: &[(String, Vec<Line>, bool)]| cal_min_h(v.len(), v.iter().filter(|s| s.2 || s.0.starts_with("Morgen")).count());
     for name in drop {
         if sections.len() <= 1 || min_h(&sections) <= max_h {
             break;
@@ -1036,9 +1050,8 @@ fn sections_tile(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, title: &str,
         sections.retain(|s| !s.0.starts_with(name));
     }
     // only tomorrow's left: say so in the title
-    let title = if sections.len() == 1 && !sections[0].2 && sections[0].0.starts_with("Morgen") { "Kalender morgen" } else { title };
     let many = sections.len() > 1;
-    let head = |s: &(String, Vec<Line>, bool)| many || s.2;
+    let head = |s: &(String, Vec<Line>, bool)| many || s.2 || s.0.starts_with("Morgen");
     let heads = sections.iter().filter(|s| head(s)).count() as f32;
     let total: usize = sections.iter().map(|s| s.1.len()).sum();
     let budget = (((max_h - TILE_FRAME - heads * HEAD_H) / LINE_H).floor().max(sections.len() as f32)) as usize;
@@ -1068,7 +1081,7 @@ fn sections_tile(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, title: &str,
         return y;
     }
     let (ix, iy, iw) = tile(pen, ink, x, y, w, h);
-    let mut ty = tile_title(pen, ink, ix, iy, title);
+    let mut ty = iy + NO_TITLE_H;
     if sections.is_empty() {
         pen.text(false, 28.0, ix, ty + 34.0, ink.black, "keine Termine");
     }
@@ -1110,15 +1123,9 @@ fn timetable_two(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, today: &DayD
             NAME_H + 2.0 * rs + 8.0 + notes[i].as_ref().map_or(0.0, |(_, l)| 6.0 + 30.0 * l.len() as f32)
         }
     };
-    let weather_line = tomorrow;
-    let h = 58.0 + if weather_line { 44.0 } else { 0.0 } + rows.iter().enumerate().map(|(i, r)| row_h(i, r)).sum::<f32>() + 36.0;
+    let h = NO_TITLE_H + rows.iter().enumerate().map(|(i, r)| row_h(i, r)).sum::<f32>() + 36.0;
     let (ix, iy, iw) = tile(pen, ink, x, y, w, h);
-    let mut ty = tile_title(pen, ink, ix, iy, "Stundenplan");
-    if weather_line {
-        let t = format!("morgen {}° {}", next.weather.temp, next.weather.line);
-        pen.text_fit(false, 28.0, ix, ty + 30.0, iw, ink.black, &t);
-        ty += 44.0;
-    }
+    let mut ty = iy + NO_TITLE_H;
     for (i, r) in rows.iter().enumerate() {
         let (t, n) = r;
         let nl = n.map(|n| !n.lessons.is_empty()).unwrap_or(false);
@@ -1180,6 +1187,12 @@ fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u32)
     let bottom = ry + rh - pad - if d.weather.battery.is_some() { 30.0 } else { 0.0 };
     let mut y = ry + pad;
     let morning = !d.afternoon;
+    // afternoon: tomorrow's weather rides along in the weather line, not in a row of its own
+    if !morning && !d.evening {
+        if let Some(t) = d.tomorrow.as_deref() {
+            weather.line = format!("{} · morgen {}° {}", weather.line, t.weather.temp, t.weather.line);
+        }
+    }
     let school = d.kids.iter().any(|k| !k.lessons.is_empty());
 
     // date and weather, with the next hours underneath
@@ -1208,19 +1221,19 @@ fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u32)
             }
             _ => ("Heute".into(), d),
         };
-        let with_weather = !morning && !d.evening && Some(src.date) == tomorrow.map(|t| t.date);
-        y = timetable_tile(pen, ink, x, y, w, &title, src, with_weather, dn) + gap;
+        // a plain "Stundenplan" says nothing the blocks do not: only a day gets a title
+        let title = Some(title.as_str()).filter(|t| *t != "Stundenplan" && *t != "Heute");
+        y = timetable_tile(pen, ink, x, y, w, title, src, dn) + gap;
     }
 
     if !morning {
         let hw: Vec<(&str, &str)> = d.kids.iter().flat_map(|k| k.homework.iter().map(move |h| (k.name.as_str(), h.as_str()))).collect();
-        // tight: the first few, the rest counted in the title
+        // tight: the first few, then one line with how many more
         let more = hw.len().saturating_sub(dn.homework);
         let hw: Vec<(&str, &str)> = hw.into_iter().take(dn.homework).collect();
-        let h = 58.0 + hw.len().max(1) as f32 * 44.0 + 36.0;
+        let h = NO_TITLE_H + (hw.len().max(1) + (more > 0) as usize) as f32 * 44.0 + 36.0;
         let (ix, iy, iw) = tile(pen, ink, x, y, w, h);
-        let head = if more > 0 { format!("Hausaufgaben · {more} weitere") } else { "Hausaufgaben".into() };
-        let mut ty = tile_title(pen, ink, ix, iy, &head);
+        let mut ty = iy + NO_TITLE_H;
         if hw.is_empty() {
             pen.text(false, 28.0, ix, ty + 34.0, ink.black, "keine");
         }
@@ -1229,6 +1242,9 @@ fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u32)
             let nw = pen.text(true, 28.0, ix + 36.0, ty + 34.0, ink.black, name) + 10.0;
             pen.text_fit(false, 28.0, ix + 36.0 + nw, ty + 34.0, iw - 36.0 - nw, ink.black, text);
             ty += 44.0;
+        }
+        if more > 0 {
+            pen.text(false, 26.0, ix + 36.0, ty + 34.0, ink.black, &format!("+ {more} weitere"));
         }
         y += h + gap;
     }
@@ -1244,17 +1260,17 @@ fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u32)
     }
     let spans: Vec<Line> = d.spans.iter().map(|s| Line(ink.green, s.who.clone(), format!("{} · {}", s.text, s.when(d.date)))).collect();
     sections.push(("Die nächsten Tage".into(), spans, true));
-    // one section alone: its name is the title
     let filled: Vec<&(String, Vec<Line>, bool)> = sections.iter().filter(|s| !s.1.is_empty()).collect();
-    let title = match filled.as_slice() {
-        [s] if !s.2 && !morning && s.0 != "Heute" => "Kalender morgen".to_string(),
-        _ => "Kalender".to_string(),
-    };
     // short of room: in the afternoon today's go first (mostly over), then the multi-day ones;
     // tomorrow's stay
     let drop: &[&str] = if morning || d.evening { &["Die nächsten Tage"] } else { &["Heute", "Die nächsten Tage"] };
-    let fits = cal_min_h(filled.len(), filled.iter().filter(|s| s.2).count()) <= bottom - y;
-    sections_tile(pen, ink, x, y, w, &title, sections, drop, bottom - y);
+    // the calendar should show two or three entries, not just one line per section
+    let n = filled.len();
+    let entries: usize = filled.iter().map(|s| s.1.len()).sum();
+    let want = entries.min(3).max(n);
+    let heads = if n > 1 { n } else { filled.iter().filter(|s| s.2 || s.0.starts_with("Morgen")).count() };
+    let fits = TILE_FRAME + want.max(1) as f32 * LINE_H + heads as f32 * HEAD_H <= bottom - y;
+    sections_tile(pen, ink, x, y, w, sections, drop, bottom - y);
     if let Some(p) = d.weather.battery {
         battery(pen, ink, x + w - 4.0, bottom + 8.0, p);
     }
@@ -1302,6 +1318,11 @@ mod preview {
         for afternoon in [false, true] {
             let mut d = placeholder(date, afternoon, true);
             long(&mut d.kids[0]);
+            d.kids[0].homework = vec!["Mathe S. 112 Nr. 4–9".into(), "Bio Referat vorbereiten".into()];
+            if let Some(t) = d.tomorrow.as_mut() {
+                t.events.push(Event { time: "15:30".into(), text: "Elterngespräch Schule".into() });
+                t.events.push(Event { time: "19:00".into(), text: "Chorprobe".into() });
+            }
             for k in d.kids.iter_mut().chain(d.next_school.iter_mut().flat_map(|n| n.kids.iter_mut())).chain(d.tomorrow.iter_mut().flat_map(|n| n.kids.iter_mut())) {
                 if k.name == "Ben" {
                     k.name = "Maximilian".into();
