@@ -158,7 +158,9 @@ All of it is optional and set up in the web app under **Info**:
 - **Ski resorts**: search by name (snow reports from bergfex for Austria, Germany, Switzerland,
   South Tyrol, Italy and France).
 - **Holidays**: name, dates, destination and resorts; the countdown shows up beside the weather,
-  the weather and snow at the destination from two weeks before.
+  the weather and snow at the destination from two weeks before, by the sea also the water
+  temperature (Open-Meteo Marine). Reminders per holiday ("buy ski passes", 7 days before) appear
+  in the tile from their day until departure; tick them off in the web app.
 - **School (WebUntis)**: one login per child. Timetables, changes and homework. Schools decide what
   students may see; some only release the next school day. If WebUntis has an outage or turns
   connections away (see status.untis.com), the web app says so; your login is fine then, try later.

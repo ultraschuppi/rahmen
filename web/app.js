@@ -222,6 +222,7 @@ routes.jetzt = async () => {
     ${nextCard}
     ${s.trip ? `<a class="card tight" href="#/infos/urlaube" style="text-decoration:none;color:inherit">
       <div class="spread"><b>${esc(s.trip.title)}</b><b style="color:var(--accent)">${esc(s.trip.when)}</b></div>
+      ${(s.trip.todo || []).map((x) => `<div class="small"><b>☐ ${esc(x)}</b></div>`).join('')}
       ${s.trip.weather ? `<div class="small muted">${esc(s.trip.weather[1])}</div>` : ''}
       ${(s.trip.ski || []).map(([n, l]) => `<div class="small"><b>${esc(n)}</b> <span class="muted">${esc(l)}</span></div>`).join('')}</a>` : ''}
     ${setup}
@@ -1121,13 +1122,20 @@ infoPages.urlaube = () => {
       <div class="list small">${(trip.ski || []).length ? trip.ski.map((r, j) => `<div class="spread"><b>${esc(r.name)}</b><button class="small" data-tsdel="${i}" data-j="${j}">${t('remove', 'entfernen')}</button></div>`).join('') : `<span class="muted">${t('none', 'keins')}</span>`}</div>
       <div class="row"><input type="text" class="grow" data-tsq="${i}" placeholder="${t('Search a ski resort, e.g. Sölden', 'Skigebiet suchen, z. B. Sölden')}"><button data-tsgo="${i}">${t('Search', 'Suchen')}</button></div>
       <div class="list small">${skiHits(tripSki[i] || [], 'data-tspick', i)}</div>
+      <div class="small">${t('Reminders (shown in the tile from the given day until departure):', 'Erinnerungen (stehen ab dem Tag in der Kachel, bis es losgeht):')}</div>
+      ${(trip.reminders || []).map((r, j) => `<div class="row">
+        <input type="checkbox" data-rdone="${i}" data-j="${j}" ${r.done ? 'checked' : ''} aria-label="${t('Done', 'Erledigt')}">
+        <input type="text" class="grow" data-rt="${i}" data-j="${j}" value="${esc(r.text)}" placeholder="${t('e.g. Buy ski passes', 'z. B. Skipässe kaufen')}" ${r.done ? 'style="text-decoration:line-through"' : ''}>
+        <input type="number" min="0" max="365" style="width:4.5em" data-rd="${i}" data-j="${j}" value="${Number(r.days) || 0}" aria-label="${t('Days before', 'Tage vorher')}"><span class="small muted">${t('days before', 'Tage vorher')}</span>
+        <button class="icon" data-rdel="${i}" data-j="${j}" aria-label="${t('Remove', 'Entfernen')}">✕</button></div>`).join('')}
+      <div><button class="small" data-radd="${i}">${t('＋ Reminder', '＋ Erinnerung')}</button></div>
     </section>`;
   };
   // snow report rows: key "ski-…", label "<snow report, translated> · <short resort name>"
   const shortName = (r) => r.name.split(' - ')[0].split(' / ')[0].trim();
   return infoPage({
     title: t('Vacations', 'Urlaube'), status: (x, { s }) => x.key.startsWith('trip-') || (x.key.startsWith('ski-') && s.info.trips.some((trip) => (trip.ski || []).some((r) => x.label.split(' · ').pop() === shortName(r)))),
-    intro: t('The current or next vacation appears in the weather tile with a countdown, the weather at the destination (for the day you arrive, once the 16-day forecast reaches it) and the snow report of its ski resorts.', 'Der laufende oder nächste Urlaub steht mit Countdown, dem Wetter am Ziel (für den Anreisetag, sobald die 16-Tage-Vorhersage ihn erreicht) und dem Schneebericht seiner Skigebiete in der Wetterkachel.'),
+    intro: t('The current or next vacation appears in the weather tile with a countdown, the weather at the destination (for the day you arrive, once the 16-day forecast reaches it) and the snow report of its ski resorts. By the sea the water temperature comes along; reminders show up when they are due.', 'Der laufende oder nächste Urlaub steht mit Countdown, dem Wetter am Ziel (für den Anreisetag, sobald die 16-Tage-Vorhersage ihn erreicht) und dem Schneebericht seiner Skigebiete in der Wetterkachel. Am Meer kommt die Wassertemperatur dazu; Erinnerungen erscheinen, wenn sie fällig sind.'),
     body: ({ s }) => {
       const trips = s.info.trips;
       const idx = trips.map((_trip, i) => i);
@@ -1139,7 +1147,7 @@ infoPages.urlaube = () => {
     },
     wire: (ctx) => {
       const trips = ctx.s.info.trips;
-      $('#tadd').onclick = () => { trips.push({ name: '', from: today, to: today, place: '', lat: 0, lon: 0, ski: [], weekend: true }); ctx.redraw(); };
+      $('#tadd').onclick = () => { trips.push({ name: '', from: today, to: today, place: '', lat: 0, lon: 0, ski: [], weekend: true, reminders: [] }); ctx.redraw(); };
       $$('[data-tdel]').forEach((b) => b.onclick = () => { if (confirm(t('Remove this vacation?', 'Diesen Urlaub entfernen?'))) { trips.splice(b.dataset.tdel, 1); for (const k of [tripPlaces, tripSki]) Object.keys(k).forEach((x) => delete k[x]); ctx.redraw(); } });
       $$('[data-t]').forEach((i) => i.onchange = () => {
         const trip = trips[i.dataset.i];
@@ -1170,6 +1178,12 @@ infoPages.urlaube = () => {
         delete tripSki[i]; ctx.redraw();
       });
       $$('[data-tsdel]').forEach((b) => b.onclick = () => { trips[b.dataset.tsdel].ski.splice(b.dataset.j, 1); ctx.redraw(); });
+      const rem = (el, attr) => trips[el.dataset[attr]].reminders[el.dataset.j];
+      $$('[data-radd]').forEach((b) => b.onclick = () => { const trip = trips[b.dataset.radd]; (trip.reminders = trip.reminders || []).push({ text: '', days: 7, done: false }); ctx.redraw(); });
+      $$('[data-rdel]').forEach((b) => b.onclick = () => { trips[b.dataset.rdel].reminders.splice(b.dataset.j, 1); ctx.redraw(); });
+      $$('[data-rt]').forEach((i) => i.onchange = () => { rem(i, 'rt').text = i.value.trim(); ctx.touch(); });
+      $$('[data-rd]').forEach((i) => i.onchange = () => { rem(i, 'rd').days = Math.max(0, Math.round(Number(i.value) || 0)); ctx.touch(); });
+      $$('[data-rdone]').forEach((c) => c.onchange = () => { rem(c, 'rdone').done = c.checked; ctx.redraw(); });
     },
   });
 };

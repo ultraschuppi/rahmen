@@ -355,12 +355,25 @@ pub struct Trip {
     pub ski: Vec<SkiResort>,
     /// Its days use the weekend plan (the schedule's slots, the programme's badge).
     pub weekend: bool,
+    /// Things to do before it ("buy ski passes" a week before), shown in the tile when due.
+    pub reminders: Vec<Reminder>,
 }
 
 impl Default for Trip {
     fn default() -> Self {
-        Trip { name: String::new(), from: String::new(), to: String::new(), place: String::new(), lat: 0.0, lon: 0.0, ski: vec![], weekend: true }
+        Trip { name: String::new(), from: String::new(), to: String::new(), place: String::new(), lat: 0.0, lon: 0.0, ski: vec![], weekend: true, reminders: vec![] }
     }
+}
+
+/// A thing to do before a holiday: shown from `days` before its first day until that day,
+/// unless ticked off in the web app.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Reminder {
+    pub text: String,
+    /// Days before the first day from which it shows.
+    pub days: i64,
+    pub done: bool,
 }
 
 impl Trip {
@@ -376,6 +389,16 @@ impl Trip {
         let f = chrono::NaiveDate::parse_from_str(&self.from, "%Y-%m-%d").ok()?;
         let t = chrono::NaiveDate::parse_from_str(&self.to, "%Y-%m-%d").ok().filter(|t| *t >= f).unwrap_or(f);
         Some((f, t))
+    }
+    /// The reminders due on `date`: from their day on until the first day, not ticked off.
+    pub fn due_reminders(&self, date: chrono::NaiveDate) -> Vec<String> {
+        let Some((from, _)) = self.dates() else { return vec![] };
+        self.reminders
+            .iter()
+            .filter(|r| !r.done && !r.text.trim().is_empty())
+            .filter(|r| from - chrono::Duration::days(r.days.max(0)) <= date && date <= from)
+            .map(|r| r.text.trim().to_string())
+            .collect()
     }
     /// What the tile calls it: the name, else the place without its region.
     pub fn title(&self) -> String {
