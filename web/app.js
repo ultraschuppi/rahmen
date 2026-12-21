@@ -1,19 +1,34 @@
 'use strict';
-// Bilderrahmen web app: plain JavaScript, no build step. Served by the rahmen binary.
+// rahmen web app: plain JavaScript, no build step. Served by the rahmen binary.
+
+// Language: an explicit choice on this device (localStorage 'lang'), else the first of the
+// browser's languages that we have, else English. t('English', 'Deutsch') picks the text.
+const LANG = (localStorage.getItem('lang') || ((navigator.languages || [navigator.language]).find((l) => /^(de|en)/i.test(l || '')) || 'en')).slice(0, 2).toLowerCase() === 'de' ? 'de' : 'en';
+const t = (en, de) => (LANG === 'de' ? de : en);
+const LOCALE = LANG === 'de' ? 'de-DE' : 'en-GB';
+document.documentElement.lang = LANG;
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const view = $('#view');
 
+// static texts of index.html (title, tab bar)
+document.title = t('Photo frame', 'Bilderrahmen');
+$('nav.tabs').setAttribute('aria-label', t('Sections', 'Bereiche'));
+{
+  const tabNames = { jetzt: t('Now', 'Jetzt'), programm: t('Schedule', 'Programm'), bilder: t('Pictures', 'Bilder'), infos: t('Info', 'Infos'), einstellungen: t('Settings', 'Einstellungen') };
+  $$('.tabs a').forEach((a) => { const l = $('.label', a); if (l && tabNames[a.dataset.tab]) l.textContent = tabNames[a.dataset.tab]; });
+}
+
 async function api(path, opts = {}) {
-  const o = { ...opts, headers: { ...(opts.headers || {}) } };
+  const o = { ...opts, headers: { 'x-lang': LANG, ...(opts.headers || {}) } };
   if (o.json !== undefined) { o.body = JSON.stringify(o.json); o.headers['content-type'] = 'application/json'; delete o.json; }
   const r = await fetch(path, o);
   const ct = r.headers.get('content-type') || '';
   const data = ct.includes('json') ? await r.json() : null;
-  if (r.status === 401 && !path.startsWith('/api/auth')) { needLogin(); throw new Error('Bitte anmelden.'); }
-  if (!r.ok) throw new Error((data && data.error) || `Fehler ${r.status}`);
+  if (r.status === 401 && !path.startsWith('/api/auth')) { needLogin(); throw new Error(t('Please sign in.', 'Bitte anmelden.')); }
+  if (!r.ok) throw new Error((data && data.error) || t(`Error ${r.status}`, `Fehler ${r.status}`));
   return data;
 }
 
@@ -34,24 +49,27 @@ function sheet(html, onOpen) {
 }
 function closeSheet() { $('#sheet').hidden = true; $('.sheet-card').innerHTML = ''; }
 
-const fmtTime = (ts) => new Date(ts * 1000).toLocaleTimeString('de-DE', { hour: '2-digit', minute: '2-digit' });
+const fmtTime = (ts) => new Date(ts * 1000).toLocaleTimeString(LOCALE, { hour: '2-digit', minute: '2-digit' });
 const fmtDay = (ts) => {
   const d = new Date(ts * 1000), today = new Date();
   const diff = Math.round((new Date(d.toDateString()) - new Date(today.toDateString())) / 86400000);
-  if (diff === 0) return 'heute';
-  if (diff === 1) return 'morgen';
-  if (diff === -1) return 'gestern';
-  return d.toLocaleDateString('de-DE', { weekday: 'short', day: 'numeric', month: 'numeric' });
+  if (diff === 0) return t('today', 'heute');
+  if (diff === 1) return t('tomorrow', 'morgen');
+  if (diff === -1) return t('yesterday', 'gestern');
+  return d.toLocaleDateString(LOCALE, { weekday: 'short', day: 'numeric', month: 'numeric' });
 };
 const when = (ts) => `${fmtDay(ts)} ${fmtTime(ts)}`;
 const localDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 function ago(ts) {
   const s = Date.now() / 1000 - ts;
-  if (s < 90) return 'gerade eben';
-  if (s < 3600) return `vor ${Math.round(s / 60)} Min.`;
-  if (s < 86400) return `vor ${Math.round(s / 3600)} Std.`;
-  return `vor ${Math.round(s / 86400)} Tagen`;
+  if (s < 90) return t('just now', 'gerade eben');
+  if (s < 3600) return t(`${Math.round(s / 60)} min ago`, `vor ${Math.round(s / 60)} Min.`);
+  if (s < 86400) return t(`${Math.round(s / 3600)} h ago`, `vor ${Math.round(s / 3600)} Std.`);
+  const n = Math.round(s / 86400);
+  return t(`${n} ${n === 1 ? 'day' : 'days'} ago`, `vor ${n} Tagen`);
 }
+/** "1 picture" / "3 pictures" */
+const nPics = (n) => t(`${n} ${n === 1 ? 'picture' : 'pictures'}`, `${n} ${n === 1 ? 'Bild' : 'Bilder'}`);
 
 function batteryIcon(pct) {
   const w = Math.max(1, Math.round(12 * (pct ?? 0) / 100));
@@ -76,7 +94,7 @@ uploadInput.addEventListener('change', () => uploadFiles([...uploadInput.files])
     if (!isFiles(e)) return;
     e.preventDefault(); depth = 0; show(false);
     const files = [...e.dataTransfer.files].filter((f) => f.type.startsWith('image/') || /\.(jpe?g|png|heic|heif|webp|gif|tiff?)$/i.test(f.name));
-    if (files.length) uploadFiles(files); else toast('Keine Bilder dabei.');
+    if (files.length) uploadFiles(files); else toast(t('No pictures in there.', 'Keine Bilder dabei.'));
   });
 }
 
@@ -84,12 +102,12 @@ async function uploadFiles(files) {
   if (!files.length) return;
   // the first upload on this device asks once who is adding (shown with the pictures)
   if (localStorage.getItem('rahmen.who') === null) {
-    const who = prompt('Wer bist du? Steht bei deinen Bildern (leer lassen geht auch).', '');
+    const who = prompt(t('Who are you? Shown with your pictures (you can leave it empty).', 'Wer bist du? Steht bei deinen Bildern (leer lassen geht auch).'), '');
     localStorage.setItem('rahmen.who', (who || '').trim());
   }
   const by = localStorage.getItem('rahmen.who') || '';
   let added = [], existing = 0, errors = [];
-  toast(`Lade ${files.length} ${files.length === 1 ? 'Bild' : 'Bilder'} hoch …`, 60000);
+  toast(t(`Uploading ${nPics(files.length)} …`, `Lade ${nPics(files.length)} hoch …`), 60000);
   // a few at a time: phones send big photos and the Pi is small
   for (let i = 0; i < files.length; i += 4) {
     const fd = new FormData();
@@ -99,7 +117,7 @@ async function uploadFiles(files) {
       const r = await api('/api/photos', { method: 'POST', body: fd });
       added = added.concat(r.added); existing += (r.existing || []).length; errors = errors.concat(r.errors);
     } catch (e) { errors.push(e.message); }
-    toast(`${Math.min(i + 4, files.length)} von ${files.length} hochgeladen …`, 60000);
+    toast(t(`${Math.min(i + 4, files.length)} of ${files.length} uploaded …`, `${Math.min(i + 4, files.length)} von ${files.length} hochgeladen …`), 60000);
   }
   toast(uploadSummary(added.length, existing, errors.length) + (errors.length ? `: ${errors[0]}` : ''), 5000);
   // new pictures go straight to their cutout suggestions
@@ -109,9 +127,9 @@ async function uploadFiles(files) {
 
 /** "3 Bilder hinzugefügt, 1 schon vorhanden, 2 nicht" */
 function uploadSummary(added, existing, failed) {
-  const parts = [`${added} ${added === 1 ? 'Bild' : 'Bilder'} hinzugefügt`];
-  if (existing) parts.push(`${existing} schon vorhanden`);
-  if (failed) parts.push(`${failed} nicht`);
+  const parts = [t(`${nPics(added)} added`, `${nPics(added)} hinzugefügt`)];
+  if (existing) parts.push(t(`${existing} already there`, `${existing} schon vorhanden`));
+  if (failed) parts.push(t(`${failed} failed`, `${failed} nicht`));
   return parts.join(', ');
 }
 
@@ -124,7 +142,7 @@ async function route() {
   const [name, arg] = pathPart.split('/');
   const params = new URLSearchParams(query || '');
   document.body.classList.toggle('locked', name === 'anmelden');
-  const tab = { bild: 'bilder', ausschnitte: 'bilder', zugang: 'einstellungen', zeitplan: 'einstellungen', rahmen: 'einstellungen', farben: 'einstellungen', app: 'einstellungen', version: 'einstellungen', protokoll: 'einstellungen' }[name] || name;
+  const tab = { bild: 'bilder', ausschnitte: 'bilder', zugang: 'einstellungen', sprache: 'einstellungen', zeitplan: 'einstellungen', rahmen: 'einstellungen', farben: 'einstellungen', app: 'einstellungen', version: 'einstellungen', protokoll: 'einstellungen' }[name] || name;
   $$('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
   const fn = routes[name] || routes.jetzt;
   const key = hash;
@@ -140,40 +158,40 @@ routes.jetzt = async () => {
   const s = await api('/api/state');
   const portrait = s.portrait;
   const panel = s.panel;
-  const today = new Date().toLocaleDateString('de-DE', { weekday: 'long', day: 'numeric', month: 'long' });
+  const today = new Date().toLocaleDateString(LOCALE, { weekday: 'long', day: 'numeric', month: 'long' });
   const batt = panel && panel.battery != null
     ? `<span class="pill">${batteryIcon(panel.battery)} ${Math.round(panel.battery)} %</span>` : '';
 
   const cur = s.current;
-  const curImg = s.test_pattern ? '<img src="/test-pattern" alt="Testbild">'
-    : cur && cur.preview ? `<img src="${cur.preview}" alt="Aktuelles Bild auf dem Rahmen">`
+  const curImg = s.test_pattern ? `<img src="/test-pattern" alt="${t('Test pattern', 'Testbild')}">`
+    : cur && cur.preview ? `<img src="${cur.preview}" alt="${t('Current picture on the frame', 'Aktuelles Bild auf dem Rahmen')}">`
     : cur && cur.photo ? `<img src="${cur.photo.thumb}" alt="">`
-    : `<div class="empty">${s.photos.pool ? 'Wird vorbereitet …' : 'Noch keine Bilder. Füge welche hinzu.'}</div>`;
-  const shownSince = cur ? (cur.served ? `seit ${cur.time} · ${esc(cur.day)}` : `ab ${cur.time} · ${esc(cur.day)}`) : '';
+    : `<div class="empty">${s.photos.pool ? t('Getting ready …', 'Wird vorbereitet …') : t('No pictures yet. Add some.', 'Noch keine Bilder. Füge welche hinzu.')}</div>`;
+  const shownSince = cur ? (cur.served ? t(`since ${cur.time} · ${esc(cur.day)}`, `seit ${cur.time} · ${esc(cur.day)}`) : t(`from ${cur.time} · ${esc(cur.day)}`, `ab ${cur.time} · ${esc(cur.day)}`)) : '';
 
   let pending = '';
   for (const d of s.pending) {
-    pending += `<div class="warn stack"><div><b>Ein Rahmen meldet sich</b><br><span class="small">${esc(d.device_id)} · ${esc(d.mac || '')} · ${ago(d.last_seen)}</span></div>
-      <div class="row"><button class="primary" data-approve="${esc(d.device_id)}">Verbinden</button></div></div>`;
+    pending += `<div class="warn stack"><div><b>${t('A frame is calling in', 'Ein Rahmen meldet sich')}</b><br><span class="small">${esc(d.device_id)} · ${esc(d.mac || '')} · ${ago(d.last_seen)}</span></div>
+      <div class="row"><button class="primary" data-approve="${esc(d.device_id)}">${t('Connect', 'Verbinden')}</button></div></div>`;
   }
   let setup = '';
   if (!panel && !s.pending.length) {
     setup = `<a class="card tight" href="#/rahmen" style="text-decoration:none;color:inherit">
-      <div class="spread"><div><b>Noch kein Rahmen verbunden</b><div class="small muted">So richtest du ihn ein</div></div><span aria-hidden="true">›</span></div></a>`;
+      <div class="spread"><div><b>${t('No frame connected yet', 'Noch kein Rahmen verbunden')}</b><div class="small muted">${t('How to set it up', 'So richtest du ihn ein')}</div></div><span aria-hidden="true">›</span></div></a>`;
   }
 
   const next = s.next;
   let nextCard = '';
   if (next) {
     const img = next.photo ? `<img class="thumb ${portrait ? 'tall' : ''}" src="${next.preview || next.photo.thumb}" alt="">` : '<div class="thumb"></div>';
-    const what = next.occasion ? `🎉 ${esc(next.occasion.name)}` : next.pinned ? 'von Hand gewählt' : 'aus dem Mix';
+    const what = next.occasion ? `🎉 ${esc(next.occasion.name)}` : next.pinned ? t('picked by hand', 'von Hand gewählt') : t('from the mix', 'aus dem Mix');
     nextCard = `<section class="card tight"><div class="row">${img}
       <div class="grow stack" style="gap:8px">
-        <div class="small muted">Als Nächstes · ${esc(next.day)} ${next.time}</div>
-        <div><b>${next.photo ? esc(next.photo.filename) : 'kein Bild'}</b> <span class="muted small">· ${what}</span></div>
+        <div class="small muted">${t('Up next', 'Als Nächstes')} · ${esc(next.day)} ${next.time}</div>
+        <div><b>${next.photo ? esc(next.photo.filename) : t('no picture', 'kein Bild')}</b> <span class="muted small">· ${what}</span></div>
         <div class="row wrap">
-          <button data-reroll="${next.key}">Anderes Bild</button>
-          <a class="btn dark" href="#/programm">Wählen …</a>
+          <button data-reroll="${next.key}">${t('Another picture', 'Anderes Bild')}</button>
+          <a class="btn dark" href="#/programm">${t('Choose …', 'Wählen …')}</a>
         </div>
       </div></div></section>`;
   }
@@ -181,19 +199,20 @@ routes.jetzt = async () => {
   let panelLine = '';
   if (panel) {
     const d = panel.device;
-    if (panel.missed_wake) panelLine = `<div class="warn">Der Rahmen hat sich zur geplanten Weckzeit ${when(d.next_wake)} nicht gemeldet. Zeigt er eine Fehlermeldung, prüfe das WLAN von Rahmen und Server und drücke kurz die Taste am Rahmen.</div>`;
-    panelLine += `<p class="hint">Der Rahmen schläft zwischen den Wechseln. Zuletzt gemeldet ${d.last_seen ? ago(d.last_seen) : 'noch nie'}${d.next_wake ? `, wacht ${when(d.next_wake)} wieder auf` : ''}. Änderungen erscheinen dann. Sofort geht es nur mit der Taste am Rahmen.</p>`;
+    if (panel.missed_wake) panelLine = `<div class="warn">${t(`The frame did not check in at its planned wake-up time ${when(d.next_wake)}. If it shows an error, check the Wi-Fi of frame and server and briefly press the button on the frame.`, `Der Rahmen hat sich zur geplanten Weckzeit ${when(d.next_wake)} nicht gemeldet. Zeigt er eine Fehlermeldung, prüfe das WLAN von Rahmen und Server und drücke kurz die Taste am Rahmen.`)}</div>`;
+    const seen = d.last_seen ? ago(d.last_seen) : t('never', 'noch nie');
+    panelLine += `<p class="hint">${t(`The frame sleeps between changes. Last checked in ${seen}${d.next_wake ? `, wakes up again ${when(d.next_wake)}` : ''}. Changes show up then. Only the button on the frame makes them appear right away.`, `Der Rahmen schläft zwischen den Wechseln. Zuletzt gemeldet ${seen}${d.next_wake ? `, wacht ${when(d.next_wake)} wieder auf` : ''}. Änderungen erscheinen dann. Sofort geht es nur mit der Taste am Rahmen.`)}</p>`;
   }
 
   view.innerHTML = `
-    <div class="spread"><div><div class="small muted">${esc(today)}</div><h1>Bilderrahmen</h1></div>${batt}</div>
+    <div class="spread"><div><div class="small muted">${esc(today)}</div><h1>${t('Photo frame', 'Bilderrahmen')}</h1></div>${batt}</div>
     ${pending}
-    ${s.paused ? '<div class="warn">Der Wechsel ist pausiert. Das Bild bleibt, bis du ihn unter <a href="#/einstellungen">Einstellungen</a> wieder einschaltest.</div>' : ''}
-    ${s.test_pattern ? '<div class="warn">Der Rahmen bekommt gerade das Testbild. Ausschalten unter <a href="#/rahmen">Einstellungen › Rahmen</a>.</div>' : ''}
+    ${s.paused ? `<div class="warn">${t('Changing pictures is paused. The picture stays until you turn it back on under <a href="#/einstellungen">Settings</a>.', 'Der Wechsel ist pausiert. Das Bild bleibt, bis du ihn unter <a href="#/einstellungen">Einstellungen</a> wieder einschaltest.')}</div>` : ''}
+    ${s.test_pattern ? `<div class="warn">${t('The frame is getting the test pattern right now. Turn it off under <a href="#/rahmen">Settings › Frame</a>.', 'Der Rahmen bekommt gerade das Testbild. Ausschalten unter <a href="#/rahmen">Einstellungen › Rahmen</a>.')}</div>` : ''}
     <section class="card" style="align-items:center">
-      <div class="spread" style="align-self:stretch"><b class="small">Jetzt auf dem Rahmen</b><span class="small muted">${shownSince}</span></div>
+      <div class="spread" style="align-self:stretch"><b class="small">${t('On the frame now', 'Jetzt auf dem Rahmen')}</b><span class="small muted">${shownSince}</span></div>
       <div class="frame ${portrait ? 'portrait' : 'landscape'}">${curImg}</div>
-      <p class="small muted" style="text-align:center">So etwa sieht er aus: gerechnet mit den echten Tintenfarben.</p>
+      <p class="small muted" style="text-align:center">${t('Roughly how it looks: computed with the real ink colors.', 'So etwa sieht er aus: gerechnet mit den echten Tintenfarben.')}</p>
     </section>
     ${nextCard}
     ${s.trip ? `<a class="card tight" href="#/infos/urlaube" style="text-decoration:none;color:inherit">
@@ -202,8 +221,8 @@ routes.jetzt = async () => {
       ${(s.trip.ski || []).map(([n, l]) => `<div class="small"><b>${esc(n)}</b> <span class="muted">${esc(l)}</span></div>`).join('')}</a>` : ''}
     ${setup}
     <div class="row">
-      <button class="primary big" id="add">＋ Bilder hinzufügen</button>
-      <a class="btn big" href="#/programm">Programm ansehen</a>
+      <button class="primary big" id="add">${t('＋ Add pictures', '＋ Bilder hinzufügen')}</button>
+      <a class="btn big" href="#/programm">${t('View schedule', 'Programm ansehen')}</a>
     </div>
     ${panelLine}`;
   $('#add').onclick = pickFiles;
@@ -212,44 +231,45 @@ routes.jetzt = async () => {
     try { await api(`/api/slots/${b.dataset.reroll}/reroll`, { method: 'POST' }); route(); } catch (e) { fail(e); b.disabled = false; }
   });
   $$('[data-approve]').forEach((b) => b.onclick = async () => {
-    try { await api(`/api/panels/${b.dataset.approve}/approve`, { method: 'POST' }); toast('Verbunden. Beim nächsten Melden holt er sein Bild.'); route(); } catch (e) { fail(e); }
+    try { await api(`/api/panels/${b.dataset.approve}/approve`, { method: 'POST' }); toast(t('Connected. It fetches its picture the next time it checks in.', 'Verbunden. Beim nächsten Melden holt er sein Bild.')); route(); } catch (e) { fail(e); }
   });
 };
 
 // -- Programm ---------------------------------------------------------------------
 routes.programm = async () => {
   const [p, occ] = await Promise.all([api('/api/programme?days=7'), api('/api/occasions')]);
-  const kinds = { weekend: 'Wochenende', holiday: 'Feiertag', vacation: 'Urlaub' };
-  let html = `<div class="spread"><h1>Programm</h1></div>
-    <p class="small muted">Die nächsten 7 Tage. <b>↻</b> wählt ein anderes Bild, <b>📌</b> hält eins fest. Antippen, um selbst zu wählen.</p>`;
-  if (p.paused) html += '<div class="warn">Pausiert: Der Rahmen behält sein Bild.</div>';
-  if (!p.days.length) html += '<div class="hint">Keine Termine. Lege unter <a href="#/zeitplan">Einstellungen › Zeitplan</a> Uhrzeiten an.</div>';
+  const kinds = { weekend: t('Weekend', 'Wochenende'), holiday: t('Holiday', 'Feiertag'), vacation: t('Vacation', 'Urlaub') };
+  let html = `<div class="spread"><h1>${t('Schedule', 'Programm')}</h1></div>
+    <p class="small muted">${t('The next 7 days. <b>↻</b> picks another picture, <b>📌</b> keeps one. Tap to choose yourself.', 'Die nächsten 7 Tage. <b>↻</b> wählt ein anderes Bild, <b>📌</b> hält eins fest. Antippen, um selbst zu wählen.')}</p>`;
+  if (p.paused) html += `<div class="warn">${t('Paused: the frame keeps its picture.', 'Pausiert: Der Rahmen behält sein Bild.')}</div>`;
+  if (!p.days.length) html += `<div class="hint">${t('No changes planned. Add times under <a href="#/zeitplan">Settings › Times</a>.', 'Keine Termine. Lege unter <a href="#/zeitplan">Einstellungen › Zeitplan</a> Uhrzeiten an.')}</div>`;
   for (const d of p.days) {
     const badge = d.kind !== 'weekday' ? `<span class="badge ${d.kind === 'weekend' ? '' : 'blue'}">${esc(d.label || kinds[d.kind])}</span>` : '';
     html += `<section class="day"><div class="row"><h2>${esc(d.day)}</h2>${badge}</div>`;
     for (const s of d.slots) {
       const ph = s.photo;
-      const sub = s.occasion ? `🎉 ${esc(s.occasion.name)}` : s.pinned ? 'festgehalten' : 'Mix';
+      const sub = s.occasion ? `🎉 ${esc(s.occasion.name)}` : s.pinned ? t('kept', 'festgehalten') : t('Mix', 'Mix');
       html += `<div class="slot ${s.pinned ? 'pinned' : ''} ${s.served ? 'served' : ''}" data-slot="${s.key}">
         <span class="time">${s.time}</span>
         ${ph ? `<img class="thumb" src="${ph.thumb}" alt="">` : '<div class="thumb"></div>'}
-        <div class="grow"><div class="small" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${ph ? esc(ph.filename) : 'kein Bild'}</div><div class="small muted">${sub}</div></div>
-        ${s.served ? '<span class="small muted">am Rahmen</span>' : `<div class="actions">
-          <button class="icon" data-act="reroll" aria-label="Anderes Bild">↻</button>
-          <button class="icon ${s.pinned ? 'on' : ''}" data-act="${s.pinned ? 'unpin' : 'pin'}" aria-label="${s.pinned ? 'Loslassen' : 'Festhalten'}">📌</button></div>`}
+        <div class="grow"><div class="small" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${ph ? esc(ph.filename) : t('no picture', 'kein Bild')}</div><div class="small muted">${sub}</div></div>
+        ${s.served ? `<span class="small muted">${t('on the frame', 'am Rahmen')}</span>` : `<div class="actions">
+          <button class="icon" data-act="reroll" aria-label="${t('Another picture', 'Anderes Bild')}">↻</button>
+          <button class="icon ${s.pinned ? 'on' : ''}" data-act="${s.pinned ? 'unpin' : 'pin'}" aria-label="${s.pinned ? t('Release', 'Loslassen') : t('Keep', 'Festhalten')}">📌</button></div>`}
       </div>`;
     }
     html += '</section>';
   }
-  html += `<section class="stack"><div class="spread"><h2>Anlässe</h2></div>`;
-  if (!occ.occasions.length) html += '<p class="small muted">Geburtstage und Jahrestage: An dem Tag kommt morgens das gewählte Bild.</p>';
+  html += `<section class="stack"><div class="spread"><h2>${t('Occasions', 'Anlässe')}</h2></div>`;
+  if (!occ.occasions.length) html += `<p class="small muted">${t('Birthdays and anniversaries: on the day, the chosen picture comes in the morning.', 'Geburtstage und Jahrestage: An dem Tag kommt morgens das gewählte Bild.')}</p>`;
   for (const o of occ.occasions) {
+    const date = t(`${o.day}/${o.month}${o.year ? '/' + o.year : ' · every year'}`, `${o.day}.${o.month}.${o.year ? o.year : ' · jedes Jahr'}`);
     html += `<div class="slot" data-occ="${o.id}">
       ${o.photo ? `<img class="thumb" src="${o.photo.thumb}" alt="">` : '<div class="thumb"></div>'}
-      <div class="grow"><b>${esc(o.name)}</b><div class="small muted">${o.day}.${o.month}.${o.year ? o.year : ' · jedes Jahr'}${o.enabled ? '' : ' · aus'}</div></div>
+      <div class="grow"><b>${esc(o.name)}</b><div class="small muted">${date}${o.enabled ? '' : t(' · off', ' · aus')}</div></div>
       <span aria-hidden="true" class="muted">›</span></div>`;
   }
-  html += '</section><button class="primary fab" id="newocc">＋ Anlass</button>';
+  html += `</section><button class="primary fab" id="newocc">${t('＋ Occasion', '＋ Anlass')}</button>`;
   view.innerHTML = html;
 
   $$('[data-slot]').forEach((row) => {
@@ -262,9 +282,9 @@ routes.programm = async () => {
         return;
       }
       if (row.classList.contains('served')) return;
-      const photo = await pickPhoto('Bild für ' + key.replace('T', ' um ').slice(5));
+      const photo = await pickPhoto(t('Picture for ' + key.replace('T', ' at ').slice(5), 'Bild für ' + key.replace('T', ' um ').slice(5)));
       if (photo == null) return;
-      try { await api(`/api/slots/${key}/pin`, { method: 'POST', json: { photo_id: photo } }); toast('Festgehalten'); route(); } catch (err) { fail(err); }
+      try { await api(`/api/slots/${key}/pin`, { method: 'POST', json: { photo_id: photo } }); toast(t('Kept', 'Festgehalten')); route(); } catch (err) { fail(err); }
     };
   });
   $$('[data-occ]').forEach((row) => row.onclick = () => occasionSheet(occ.occasions.find((o) => o.id == row.dataset.occ)));
@@ -276,8 +296,8 @@ function pickPhoto(title) {
   return new Promise(async (resolve) => {
     const { photos } = await api('/api/photos?view=all');
     let done = false;
-    const card = sheet(`<div class="spread"><h2>${esc(title)}</h2><button id="cl">Abbrechen</button></div>
-      ${photos.length ? '' : '<p class="muted">Noch keine Bilder.</p>'}
+    const card = sheet(`<div class="spread"><h2>${esc(title)}</h2><button id="cl">${t('Cancel', 'Abbrechen')}</button></div>
+      ${photos.length ? '' : `<p class="muted">${t('No pictures yet.', 'Noch keine Bilder.')}</p>`}
       <div class="grid">${photos.map((p) => `<button class="cell ${p.enabled ? '' : 'off'}" data-id="${p.id}"><img loading="lazy" src="${p.thumb}" alt="${esc(p.filename)}"></button>`).join('')}</div>`);
     const finish = (v) => { if (done) return; done = true; closeSheet(); resolve(v); };
     $('#cl', card).onclick = () => finish(null);
@@ -292,15 +312,15 @@ function occasionSheet(o, isNew = !o) {
   const y = o.year || now.getFullYear();
   const dateVal = `${y}-${String(o.month).padStart(2, '0')}-${String(o.day).padStart(2, '0')}`;
   const card = sheet(`
-    <div class="spread"><h2>${isNew ? 'Neuer Anlass' : 'Anlass'}</h2><button id="cl">Schließen</button></div>
-    <label class="field">Name<input type="text" id="o-name" value="${esc(o.name)}" placeholder="z. B. Geburtstag Mia"></label>
-    <label class="field">Datum<input type="date" id="o-date" value="${dateVal}"></label>
-    <label class="switch"><span>Jedes Jahr</span><input type="checkbox" id="o-yearly" ${o.year ? '' : 'checked'}></label>
-    <div class="row">${o.photo ? `<img class="thumb" src="${o.photo.thumb}" alt="">` : '<div class="thumb"></div>'}<button id="o-pick">${o.photo_id ? 'Anderes Bild' : 'Bild wählen'}</button></div>
-    <label class="field">Textzeile (optional)<input type="text" id="o-text" maxlength="80" value="${esc(o.text)}" placeholder="Alles Gute, Mia!"></label>
-    <p class="small muted">An dem Tag zeigt der Rahmen beim ersten Wechsel dieses Bild. Die Textzeile wird schon gespeichert; aufs Bild kommt sie mit den Info-Kacheln im nächsten Schritt.</p>
-    <label class="switch"><span>Aktiv</span><input type="checkbox" id="o-on" ${o.enabled ? 'checked' : ''}></label>
-    <div class="row">${isNew ? '' : '<button class="danger" id="o-del">Löschen</button>'}<button class="primary grow" id="o-save">Speichern</button></div>`);
+    <div class="spread"><h2>${isNew ? t('New occasion', 'Neuer Anlass') : t('Occasion', 'Anlass')}</h2><button id="cl">${t('Close', 'Schließen')}</button></div>
+    <label class="field">${t('Name', 'Name')}<input type="text" id="o-name" value="${esc(o.name)}" placeholder="${t('e.g. Mia’s birthday', 'z. B. Geburtstag Mia')}"></label>
+    <label class="field">${t('Date', 'Datum')}<input type="date" id="o-date" value="${dateVal}"></label>
+    <label class="switch"><span>${t('Every year', 'Jedes Jahr')}</span><input type="checkbox" id="o-yearly" ${o.year ? '' : 'checked'}></label>
+    <div class="row">${o.photo ? `<img class="thumb" src="${o.photo.thumb}" alt="">` : '<div class="thumb"></div>'}<button id="o-pick">${o.photo_id ? t('Another picture', 'Anderes Bild') : t('Choose picture', 'Bild wählen')}</button></div>
+    <label class="field">${t('Text line (optional)', 'Textzeile (optional)')}<input type="text" id="o-text" maxlength="80" value="${esc(o.text)}" placeholder="${t('Happy birthday, Mia!', 'Alles Gute, Mia!')}"></label>
+    <p class="small muted">${t('On the day, the frame shows this picture at the first change. The text line is already saved; it will appear on the picture together with the info tiles in a later step.', 'An dem Tag zeigt der Rahmen beim ersten Wechsel dieses Bild. Die Textzeile wird schon gespeichert; aufs Bild kommt sie mit den Info-Kacheln im nächsten Schritt.')}</p>
+    <label class="switch"><span>${t('Active', 'Aktiv')}</span><input type="checkbox" id="o-on" ${o.enabled ? 'checked' : ''}></label>
+    <div class="row">${isNew ? '' : `<button class="danger" id="o-del">${t('Delete', 'Löschen')}</button>`}<button class="primary grow" id="o-save">${t('Save', 'Speichern')}</button></div>`);
   const read = () => {
     const [yy, mm, dd] = $('#o-date', card).value.split('-').map(Number);
     return { ...o, name: $('#o-name', card).value.trim(), month: mm, day: dd, year: $('#o-yearly', card).checked ? null : yy,
@@ -309,22 +329,22 @@ function occasionSheet(o, isNew = !o) {
   $('#cl', card).onclick = closeSheet;
   $('#o-pick', card).onclick = async () => {
     const cur = read();
-    const id = await pickPhoto('Bild für den Anlass');
+    const id = await pickPhoto(t('Picture for the occasion', 'Bild für den Anlass'));
     if (id != null) { cur.photo_id = id; cur.photo = { thumb: `/photos/${id}/thumb` }; }
     occasionSheet(cur, isNew);
   };
   $('#o-save', card).onclick = async () => {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test($('#o-date', card).value)) { toast('Bitte ein Datum angeben.'); return; }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test($('#o-date', card).value)) { toast(t('Please enter a date.', 'Bitte ein Datum angeben.')); return; }
     const b = read();
     const body = { name: b.name, month: b.month, day: b.day, year: b.year, photo_id: b.photo_id, text: b.text, enabled: b.enabled };
     try {
       await api(isNew ? '/api/occasions' : `/api/occasions/${o.id}`, { method: isNew ? 'POST' : 'PUT', json: body });
-      closeSheet(); toast('Gespeichert'); route();
+      closeSheet(); toast(t('Saved', 'Gespeichert')); route();
     } catch (e) { fail(e); }
   };
   const del = $('#o-del', card);
   if (del) del.onclick = async () => {
-    if (!confirm('Anlass löschen?')) return;
+    if (!confirm(t('Delete occasion?', 'Anlass löschen?'))) return;
     try { await api(`/api/occasions/${o.id}`, { method: 'DELETE' }); closeSheet(); route(); } catch (e) { fail(e); }
   };
 }
@@ -339,19 +359,19 @@ routes.bilder = async (_arg, params) => {
   }
   const { photos } = await api('/api/photos?view=' + v);
   const waiting = v === 'all' ? (await api('/api/photos?view=unreviewed')).photos.length : 0;
-  const chips = [['all', 'Alle'], ['favorites', 'Favoriten'], ['off', 'Pausiert'], ['trash', 'Papierkorb']]
+  const chips = [['all', t('All', 'Alle')], ['favorites', t('Favorites', 'Favoriten')], ['off', t('Paused', 'Pausiert')], ['trash', t('Trash', 'Papierkorb')]]
     .map(([k, l]) => `<a class="btn chip ${k === v ? 'on' : ''}" href="#/bilder?view=${k}">${l}</a>`).join('');
   const empty = {
-    all: 'Noch keine Bilder. Lade welche hoch, oder teile sie aus Google Fotos an den Rahmen.',
-    favorites: 'Keine Favoriten. Favoriten kommen dreimal so oft dran.',
-    off: 'Nichts pausiert.', trash: 'Der Papierkorb ist leer. Gelöschtes bleibt hier 30 Tage.',
+    all: t('No pictures yet. Upload some, or share them from Google Photos to the frame.', 'Noch keine Bilder. Lade welche hoch, oder teile sie aus Google Fotos an den Rahmen.'),
+    favorites: t('No favorites. Favorites come up three times as often.', 'Keine Favoriten. Favoriten kommen dreimal so oft dran.'),
+    off: t('Nothing paused.', 'Nichts pausiert.'), trash: t('The trash is empty. Deleted pictures stay here for 30 days.', 'Der Papierkorb ist leer. Gelöschtes bleibt hier 30 Tage.'),
   }[v];
   view.innerHTML = `
-    <div class="spread"><h1>Bilder</h1><button class="primary" id="add">＋ Hinzufügen</button></div>
-    <p class="small muted drop-hint">Oder Bilder einfach auf diese Seite ziehen, gern viele auf einmal.</p>
+    <div class="spread"><h1>${t('Pictures', 'Bilder')}</h1><button class="primary" id="add">${t('＋ Add', '＋ Hinzufügen')}</button></div>
+    <p class="small muted drop-hint">${t('Or just drag pictures onto this page, as many as you like.', 'Oder Bilder einfach auf diese Seite ziehen, gern viele auf einmal.')}</p>
     <div class="chips">${chips}</div>
-    ${waiting ? `<a class="hint spread" href="#/ausschnitte"><span>${waiting} ${waiting === 1 ? 'Bild wartet' : 'Bilder warten'} auf Ausschnitte</span><b>Auswählen ›</b></a>` : ''}
-    ${photos.length ? `<p class="small muted">${photos.length} ${photos.length === 1 ? 'Bild' : 'Bilder'}</p>` : `<p class="hint">${empty}</p>`}
+    ${waiting ? `<a class="hint spread" href="#/ausschnitte"><span>${t(`${nPics(waiting)} waiting for cutouts`, `${waiting} ${waiting === 1 ? 'Bild wartet' : 'Bilder warten'} auf Ausschnitte`)}</span><b>${t('Choose ›', 'Auswählen ›')}</b></a>` : ''}
+    ${photos.length ? `<p class="small muted">${nPics(photos.length)}</p>` : `<p class="hint">${empty}</p>`}
     <div class="grid">${photos.map((p) => `<a href="#/bild/${p.id}" class="${p.enabled ? '' : 'off'} ${p.favorite ? 'fav' : ''}"><img loading="lazy" src="${p.thumb}" alt="${esc(p.filename)}"></a>`).join('')}</div>`;
   $('#add').onclick = pickFiles;
 };
@@ -370,35 +390,37 @@ routes.bild = async (id, params) => {
   const render = () => {
     const effective = fit === 'auto' ? auto().fit : fit;
     view.innerHTML = `
-      <div class="spread"><a href="#/bilder" class="btn">‹ Bilder</a>
+      <div class="spread"><a href="#/bilder" class="btn">${t('‹ Pictures', '‹ Bilder')}</a>
         <div class="row">
-          <button class="icon ${p.favorite ? 'on' : ''}" id="fav" aria-label="Favorit">★</button>
+          <button class="icon ${p.favorite ? 'on' : ''}" id="fav" aria-label="${t('Favorite', 'Favorit')}">★</button>
         </div></div>
       <div class="chips">
-        <button class="chip ${portrait ? 'on' : ''}" data-o="portrait">Hochkant</button>
-        <button class="chip ${portrait ? '' : 'on'}" data-o="landscape">Quer</button>
-        <span class="small muted" style="align-self:center">${portrait === st.settings.display.mount.startsWith('portrait') ? 'so hängt dein Rahmen' : 'falls du ihn mal drehst'}</span>
+        <button class="chip ${portrait ? 'on' : ''}" data-o="portrait">${t('Portrait', 'Hochkant')}</button>
+        <button class="chip ${portrait ? '' : 'on'}" data-o="landscape">${t('Landscape', 'Quer')}</button>
+        <span class="small muted" style="align-self:center">${portrait === st.settings.display.mount.startsWith('portrait') ? t('how your frame hangs', 'so hängt dein Rahmen') : t('in case you turn it', 'falls du ihn mal drehst')}</span>
       </div>
       <div class="editor ${effective === 'whole' ? 'whole' : ''}" id="ed"><img id="edimg" src="/photos/${p.id}/image" alt=""><div class="box" id="box"></div></div>
       <div class="chips">
-        <button class="chip ${fit === 'auto' ? 'on' : ''}" data-fit="auto">Automatisch</button>
-        <button class="chip ${fit === 'crop' ? 'on' : ''}" data-fit="crop">Ausschnitt</button>
-        <button class="chip ${fit === 'whole' ? 'on' : ''}" data-fit="whole">Ganzes Bild</button>
+        <button class="chip ${fit === 'auto' ? 'on' : ''}" data-fit="auto">${t('Automatic', 'Automatisch')}</button>
+        <button class="chip ${fit === 'crop' ? 'on' : ''}" data-fit="crop">${t('Crop', 'Ausschnitt')}</button>
+        <button class="chip ${fit === 'whole' ? 'on' : ''}" data-fit="whole">${t('Whole picture', 'Ganzes Bild')}</button>
       </div>
-      <p class="small muted">${fit === 'auto' ? `Automatisch: ${auto().fit === 'crop' ? 'füllt den Rahmen mit diesem Ausschnitt' : 'zeigt das ganze Bild mit Rand, weil sonst zu viel fehlen würde'}.` : fit === 'crop' ? 'Rahmen verschieben, mit dem Regler größer oder kleiner.' : 'Das ganze Bild, mit weißem Rand. Dort kommen später die Infos hin.'}</p>
-      ${effective === 'crop' ? `<label class="field">Größe des Ausschnitts<input type="range" id="zoom" min="20" max="100" value="${Math.round(Math.max(crop.w, crop.h) * 100)}"></label>` : ''}
-      <div class="row"><button class="grow" id="preview">Vorschau auf dem Rahmen</button><button class="primary grow" id="save" ${dirty ? '' : 'disabled'}>Speichern</button></div>
+      <p class="small muted">${fit === 'auto'
+        ? (auto().fit === 'crop' ? t('Automatic: fills the frame with this crop.', 'Automatisch: füllt den Rahmen mit diesem Ausschnitt.') : t('Automatic: shows the whole picture with a border, because too much would be cut off otherwise.', 'Automatisch: zeigt das ganze Bild mit Rand, weil sonst zu viel fehlen würde.'))
+        : fit === 'crop' ? t('Move the box, make it bigger or smaller with the slider.', 'Rahmen verschieben, mit dem Regler größer oder kleiner.') : t('The whole picture, with a white border. That is where the info will go later.', 'Das ganze Bild, mit weißem Rand. Dort kommen später die Infos hin.')}</p>
+      ${effective === 'crop' ? `<label class="field">${t('Size of the crop', 'Größe des Ausschnitts')}<input type="range" id="zoom" min="20" max="100" value="${Math.round(Math.max(crop.w, crop.h) * 100)}"></label>` : ''}
+      <div class="row"><button class="grow" id="preview">${t('Preview on the frame', 'Vorschau auf dem Rahmen')}</button><button class="primary grow" id="save" ${dirty ? '' : 'disabled'}>${t('Save', 'Speichern')}</button></div>
       <div id="pv"></div>
       <section class="card tight stack">
-        <label class="switch"><span>Im Wechsel</span><input type="checkbox" id="en" ${p.enabled ? 'checked' : ''}></label>
+        <label class="switch"><span>${t('In rotation', 'Im Wechsel')}</span><input type="checkbox" id="en" ${p.enabled ? 'checked' : ''}></label>
         <div class="row wrap">
-          <button id="next">Als Nächstes zeigen</button>
-          ${p.deleted_at ? '<button id="restore">Wiederherstellen</button>' : '<button class="danger" id="del">In den Papierkorb</button>'}
+          <button id="next">${t('Show next', 'Als Nächstes zeigen')}</button>
+          ${p.deleted_at ? `<button id="restore">${t('Restore', 'Wiederherstellen')}</button>` : `<button class="danger" id="del">${t('Move to trash', 'In den Papierkorb')}</button>`}
         </div>
-        <p class="small muted">${esc(p.filename)} · ${p.width}×${p.height}${p.taken_at ? ' · aufgenommen ' + new Date(p.taken_at).toLocaleDateString('de-DE') : ''}${p.added_by ? ' · von ' + esc(p.added_by) : ''} · ${p.show_count}× gezeigt</p>
+        <p class="small muted">${esc(p.filename)} · ${p.width}×${p.height}${p.taken_at ? t(' · taken ', ' · aufgenommen ') + new Date(p.taken_at).toLocaleDateString(LOCALE) : ''}${p.added_by ? t(' · by ', ' · von ') + esc(p.added_by) : ''} · ${t(`shown ${p.show_count}×`, `${p.show_count}× gezeigt`)}</p>
       </section>
       <section class="card tight stack">
-        <div class="spread"><b>Ausschnitte</b><a class="btn" href="#/ausschnitte?ids=${p.id}">Vorschläge ansehen</a></div>
+        <div class="spread"><b>${t('Cutouts', 'Ausschnitte')}</b><a class="btn" href="#/ausschnitte?ids=${p.id}">${t('See suggestions', 'Vorschläge ansehen')}</a></div>
         <div class="cuts" id="cuts"><span class="small muted">…</span></div>
       </section>`;
     wire();
@@ -408,7 +430,7 @@ routes.bild = async (id, params) => {
       if (!el) return;
       el.innerHTML = chosen.length
         ? chosen.map((c) => { const f = formats.find((x) => x.key === c.format); return `<div class="cut" style="aspect-ratio:${f.ratio};${cutStyle(p, c.crop)}" title="${f.label}"><span class="tag">${f.label}</span></div>`; }).join('')
-        : '<span class="small muted">Noch keiner gewählt: der Rahmen nimmt den automatischen Ausschnitt.</span>';
+        : `<span class="small muted">${t('None chosen yet: the frame uses the automatic crop.', 'Noch keiner gewählt: der Rahmen nimmt den automatischen Ausschnitt.')}</span>`;
     }).catch(() => {});
   };
 
@@ -455,31 +477,31 @@ routes.bild = async (id, params) => {
     if (zoom) zoom.oninput = () => { setSize(zoom.value / 100); place(); if (fit === 'auto') fit = 'crop'; markDirty(); };
     $$('[data-fit]').forEach((b) => b.onclick = () => { fit = b.dataset.fit; markDirty(); render(); });
     $$('[data-o]').forEach((b) => b.onclick = () => {
-      if (dirty && !confirm('Änderungen verwerfen?')) return;
+      if (dirty && !confirm(t('Discard changes?', 'Änderungen verwerfen?'))) return;
       portrait = b.dataset.o === 'portrait'; fit = p['fit_' + key()]; crop = { ...auto().crop }; dirty = false; render();
     });
     $('#save').onclick = async () => {
       const body = { ['fit_' + key()]: fit, ['crop_' + key()]: fit === 'crop' ? crop : null };
-      try { Object.assign(p, await api('/api/photos/' + p.id, { method: 'PATCH', json: body })); dirty = false; toast('Gespeichert'); render(); } catch (e) { fail(e); }
+      try { Object.assign(p, await api('/api/photos/' + p.id, { method: 'PATCH', json: body })); dirty = false; toast(t('Saved', 'Gespeichert')); render(); } catch (e) { fail(e); }
     };
     $('#preview').onclick = async () => {
       if (dirty) await $('#save').onclick();
-      $('#pv').innerHTML = '<div class="row small muted"><span class="spinner"></span> Wird berechnet (auf dem Pi ein paar Sekunden) …</div>';
+      $('#pv').innerHTML = `<div class="row small muted"><span class="spinner"></span> ${t('Computing (a few seconds on the Pi) …', 'Wird berechnet (auf dem Pi ein paar Sekunden) …')}</div>`;
       const url = `/photos/${p.id}/preview?orientation=${key()}&t=${Date.now()}`;
       const im = new Image();
       im.onload = () => { $('#pv').innerHTML = ''; const f = document.createElement('div'); f.className = 'frame ' + key(); f.appendChild(im); $('#pv').appendChild(f); };
-      im.onerror = () => { $('#pv').innerHTML = '<p class="warn">Vorschau ging nicht.</p>'; };
+      im.onerror = () => { $('#pv').innerHTML = `<p class="warn">${t('Preview failed.', 'Vorschau ging nicht.')}</p>`; };
       im.src = url;
     };
     $('#fav').onclick = async () => { Object.assign(p, await api('/api/photos/' + p.id, { method: 'PATCH', json: { favorite: !p.favorite } })); render(); };
-    $('#en').onchange = async (e) => { Object.assign(p, await api('/api/photos/' + p.id, { method: 'PATCH', json: { enabled: e.target.checked } })); toast(p.enabled ? 'Wieder im Wechsel' : 'Pausiert'); };
+    $('#en').onchange = async (e) => { Object.assign(p, await api('/api/photos/' + p.id, { method: 'PATCH', json: { enabled: e.target.checked } })); toast(p.enabled ? t('Back in rotation', 'Wieder im Wechsel') : t('Paused', 'Pausiert')); };
     $('#next').onclick = async () => {
-      try { const r = await api(`/api/photos/${p.id}/next`, { method: 'POST' }); toast(`Kommt ${r.day.toLowerCase()} um ${r.time}`); } catch (e) { fail(e); }
+      try { const r = await api(`/api/photos/${p.id}/next`, { method: 'POST' }); toast(t(`Coming ${r.day.toLowerCase()} at ${r.time}`, `Kommt ${r.day.toLowerCase()} um ${r.time}`)); } catch (e) { fail(e); }
     };
     const del = $('#del');
-    if (del) del.onclick = async () => { await api('/api/photos/' + p.id, { method: 'DELETE' }); toast('Im Papierkorb (30 Tage)'); location.hash = '#/bilder'; };
+    if (del) del.onclick = async () => { await api('/api/photos/' + p.id, { method: 'DELETE' }); toast(t('In the trash (30 days)', 'Im Papierkorb (30 Tage)')); location.hash = '#/bilder'; };
     const res = $('#restore');
-    if (res) res.onclick = async () => { await api(`/api/photos/${p.id}/restore`, { method: 'POST' }); toast('Wiederhergestellt'); routes.bild(id, params); };
+    if (res) res.onclick = async () => { await api(`/api/photos/${p.id}/restore`, { method: 'POST' }); toast(t('Restored', 'Wiederhergestellt')); routes.bild(id, params); };
   }
   window.onresize = place;
   render();
@@ -493,7 +515,7 @@ routes.bild = async (id, params) => {
  * ctx: s (settings), data (the whole GET reply), touch() marks dirty, redraw() marks dirty
  * and draws again, draw() only draws again, status (info sources, when `status` is set).
  */
-async function settingsPage({ back, backLabel, title, intro = '', body, wire = () => {}, status = false, savedMsg = 'Gespeichert.' }) {
+async function settingsPage({ back, backLabel, title, intro = '', body, wire = () => {}, status = false, savedMsg = t('Saved.', 'Gespeichert.') }) {
   const [data, st] = await Promise.all([api('/api/settings'), status ? api('/api/info/status') : null]);
   const ctx = { data, s: data.settings, status: st ? st.sources : [], dirty: false };
   ctx.touch = () => { ctx.dirty = true; const b = $('#save'); if (b) b.disabled = false; };
@@ -503,7 +525,7 @@ async function settingsPage({ back, backLabel, title, intro = '', body, wire = (
     const y = window.scrollY;
     const rows = status ? ctx.status.filter((x) => status(x, ctx)) : [];
     view.innerHTML = `
-      <div class="spread"><a href="${back}" class="btn">‹ ${backLabel}</a><button class="primary" id="save" ${ctx.dirty ? '' : 'disabled'}>Speichern</button></div>
+      <div class="spread"><a href="${back}" class="btn">‹ ${backLabel}</a><button class="primary" id="save" ${ctx.dirty ? '' : 'disabled'}>${t('Save', 'Speichern')}</button></div>
       <h1>${title}</h1>
       ${intro ? `<p class="small muted">${intro}</p>` : ''}
       ${rows.length ? `<section class="card tight list">${rows.map(srcLine).join('')}</section>` : ''}
@@ -524,7 +546,7 @@ async function settingsPage({ back, backLabel, title, intro = '', body, wire = (
 
 /** One information source as a status line: name, when fetched, summary, error. */
 function srcLine(x) {
-  const when = x.ok_at ? `geholt ${ago(x.ok_at)}` : 'noch nicht geholt';
+  const when = x.ok_at ? t(`fetched ${ago(x.ok_at)}`, `geholt ${ago(x.ok_at)}`) : t('not fetched yet', 'noch nicht geholt');
   return `<div><div class="spread"><b>${esc(x.label)}</b><span class="small muted">${when}</span></div>
     ${x.summary ? `<div class="small">${esc(x.summary)}</div>` : ''}
     ${x.error ? `<div class="small" style="color:var(--red)">${esc(x.error)}</div>` : ''}</div>`;
@@ -545,62 +567,94 @@ routes.einstellungen = async () => {
   const mount = (data.mounts.find((m) => m.id === s.display.mount) || {}).label || s.display.mount;
   const day = Date.now() / 1000 - 86400;
   const problems = log.events.filter((e) => e.level === 'error' && e.at > day).length;
-  let html = `<h1>Einstellungen</h1>`;
+  let html = `<h1>${t('Settings', 'Einstellungen')}</h1>`;
   for (const d of st.pending) {
-    html += `<div class="warn stack"><div><b>Ein Rahmen meldet sich</b><br><span class="small">${esc(d.device_id)} · ${esc(d.mac || '')}</span></div><button class="primary" data-approve="${esc(d.device_id)}">Verbinden</button></div>`;
+    html += `<div class="warn stack"><div><b>${t('A frame is calling in', 'Ein Rahmen meldet sich')}</b><br><span class="small">${esc(d.device_id)} · ${esc(d.mac || '')}</span></div><button class="primary" data-approve="${esc(d.device_id)}">${t('Connect', 'Verbinden')}</button></div>`;
   }
   html += `<section class="card tight stack">`;
   if (panel) {
     const d = panel.device;
-    html += `<div class="spread"><b>${esc(d.name || d.device_id)}</b>${panel.battery != null ? `<span class="pill">${batteryIcon(panel.battery)} ${Math.round(panel.battery)} %${panel.charging ? ' · lädt' : ''}</span>` : ''}</div>
-      <div class="small muted">Zuletzt gemeldet ${d.last_seen ? ago(d.last_seen) : '–'}${d.next_wake ? ` · wacht ${when(d.next_wake)} auf` : ''}</div>
-      ${panel.missed_wake ? `<div class="warn">Zur geplanten Weckzeit ${when(d.next_wake)} hat sich der Rahmen nicht gemeldet. Prüfe WLAN und Strom von Rahmen und Server; ein kurzer Druck auf die Taste am Rahmen weckt ihn.</div>` : ''}`;
+    html += `<div class="spread"><b>${esc(d.name || d.device_id)}</b>${panel.battery != null ? `<span class="pill">${batteryIcon(panel.battery)} ${Math.round(panel.battery)} %${panel.charging ? t(' · charging', ' · lädt') : ''}</span>` : ''}</div>
+      <div class="small muted">${t('Last checked in', 'Zuletzt gemeldet')} ${d.last_seen ? ago(d.last_seen) : '–'}${d.next_wake ? t(` · wakes up ${when(d.next_wake)}`, ` · wacht ${when(d.next_wake)} auf`) : ''}</div>
+      ${panel.missed_wake ? `<div class="warn">${t(`The frame did not check in at its planned wake-up time ${when(d.next_wake)}. Check Wi-Fi and power of frame and server; a short press on the button on the frame wakes it up.`, `Zur geplanten Weckzeit ${when(d.next_wake)} hat sich der Rahmen nicht gemeldet. Prüfe WLAN und Strom von Rahmen und Server; ein kurzer Druck auf die Taste am Rahmen weckt ihn.`)}</div>` : ''}`;
   } else {
-    html += `<a href="#/rahmen" class="spread" style="text-decoration:none;color:inherit"><span><b>Noch kein Rahmen verbunden</b><br><span class="small muted">So richtest du ihn ein</span></span><span aria-hidden="true">›</span></a>`;
+    html += `<a href="#/rahmen" class="spread" style="text-decoration:none;color:inherit"><span><b>${t('No frame connected yet', 'Noch kein Rahmen verbunden')}</b><br><span class="small muted">${t('How to set it up', 'So richtest du ihn ein')}</span></span><span aria-hidden="true">›</span></a>`;
   }
-  html += `<label class="switch" style="border-top:1px solid var(--line);padding-top:10px"><span>Wechsel pausieren<br><span class="small muted">Das Bild bleibt, der Rahmen wacht nur einmal am Tag kurz auf.</span></span><input type="checkbox" id="pause" ${s.schedule.paused ? 'checked' : ''}></label>
+  html += `<label class="switch" style="border-top:1px solid var(--line);padding-top:10px"><span>${t('Pause changes', 'Wechsel pausieren')}<br><span class="small muted">${t('The picture stays; the frame only wakes up briefly once a day.', 'Das Bild bleibt, der Rahmen wacht nur einmal am Tag kurz auf.')}</span></span><input type="checkbox" id="pause" ${s.schedule.paused ? 'checked' : ''}></label>
     </section>`;
-  const times = (l) => l.map((x) => x.time).join(', ') || 'keine';
+  const times = (l) => l.map((x) => x.time).join(', ') || t('none', 'keine');
+  const langName = (l) => ({ en: 'English', de: 'Deutsch' }[l] || '–');
   html += `<section class="card hub">
-      ${hubRow('#/zeitplan', 'Zeitplan', `werktags ${times(s.schedule.weekday)} · Wochenende ${times(s.schedule.weekend)}`)}
-      ${hubRow('#/rahmen', 'Rahmen', `${mount}${s.display.test_pattern ? ' · Testbild an' : ''}`)}
-      ${hubRow('#/farben', 'Bild und Farben', `Rand ${s.display.background === 'black' ? 'schwarz' : 'weiß'} · zuschneiden bis ${Math.round(s.display.auto_crop_limit * 100)} %`)}
-      ${hubRow('#/app', 'Rahmen-App', st.package ? `Version ${st.package.version}` : 'noch keine hochgeladen')}
-      ${hubRow('#/zugang', 'Zugang', 'Passwort, Passkeys für unterwegs, abmelden')}
-      ${hubRow('#/version', 'Version und Updates', 'installierte Version, neue Version laden')}
-      ${hubRow('#/protokoll', 'Protokoll', problems ? `${problems} Fehler in den letzten 24 Stunden` : 'keine Fehler in den letzten 24 Stunden', problems ? 'bad' : '')}
+      ${hubRow('#/zeitplan', t('Times', 'Zeitplan'), t(`weekdays ${times(s.schedule.weekday)} · weekend ${times(s.schedule.weekend)}`, `werktags ${times(s.schedule.weekday)} · Wochenende ${times(s.schedule.weekend)}`))}
+      ${hubRow('#/rahmen', t('Frame', 'Rahmen'), `${mount}${s.display.test_pattern ? t(' · test pattern on', ' · Testbild an') : ''}`)}
+      ${hubRow('#/farben', t('Picture and colors', 'Bild und Farben'), t(`${s.display.background === 'black' ? 'Black' : 'White'} border · crop up to ${Math.round(s.display.auto_crop_limit * 100)} %`, `Rand ${s.display.background === 'black' ? 'schwarz' : 'weiß'} · zuschneiden bis ${Math.round(s.display.auto_crop_limit * 100)} %`))}
+      ${hubRow('#/app', t('Frame app', 'Rahmen-App'), st.package ? `Version ${st.package.version}` : t('none uploaded yet', 'noch keine hochgeladen'))}
+      ${hubRow('#/zugang', t('Access', 'Zugang'), t('Password, passkeys for when you are away, sign out', 'Passwort, Passkeys für unterwegs, abmelden'))}
+      ${hubRow('#/sprache', 'Language / Sprache', t(`App ${langName(LANG)}${localStorage.getItem('lang') ? '' : ' (browser)'} · picture ${langName(s.language)}`, `App ${langName(LANG)}${localStorage.getItem('lang') ? '' : ' (Browser)'} · Bild ${langName(s.language)}`))}
+      ${hubRow('#/version', t('Version and updates', 'Version und Updates'), t('installed version, get a new version', 'installierte Version, neue Version laden'))}
+      ${hubRow('#/protokoll', t('Log', 'Protokoll'), problems ? t(`${problems} ${problems === 1 ? 'error' : 'errors'} in the last 24 hours`, `${problems} Fehler in den letzten 24 Stunden`) : t('no errors in the last 24 hours', 'keine Fehler in den letzten 24 Stunden'), problems ? 'bad' : '')}
     </section>
-    <label class="field">Dein Name (steht bei deinen Bildern)<input type="text" id="who" value="${esc(localStorage.getItem('rahmen.who') || '')}" placeholder="z. B. Anna"></label>`;
+    <label class="field">${t('Your name (shown with your pictures)', 'Dein Name (steht bei deinen Bildern)')}<input type="text" id="who" value="${esc(localStorage.getItem('rahmen.who') || '')}" placeholder="${t('e.g. Anna', 'z. B. Anna')}"></label>`;
   view.innerHTML = html;
   $('#pause').onchange = async (e) => {
     s.schedule.paused = e.target.checked;
-    try { await api('/api/settings', { method: 'PUT', json: s }); toast(s.schedule.paused ? 'Pausiert' : 'Wechsel läuft wieder'); } catch (err) { fail(err); e.target.checked = !e.target.checked; }
+    try { await api('/api/settings', { method: 'PUT', json: s }); toast(s.schedule.paused ? t('Paused', 'Pausiert') : t('Changes are running again', 'Wechsel läuft wieder')); } catch (err) { fail(err); e.target.checked = !e.target.checked; }
   };
-  $('#who').onchange = (e) => { localStorage.setItem('rahmen.who', e.target.value.trim()); toast('Gemerkt'); };
-  $$('[data-approve]').forEach((b) => b.onclick = async () => { await api(`/api/panels/${b.dataset.approve}/approve`, { method: 'POST' }); toast('Verbunden'); route(); });
+  $('#who').onchange = (e) => { localStorage.setItem('rahmen.who', e.target.value.trim()); toast(t('Noted', 'Gemerkt')); };
+  $$('[data-approve]').forEach((b) => b.onclick = async () => { await api(`/api/panels/${b.dataset.approve}/approve`, { method: 'POST' }); toast(t('Connected', 'Verbunden')); route(); });
 };
+
+// -- Sprache ------------------------------------------------------------------------
+// App language: this device only (localStorage). Picture and log language: the whole
+// household, saved as settings.language like every other setting.
+routes.sprache = () => settingsPage({
+  back: '#/einstellungen', backLabel: t('Settings', 'Einstellungen'), title: 'Language / Sprache',
+  savedMsg: t('Saved. The pictures are being redrawn.', 'Gespeichert. Die Bilder werden neu berechnet.'),
+  body: ({ s }) => {
+    const app = localStorage.getItem('lang') || '';
+    const opt = (v, l, cur) => `<option value="${v}" ${v === cur ? 'selected' : ''}>${l}</option>`;
+    return `
+    <section class="card">
+      <label class="field">${t('App language (this device)', 'Sprache der App (dieses Gerät)')}<select id="applang">
+        ${opt('', t('Automatic (browser)', 'Automatisch (Browser)'), app)}${opt('en', 'English', app)}${opt('de', 'Deutsch', app)}</select></label>
+      <p class="small muted">${t('Changes right away, only on this device.', 'Gilt sofort und nur auf diesem Gerät.')}</p>
+    </section>
+    <section class="card">
+      <label class="field">${t('Language of the picture and the log (whole household)', 'Sprache auf dem Bild und im Protokoll (ganzer Haushalt)')}<select id="hhlang">
+        ${s.language ? '' : opt('', '–', '')}${opt('en', 'English', s.language)}${opt('de', 'Deutsch', s.language)}</select></label>
+      <p class="small muted">${t('Weekdays, weather and headings on the frame. Save at the top.', 'Wochentage, Wetter und Überschriften auf dem Rahmen. Oben speichern.')}</p>
+    </section>`;
+  },
+  wire: (ctx) => {
+    $('#applang').onchange = (e) => {
+      if (e.target.value) localStorage.setItem('lang', e.target.value); else localStorage.removeItem('lang');
+      location.reload();
+    };
+    $('#hhlang').onchange = (e) => { ctx.s.language = e.target.value; ctx.touch(); };
+  },
+});
 
 // -- Zeitplan ---------------------------------------------------------------------
 routes.zeitplan = () => settingsPage({
-  back: '#/einstellungen', backLabel: 'Einstellungen', title: 'Zeitplan', savedMsg: 'Gespeichert. Gilt ab dem nächsten Aufwachen.',
+  back: '#/einstellungen', backLabel: t('Settings', 'Einstellungen'), title: t('Times', 'Zeitplan'), savedMsg: t('Saved. Applies from the next wake-up.', 'Gespeichert. Gilt ab dem nächsten Aufwachen.'),
   body: ({ s, data }) => {
     const per = s.schedule.weekday.length * 5 + s.schedule.weekend.length * 2;
     const weeks = 90 / (per / 7 * 1.15 + 0.5) / 7;
     const slotRows = (which) => s.schedule[which].map((sl, i) => `
       <div class="row"><input type="time" value="${sl.time}" data-w="${which}" data-i="${i}">
-        <span class="grow small muted">${i === 0 && sl.info ? 'mit Infos' : ''}</span><button class="icon" data-del="${which}" data-i="${i}" aria-label="Entfernen">✕</button></div>`).join('');
+        <span class="grow small muted">${i === 0 && sl.info ? t('with info', 'mit Infos') : ''}</span><button class="icon" data-del="${which}" data-i="${i}" aria-label="${t('Remove', 'Entfernen')}">✕</button></div>`).join('');
     return `
       <section class="card tight">
-        <div class="spread"><b>${per} Wechsel pro Woche</b><span class="muted">≈ ${weeks.toFixed(weeks < 10 ? 1 : 0)} Wochen Akku</span></div>
+        <div class="spread"><b>${t(`${per} changes per week`, `${per} Wechsel pro Woche`)}</b><span class="muted">≈ ${t(`${weeks.toFixed(weeks < 10 ? 1 : 0)} weeks of battery`, `${weeks.toFixed(weeks < 10 ? 1 : 0)} Wochen Akku`)}</span></div>
         <div class="bar"><span style="width:${Math.min(100, weeks / 8 * 100)}%"></span></div>
-        <p class="small muted">Jedes Aufwachen kostet gut 1 % Akku, egal wie viel sich ändert.</p>
+        <p class="small muted">${t('Each wake-up costs a good 1 % of battery, no matter how much changes.', 'Jedes Aufwachen kostet gut 1 % Akku, egal wie viel sich ändert.')}</p>
       </section>
-      <section class="card"><h2>Werktags</h2>${slotRows('weekday')}<button data-add="weekday">＋ Uhrzeit</button></section>
-      <section class="card"><h2>Wochenende</h2>${slotRows('weekend')}<button data-add="weekend">＋ Uhrzeit</button></section>
+      <section class="card"><h2>${t('Weekdays', 'Werktags')}</h2>${slotRows('weekday')}<button data-add="weekday">${t('＋ Time', '＋ Uhrzeit')}</button></section>
+      <section class="card"><h2>${t('Weekend', 'Wochenende')}</h2>${slotRows('weekend')}<button data-add="weekend">${t('＋ Time', '＋ Uhrzeit')}</button></section>
       <section class="card">
-        <label class="switch"><span>Feiertage wie Wochenende</span><input type="checkbox" id="hol" ${s.schedule.holidays_as_weekend ? 'checked' : ''}></label>
-        <label class="field">Bundesland<select id="state">${data.states.map((x) => `<option value="${x.id}" ${x.id === s.schedule.state ? 'selected' : ''}>${x.label}</option>`).join('')}</select></label>
-        <p class="small muted">Urlaubstage kommen aus <a href="#/infos/urlaube">Infos › Urlaube</a>: dort je Urlaub der Schalter „Tage wie Wochenende“.</p>
+        <label class="switch"><span>${t('Public holidays like weekend', 'Feiertage wie Wochenende')}</span><input type="checkbox" id="hol" ${s.schedule.holidays_as_weekend ? 'checked' : ''}></label>
+        <label class="field">${t('State (for public holidays)', 'Bundesland')}<select id="state">${data.states.map((x) => `<option value="${x.id}" ${x.id === s.schedule.state ? 'selected' : ''}>${x.label}</option>`).join('')}</select></label>
+        <p class="small muted">${t('Vacation days come from <a href="#/infos/urlaube">Info › Vacations</a>: there, each vacation has the switch “Days like weekend”.', 'Urlaubstage kommen aus <a href="#/infos/urlaube">Infos › Urlaube</a>: dort je Urlaub der Schalter „Tage wie Wochenende“.')}</p>
       </section>`;
   },
   wire: (ctx) => {
@@ -623,35 +677,35 @@ routes.rahmen = async () => {
   const [st, data] = await Promise.all([api('/api/state'), api('/api/settings')]);
   const s = data.settings;
   const panel = st.panel;
-  let html = `<div class="spread"><a href="#/einstellungen" class="btn">‹ Einstellungen</a><button class="primary" id="save" disabled>Speichern</button></div><h1>Rahmen</h1>`;
+  let html = `<div class="spread"><a href="#/einstellungen" class="btn">${t('‹ Settings', '‹ Einstellungen')}</a><button class="primary" id="save" disabled>${t('Save', 'Speichern')}</button></div><h1>${t('Frame', 'Rahmen')}</h1>`;
   for (const d of st.pending) {
-    html += `<div class="warn stack"><div><b>Ein Rahmen meldet sich</b><br><span class="small">${esc(d.device_id)} · ${esc(d.mac || '')}</span></div><button class="primary" data-approve="${esc(d.device_id)}">Verbinden</button></div>`;
+    html += `<div class="warn stack"><div><b>${t('A frame is calling in', 'Ein Rahmen meldet sich')}</b><br><span class="small">${esc(d.device_id)} · ${esc(d.mac || '')}</span></div><button class="primary" data-approve="${esc(d.device_id)}">${t('Connect', 'Verbinden')}</button></div>`;
   }
   if (panel) {
     const d = panel.device;
-    html += `<section class="card"><div class="spread"><h2>${esc(d.name || d.device_id)}</h2>${panel.battery != null ? `<span class="pill">${batteryIcon(panel.battery)} ${Math.round(panel.battery)} %${panel.charging ? ' · lädt' : ''}</span>` : ''}</div>
-      <div class="small muted">Zuletzt gemeldet ${d.last_seen ? ago(d.last_seen) : '–'}${d.next_wake ? ` · nächstes Aufwachen ${when(d.next_wake)}` : ''}<br>${esc(d.ip || '')} · App ${esc(d.fw_version || '?')} · ${esc(d.mac || '')}</div>
-      <div class="row"><button id="rename">Umbenennen</button><button class="danger" data-forget="${esc(d.device_id)}">Entfernen</button></div></section>`;
+    html += `<section class="card"><div class="spread"><h2>${esc(d.name || d.device_id)}</h2>${panel.battery != null ? `<span class="pill">${batteryIcon(panel.battery)} ${Math.round(panel.battery)} %${panel.charging ? t(' · charging', ' · lädt') : ''}</span>` : ''}</div>
+      <div class="small muted">${t('Last checked in', 'Zuletzt gemeldet')} ${d.last_seen ? ago(d.last_seen) : '–'}${d.next_wake ? t(` · next wake-up ${when(d.next_wake)}`, ` · nächstes Aufwachen ${when(d.next_wake)}`) : ''}<br>${esc(d.ip || '')} · App ${esc(d.fw_version || '?')} · ${esc(d.mac || '')}</div>
+      <div class="row"><button id="rename">${t('Rename', 'Umbenennen')}</button><button class="danger" data-forget="${esc(d.device_id)}">${t('Remove', 'Entfernen')}</button></div></section>`;
   } else {
-    html += `<div class="hint">Noch kein Rahmen verbunden. Unter <a href="#/app">Einstellungen › Rahmen-App</a> steht, was im Rahmen einzutragen ist; meldet er sich, erscheint er hier zum Verbinden.</div>`;
+    html += `<div class="hint">${t('No frame connected yet. <a href="#/app">Settings › Frame app</a> tells you what to enter on the frame; once it calls in, it shows up here to connect.', 'Noch kein Rahmen verbunden. Unter <a href="#/app">Einstellungen › Rahmen-App</a> steht, was im Rahmen einzutragen ist; meldet er sich, erscheint er hier zum Verbinden.')}</div>`;
   }
-  html += `<section class="card"><h2>Ausrichtung</h2>
-      <label class="field">So hängt der Rahmen<select id="mount">${data.mounts.map((m) => `<option value="${m.id}" ${m.id === s.display.mount ? 'selected' : ''}>${m.label}</option>`).join('')}</select></label>
-      <label class="switch"><span>Testbild senden<br><span class="small muted">Der Pfeil muss an der Wand nach oben zeigen.</span></span><input type="checkbox" id="test" ${s.display.test_pattern ? 'checked' : ''}></label>
-      ${s.display.test_pattern ? `<div class="frame ${s.display.mount.startsWith('portrait') ? 'portrait' : 'landscape'}"><img src="/test-pattern?t=${Date.now()}" alt="Testbild"></div>` : ''}
+  html += `<section class="card"><h2>${t('Orientation', 'Ausrichtung')}</h2>
+      <label class="field">${t('How the frame hangs', 'So hängt der Rahmen')}<select id="mount">${data.mounts.map((m) => `<option value="${m.id}" ${m.id === s.display.mount ? 'selected' : ''}>${m.label}</option>`).join('')}</select></label>
+      <label class="switch"><span>${t('Send test pattern', 'Testbild senden')}<br><span class="small muted">${t('The arrow must point up on the wall.', 'Der Pfeil muss an der Wand nach oben zeigen.')}</span></span><input type="checkbox" id="test" ${s.display.test_pattern ? 'checked' : ''}></label>
+      ${s.display.test_pattern ? `<div class="frame ${s.display.mount.startsWith('portrait') ? 'portrait' : 'landscape'}"><img src="/test-pattern?t=${Date.now()}" alt="${t('Test pattern', 'Testbild')}"></div>` : ''}
     </section>`;
   view.innerHTML = html;
   $('#mount').onchange = (e) => { s.display.mount = e.target.value; $('#save').disabled = false; };
-  $('#save').onclick = async () => { try { await api('/api/settings', { method: 'PUT', json: s }); toast('Gespeichert. Die Bilder werden neu berechnet.'); routes.rahmen(); } catch (e) { fail(e); } };
+  $('#save').onclick = async () => { try { await api('/api/settings', { method: 'PUT', json: s }); toast(t('Saved. The pictures are being redrawn.', 'Gespeichert. Die Bilder werden neu berechnet.')); routes.rahmen(); } catch (e) { fail(e); } };
   $('#test').onchange = async (e) => { s.display.test_pattern = e.target.checked; try { await api('/api/settings', { method: 'PUT', json: s }); } catch (err) { fail(err); } routes.rahmen(); };
-  $$('[data-approve]').forEach((b) => b.onclick = async () => { await api(`/api/panels/${b.dataset.approve}/approve`, { method: 'POST' }); toast('Verbunden'); routes.rahmen(); });
+  $$('[data-approve]').forEach((b) => b.onclick = async () => { await api(`/api/panels/${b.dataset.approve}/approve`, { method: 'POST' }); toast(t('Connected', 'Verbunden')); routes.rahmen(); });
   $$('[data-forget]').forEach((b) => b.onclick = async () => {
-    if (!confirm('Rahmen entfernen? Er muss sich danach neu verbinden.')) return;
+    if (!confirm(t('Remove the frame? It will have to connect again afterwards.', 'Rahmen entfernen? Er muss sich danach neu verbinden.'))) return;
     await api(`/api/panels/${b.dataset.forget}/forget`, { method: 'POST' }); routes.rahmen();
   });
   const rn = $('#rename');
   if (rn) rn.onclick = async () => {
-    const name = prompt('Name des Rahmens', panel.device.name || '');
+    const name = prompt(t('Name of the frame', 'Name des Rahmens'), panel.device.name || '');
     if (name == null) return;
     await api(`/api/panels/${panel.device.device_id}/rename`, { method: 'POST', json: { name } }); routes.rahmen();
   };
@@ -659,16 +713,16 @@ routes.rahmen = async () => {
 
 // -- Bild und Farben ----------------------------------------------------------------
 routes.farben = () => settingsPage({
-  back: '#/einstellungen', backLabel: 'Einstellungen', title: 'Bild und Farben', savedMsg: 'Gespeichert. Die Bilder werden neu berechnet.',
+  back: '#/einstellungen', backLabel: t('Settings', 'Einstellungen'), title: t('Picture and colors', 'Bild und Farben'), savedMsg: t('Saved. The pictures are being redrawn.', 'Gespeichert. Die Bilder werden neu berechnet.'),
   body: ({ s }) => `
     <section class="card">
-      <label class="field">Rand um ganze Bilder<select id="bg"><option value="white" ${s.display.background === 'white' ? 'selected' : ''}>Weiß</option><option value="black" ${s.display.background === 'black' ? 'selected' : ''}>Schwarz</option></select></label>
-      <label class="field">Automatisch zuschneiden, solange höchstens <b id="limv">${Math.round(s.display.auto_crop_limit * 100)} %</b> fehlen<input type="range" id="lim" min="0" max="60" value="${Math.round(s.display.auto_crop_limit * 100)}"></label>
+      <label class="field">${t('Border around whole pictures', 'Rand um ganze Bilder')}<select id="bg"><option value="white" ${s.display.background === 'white' ? 'selected' : ''}>${t('White', 'Weiß')}</option><option value="black" ${s.display.background === 'black' ? 'selected' : ''}>${t('Black', 'Schwarz')}</option></select></label>
+      <label class="field">${t(`Crop automatically as long as at most <b id="limv">${Math.round(s.display.auto_crop_limit * 100)} %</b> is cut off`, `Automatisch zuschneiden, solange höchstens <b id="limv">${Math.round(s.display.auto_crop_limit * 100)} %</b> fehlen`)}<input type="range" id="lim" min="0" max="60" value="${Math.round(s.display.auto_crop_limit * 100)}"></label>
     </section>
-    <section class="card"><h2>Farben</h2>
-      ${[['saturation', 'Sättigung', 0.5, 2.5], ['contrast', 'Kontrast', 0.5, 2], ['exposure', 'Helligkeit', 0.6, 1.6], ['scurve', 'S-Kurve', 0, 1], ['sharpen', 'Schärfe', 0, 2]]
+    <section class="card"><h2>${t('Colors', 'Farben')}</h2>
+      ${[['saturation', t('Saturation', 'Sättigung'), 0.5, 2.5], ['contrast', t('Contrast', 'Kontrast'), 0.5, 2], ['exposure', t('Brightness', 'Helligkeit'), 0.6, 1.6], ['scurve', t('S-curve', 'S-Kurve'), 0, 1], ['sharpen', t('Sharpness', 'Schärfe'), 0, 2]]
         .map(([k, l, a, b]) => `<label class="field">${l} <b data-tv="${k}">${s.tone[k].toFixed(2)}</b><input type="range" data-tone="${k}" min="${a}" max="${b}" step="0.05" value="${s.tone[k]}"></label>`).join('')}
-      <label class="switch"><span>Rastern (Dithering)</span><input type="checkbox" id="dither" ${s.tone.dither !== 'none' ? 'checked' : ''}></label>
+      <label class="switch"><span>${t('Dithering', 'Rastern (Dithering)')}</span><input type="checkbox" id="dither" ${s.tone.dither !== 'none' ? 'checked' : ''}></label>
     </section>`,
   wire: (ctx) => {
     const s = ctx.s;
@@ -686,117 +740,117 @@ routes.app = async () => {
   const url = fa.server_url || st.server_url;
   const serverIp = (url || '').replace(/^https?:\/\//, '').replace(/:\d+$/, '');
   const samsungBody = `
-      <p class="small">Samsung stellt das Zertifikat für deinen Rahmen aus; du brauchst nur ein kostenloses Samsung-Konto. Mach das am Computer (Windows, Mac oder Linux), nicht am Handy.</p>
-      <h3 class="small">1. Geräte-ID des Rahmens</h3>
-      <p class="small muted">Am Rahmen den Entwicklermodus einschalten und als IP-Adresse des Entwicklungsrechners <code>${esc(serverIp || 'die Adresse dieses Servers')}</code> eintragen. Dann den Rahmen kurz wecken und hier tippen:</p>
-      <div class="spread"><input type="text" id="duid" placeholder="z. B. ABCDEF1234567" autocomplete="off" spellcheck="false"><button id="duid-get">Vom Rahmen holen</button></div>
-      <h3 class="small">2. Bei Samsung anmelden</h3>
-      <button class="primary" id="sam-start">Weiter</button>
+      <p class="small">${t('Samsung issues the certificate for your frame; all you need is a free Samsung account. Do this on a computer (Windows, Mac or Linux), not on a phone.', 'Samsung stellt das Zertifikat für deinen Rahmen aus; du brauchst nur ein kostenloses Samsung-Konto. Mach das am Computer (Windows, Mac oder Linux), nicht am Handy.')}</p>
+      <h3 class="small">${t('1. Device ID of the frame', '1. Geräte-ID des Rahmens')}</h3>
+      <p class="small muted">${t(`On the frame, turn on developer mode and enter <code>${esc(serverIp || 'the address of this server')}</code> as the IP address of the development computer. Then briefly wake the frame and tap here:`, `Am Rahmen den Entwicklermodus einschalten und als IP-Adresse des Entwicklungsrechners <code>${esc(serverIp || 'die Adresse dieses Servers')}</code> eintragen. Dann den Rahmen kurz wecken und hier tippen:`)}</p>
+      <div class="spread"><input type="text" id="duid" placeholder="${t('e.g. ABCDEF1234567', 'z. B. ABCDEF1234567')}" autocomplete="off" spellcheck="false"><button id="duid-get">${t('Get from the frame', 'Vom Rahmen holen')}</button></div>
+      <h3 class="small">${t('2. Sign in at Samsung', '2. Bei Samsung anmelden')}</h3>
+      <button class="primary" id="sam-start">${t('Continue', 'Weiter')}</button>
       <div id="sam-steps"></div>`;
   const uploadBody = `
-      <p class="small">Hast du schon ein Samsung-Zertifikat aus Tizen Studio: die Dateien <b>author.p12</b> und <b>distributor.p12</b> (Stufe Partner, mit der Geräte-ID des Rahmens) und das Passwort dazu.</p>
+      <p class="small">${t('If you already have a Samsung certificate from Tizen Studio: the files <b>author.p12</b> and <b>distributor.p12</b> (Partner level, with the device ID of the frame) and their password.', 'Hast du schon ein Samsung-Zertifikat aus Tizen Studio: die Dateien <b>author.p12</b> und <b>distributor.p12</b> (Stufe Partner, mit der Geräte-ID des Rahmens) und das Passwort dazu.')}</p>
       <form id="cert-form">
         <label class="field">author.p12<input type="file" name="author" accept=".p12" required></label>
         <label class="field">distributor.p12<input type="file" name="distributor" accept=".p12" required></label>
-        <label class="field">Passwort<input type="password" name="password" autocomplete="off"></label>
-        <label class="field">Passwort für distributor.p12, falls anders<input type="password" name="password2" autocomplete="off"></label>
-        <button class="primary" type="submit">Hochladen und App bauen</button>
+        <label class="field">${t('Password', 'Passwort')}<input type="password" name="password" autocomplete="off"></label>
+        <label class="field">${t('Password for distributor.p12, if different', 'Passwort für distributor.p12, falls anders')}<input type="password" name="password2" autocomplete="off"></label>
+        <button class="primary" type="submit">${t('Upload and build the app', 'Hochladen und App bauen')}</button>
       </form>
-      <p class="small muted">Das Passwort wird nicht gespeichert, nur der Schlüssel. Er bleibt auf diesem Server.</p>`;
+      <p class="small muted">${t('The password is not stored, only the key. It stays on this server.', 'Das Passwort wird nicht gespeichert, nur der Schlüssel. Er bleibt auf diesem Server.')}</p>`;
   const certCard = c ? `
     <section class="card">
-      <h2>Samsung-Zertifikat</h2>
-      <p>${esc(c.author.subject || 'ohne Namen')}, gültig bis ${esc(c.distributor.not_after || '?')}<br>
-      <span class="small muted">Für Rahmen mit der Geräte-ID ${c.distributor.duids.map(esc).join(', ')}</span></p>
-      ${c.distributor.partner ? '' : '<div class="warn">Das Zertifikat hat nur die Stufe „Public“. Die App braucht „Partner“, sonst kann sie den Rahmen nicht schlafen legen und wecken.</div>'}
-      ${c.distributor.samsung ? '' : '<div class="warn">Das ist kein Samsung-Zertifikat. Ein Tizen-Zertifikat reicht für den Rahmen nicht.</div>'}
-      <p class="small muted">Der Server baut und signiert die App selbst, auch nach jedem Update von rahmen.</p>
-      <button id="cert-del">Zertifikat entfernen</button>
+      <h2>${t('Samsung certificate', 'Samsung-Zertifikat')}</h2>
+      <p>${esc(c.author.subject || t('no name', 'ohne Namen'))}, ${t('valid until', 'gültig bis')} ${esc(c.distributor.not_after || '?')}<br>
+      <span class="small muted">${t('For frames with the device ID', 'Für Rahmen mit der Geräte-ID')} ${c.distributor.duids.map(esc).join(', ')}</span></p>
+      ${c.distributor.partner ? '' : `<div class="warn">${t('The certificate only has the “Public” level. The app needs “Partner”, otherwise it cannot put the frame to sleep and wake it up.', 'Das Zertifikat hat nur die Stufe „Public“. Die App braucht „Partner“, sonst kann sie den Rahmen nicht schlafen legen und wecken.')}</div>`}
+      ${c.distributor.samsung ? '' : `<div class="warn">${t('This is not a Samsung certificate. A Tizen certificate is not enough for the frame.', 'Das ist kein Samsung-Zertifikat. Ein Tizen-Zertifikat reicht für den Rahmen nicht.')}</div>`}
+      <p class="small muted">${t('The server builds and signs the app itself, also after every update of rahmen.', 'Der Server baut und signiert die App selbst, auch nach jedem Update von rahmen.')}</p>
+      <button id="cert-del">${t('Remove certificate', 'Zertifikat entfernen')}</button>
     </section>
-    <details class="card"><summary>Neues Zertifikat von Samsung holen</summary>${samsungBody}</details>
-    <details class="card"><summary>Anderes Zertifikat hochladen</summary>${uploadBody}</details>` : `
+    <details class="card"><summary>${t('Get a new certificate from Samsung', 'Neues Zertifikat von Samsung holen')}</summary>${samsungBody}</details>
+    <details class="card"><summary>${t('Upload another certificate', 'Anderes Zertifikat hochladen')}</summary>${uploadBody}</details>` : `
     <section class="card">
-      <h2>Zertifikat von Samsung holen</h2>${samsungBody}
+      <h2>${t('Get a certificate from Samsung', 'Zertifikat von Samsung holen')}</h2>${samsungBody}
     </section>
-    <details class="card"><summary>Vorhandenes Zertifikat hochladen</summary>${uploadBody}</details>`;
-  view.innerHTML = `<div class="spread"><a href="#/einstellungen" class="btn">‹ Einstellungen</a></div><h1>Rahmen-App</h1>
+    <details class="card"><summary>${t('Upload an existing certificate', 'Vorhandenes Zertifikat hochladen')}</summary>${uploadBody}</details>`;
+  view.innerHTML = `<div class="spread"><a href="#/einstellungen" class="btn">${t('‹ Settings', '‹ Einstellungen')}</a></div><h1>${t('Frame app', 'Rahmen-App')}</h1>
     <section class="card">
-      ${fa.package ? `<p>Bereit: Version <b>${esc(fa.package.version)}</b>. Der Rahmen holt sie beim nächsten Aufwachen.</p>` : '<p class="muted">Noch keine App bereit.</p>'}
-      ${url ? `<p class="small">Im Rahmen unter <i>Inhaltsquelle › Benutzerdefiniert</i> eintragen:<br><code>${esc(url)}/install</code></p>` : ''}
-      <p class="small muted">Diese Adresse darf sich später nicht mehr ändern, sonst verliert der Rahmen seine Verbindung. Am besten bekommt der Server im Router eine feste IP.</p>
+      ${fa.package ? `<p>${t(`Ready: version <b>${esc(fa.package.version)}</b>. The frame fetches it the next time it wakes up.`, `Bereit: Version <b>${esc(fa.package.version)}</b>. Der Rahmen holt sie beim nächsten Aufwachen.`)}</p>` : `<p class="muted">${t('No app ready yet.', 'Noch keine App bereit.')}</p>`}
+      ${url ? `<p class="small">${t('Enter on the frame under <i>Content source › Custom</i>:', 'Im Rahmen unter <i>Inhaltsquelle › Benutzerdefiniert</i> eintragen:')}<br><code>${esc(url)}/install</code></p>` : ''}
+      <p class="small muted">${t('This address must not change later, or the frame loses its connection. Best give the server a fixed IP in your router.', 'Diese Adresse darf sich später nicht mehr ändern, sonst verliert der Rahmen seine Verbindung. Am besten bekommt der Server im Router eine feste IP.')}</p>
     </section>
     ${certCard}
-    <details class="card"><summary>Fertige App (.wgt) hochladen</summary>
-      <p class="small muted">Nur, wenn du die App selbst gebaut hast. Mit Zertifikat baut der Server sie bei der nächsten Änderung wieder selbst.</p>
-      <label class="btn">.wgt hochladen<input type="file" id="wgt" accept=".wgt" hidden></label>
+    <details class="card"><summary>${t('Upload a finished app (.wgt)', 'Fertige App (.wgt) hochladen')}</summary>
+      <p class="small muted">${t('Only if you built the app yourself. With a certificate, the server builds it again itself at the next change.', 'Nur, wenn du die App selbst gebaut hast. Mit Zertifikat baut der Server sie bei der nächsten Änderung wieder selbst.')}</p>
+      <label class="btn">${t('Upload .wgt', '.wgt hochladen')}<input type="file" id="wgt" accept=".wgt" hidden></label>
     </details>`;
   $('#wgt').onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
     const fd = new FormData(); fd.append('wgt', f, f.name);
-    try { const r = await api('/api/package', { method: 'POST', body: fd }); toast(`App ${r.version} bereit. Der Rahmen holt sie beim nächsten Aufwachen.`); routes.app(); } catch (err) { fail(err); }
+    try { const r = await api('/api/package', { method: 'POST', body: fd }); toast(t(`App ${r.version} ready. The frame fetches it the next time it wakes up.`, `App ${r.version} bereit. Der Rahmen holt sie beim nächsten Aufwachen.`)); routes.app(); } catch (err) { fail(err); }
   };
   const form = $('#cert-form');
   if (form) form.onsubmit = async (e) => {
     e.preventDefault();
-    const btn = $('button[type=submit]', form); btn.disabled = true; btn.textContent = 'Baue die App …';
+    const btn = $('button[type=submit]', form); btn.disabled = true; btn.textContent = t('Building the app …', 'Baue die App …');
     try {
       const r = await api('/api/frame-app/certificate', { method: 'POST', body: new FormData(form) });
-      toast(r.package ? `App ${r.package.version} gebaut und signiert.` : 'Zertifikat gespeichert.');
+      toast(r.package ? t(`App ${r.package.version} built and signed.`, `App ${r.package.version} gebaut und signiert.`) : t('Certificate saved.', 'Zertifikat gespeichert.'));
       routes.app();
-    } catch (err) { fail(err); btn.disabled = false; btn.textContent = 'Hochladen und App bauen'; }
+    } catch (err) { fail(err); btn.disabled = false; btn.textContent = t('Upload and build the app', 'Hochladen und App bauen'); }
   };
   $('#duid-get').onclick = async (e) => {
-    const b = e.target; b.disabled = true; b.textContent = 'Suche den Rahmen …';
-    try { const r = await api('/api/frame-app/duid', { method: 'POST' }); $('#duid').value = r.duid; toast(`Geräte-ID vom Rahmen ${r.ip} geholt.`); }
-    catch (err) { fail(new Error(`${err.message}. Ist der Entwicklermodus mit ${serverIp} an und der Rahmen wach?`)); }
-    b.disabled = false; b.textContent = 'Vom Rahmen holen';
+    const b = e.target; b.disabled = true; b.textContent = t('Looking for the frame …', 'Suche den Rahmen …');
+    try { const r = await api('/api/frame-app/duid', { method: 'POST' }); $('#duid').value = r.duid; toast(t(`Got the device ID from the frame ${r.ip}.`, `Geräte-ID vom Rahmen ${r.ip} geholt.`)); }
+    catch (err) { fail(new Error(t(`${err.message}. Is developer mode on with ${serverIp}, and is the frame awake?`, `${err.message}. Ist der Entwicklermodus mit ${serverIp} an und der Rahmen wach?`))); }
+    b.disabled = false; b.textContent = t('Get from the frame', 'Vom Rahmen holen');
   };
   $('#sam-start').onclick = async () => {
     const duid = $('#duid').value.trim();
-    if (!duid) { fail(new Error('Erst die Geräte-ID eintragen oder vom Rahmen holen.')); return; }
+    if (!duid) { fail(new Error(t('First enter the device ID or get it from the frame.', 'Erst die Geräte-ID eintragen oder vom Rahmen holen.'))); return; }
     try {
       const r = await api('/api/frame-app/samsung', { method: 'POST', json: { duids: [duid], origin: location.origin } });
       const win = /Win/.test(navigator.platform || navigator.userAgent);
       const cmdRow = (label, how, cmd) => `<p class="small"><b>${label}:</b> ${how}</p><input type="text" class="cmd" readonly value="${esc(cmd)}">`;
-      const winRow = `<p class="small"><b>Windows:</b> <a class="btn" href="${esc(r.windows)}" download="rahmen-samsung.cmd">rahmen-samsung.cmd laden</a><br>Dann die Datei öffnen (Doppelklick im Download-Ordner). Fragt der Browser oder Windows nach, ob du sie behalten bzw. ausführen willst: ja.</p>`;
-      const rows = [winRow, cmdRow('Mac/Linux', 'ein Terminal öffnen (Mac: Programm „Terminal“), diese Zeile einfügen, Enter', r.unix)];
+      const winRow = `<p class="small"><b>Windows:</b> <a class="btn" href="${esc(r.windows)}" download="rahmen-samsung.cmd">${t('Download rahmen-samsung.cmd', 'rahmen-samsung.cmd laden')}</a><br>${t('Then open the file (double-click it in the Downloads folder). If the browser or Windows asks whether to keep or run it: yes.', 'Dann die Datei öffnen (Doppelklick im Download-Ordner). Fragt der Browser oder Windows nach, ob du sie behalten bzw. ausführen willst: ja.')}</p>`;
+      const rows = [winRow, cmdRow('Mac/Linux', t('open a terminal (Mac: the “Terminal” app), paste this line, Enter', 'ein Terminal öffnen (Mac: Programm „Terminal“), diese Zeile einfügen, Enter'), r.unix)];
       $('#sam-steps').innerHTML = `${(win ? rows : rows.reverse()).join('')}
-        <p class="small">Der Browser öffnet die Anmeldung bei Samsung. Danach holt der Server das Zertifikat und baut die App; du landest wieder hier. Datei und Zeile gelten 30 Minuten.</p>`;
-      document.querySelectorAll('#sam-steps .cmd').forEach((i) => { i.onfocus = () => { i.select(); try { navigator.clipboard.writeText(i.value); toast('Kopiert.'); } catch (_) {} }; });
+        <p class="small">${t('The browser opens the Samsung sign-in. Afterwards the server fetches the certificate and builds the app; you end up back here. File and line are valid for 30 minutes.', 'Der Browser öffnet die Anmeldung bei Samsung. Danach holt der Server das Zertifikat und baut die App; du landest wieder hier. Datei und Zeile gelten 30 Minuten.')}</p>`;
+      document.querySelectorAll('#sam-steps .cmd').forEach((i) => { i.onfocus = () => { i.select(); try { navigator.clipboard.writeText(i.value); toast(t('Copied.', 'Kopiert.')); } catch (_) {} }; });
     } catch (err) { fail(err); }
   };
   const del = $('#cert-del');
   if (del) del.onclick = async () => {
-    if (!confirm('Zertifikat vom Server löschen? Die fertige App bleibt, wird aber nicht mehr neu gebaut.')) return;
+    if (!confirm(t('Delete the certificate from the server? The finished app stays, but will no longer be rebuilt.', 'Zertifikat vom Server löschen? Die fertige App bleibt, wird aber nicht mehr neu gebaut.'))) return;
     try { await api('/api/frame-app/certificate', { method: 'DELETE' }); routes.app(); } catch (err) { fail(err); }
   };
 };
 
 // -- Version und Updates ------------------------------------------------------------
 routes.version = async () => {
-  view.innerHTML = `<div class="spread"><a href="#/einstellungen" class="btn">‹ Einstellungen</a></div><h1>Version und Updates</h1>
-    <section class="card" id="upd"><p class="muted">Frage GitHub nach der neuesten Version …</p></section>`;
+  view.innerHTML = `<div class="spread"><a href="#/einstellungen" class="btn">${t('‹ Settings', '‹ Einstellungen')}</a></div><h1>${t('Version and updates', 'Version und Updates')}</h1>
+    <section class="card" id="upd"><p class="muted">${t('Asking GitHub for the latest version …', 'Frage GitHub nach der neuesten Version …')}</p></section>`;
   const u = await api('/api/update');
   const box = $('#upd');
-  const notes = u.latest && u.latest.notes ? `<details><summary>Was ist neu in ${esc(u.latest.version)}</summary><p class="small" style="white-space:pre-wrap">${esc(u.latest.notes)}</p></details>` : '';
-  box.innerHTML = `<p>Installiert: <b>${esc(u.current)}</b></p>
-    ${u.error ? `<p class="small muted">Neueste Version nicht abrufbar: ${esc(u.error)}</p>` : ''}
-    ${u.latest && !u.available ? '<p>Das ist die neueste Version.</p>' : ''}
-    ${u.available ? `<p>Neu: <b>${esc(u.latest.version)}</b></p>${notes}
-      ${u.cannot_apply ? `<p class="small">${esc(u.cannot_apply)}</p>` : '<button class="primary" id="go">Jetzt aktualisieren</button><p class="small muted">Dauert etwa eine Minute. Vorher wird die Datenbank gesichert; Bilder und Einstellungen bleiben.</p>'}` : ''}`;
+  const notes = u.latest && u.latest.notes ? `<details><summary>${t(`What’s new in ${esc(u.latest.version)}`, `Was ist neu in ${esc(u.latest.version)}`)}</summary><p class="small" style="white-space:pre-wrap">${esc(u.latest.notes)}</p></details>` : '';
+  box.innerHTML = `<p>${t('Installed', 'Installiert')}: <b>${esc(u.current)}</b></p>
+    ${u.error ? `<p class="small muted">${t('Could not get the latest version', 'Neueste Version nicht abrufbar')}: ${esc(u.error)}</p>` : ''}
+    ${u.latest && !u.available ? `<p>${t('This is the latest version.', 'Das ist die neueste Version.')}</p>` : ''}
+    ${u.available ? `<p>${t('New', 'Neu')}: <b>${esc(u.latest.version)}</b></p>${notes}
+      ${u.cannot_apply ? `<p class="small">${esc(u.cannot_apply)}</p>` : `<button class="primary" id="go">${t('Update now', 'Jetzt aktualisieren')}</button><p class="small muted">${t('Takes about a minute. The database is backed up first; pictures and settings stay.', 'Dauert etwa eine Minute. Vorher wird die Datenbank gesichert; Bilder und Einstellungen bleiben.')}</p>`}` : ''}`;
   const go = $('#go');
   if (go) go.onclick = async () => {
-    go.disabled = true; go.textContent = 'Lädt …';
+    go.disabled = true; go.textContent = t('Loading …', 'Lädt …');
     try {
       await api('/api/update', { method: 'POST', json: { version: u.latest.version } });
-      box.innerHTML = '<p>Update eingespielt, der Server startet neu …</p>';
+      box.innerHTML = `<p>${t('Update installed, the server is restarting …', 'Update eingespielt, der Server startet neu …')}</p>`;
       // wait for the new program to answer, then show the page again
       for (let i = 0; i < 60; i++) {
         await new Promise((r) => setTimeout(r, 2000));
         try { const s = await fetch('/api/auth'); if (s.ok) { location.reload(); return; } } catch (_) { /* still restarting */ }
       }
-      box.innerHTML = '<p>Der Server meldet sich noch nicht. Seite gleich neu laden.</p>';
-    } catch (err) { fail(err); go.disabled = false; go.textContent = 'Jetzt aktualisieren'; }
+      box.innerHTML = `<p>${t('The server is not answering yet. Reload the page in a moment.', 'Der Server meldet sich noch nicht. Seite gleich neu laden.')}</p>`;
+    } catch (err) { fail(err); go.disabled = false; go.textContent = t('Update now', 'Jetzt aktualisieren'); }
   };
 };
 
@@ -808,10 +862,10 @@ routes.protokoll = async (_arg, params) => {
   const list = events.filter((e) => !only || e.level !== 'info');
   const shown = all ? list : list.slice(0, 100);
   const q = (o) => '#/protokoll?' + new URLSearchParams({ ...(only ? { nur: 'probleme' } : {}), ...(all ? { alle: '1' } : {}), ...o }).toString();
-  view.innerHTML = `<div class="spread"><a href="#/einstellungen" class="btn">‹ Einstellungen</a></div><h1>Protokoll</h1>
-    <div class="row"><a class="btn chip ${only ? '' : 'on'}" href="#/protokoll">Alle</a><a class="btn chip ${only ? 'on' : ''}" href="#/protokoll?nur=probleme">Nur Probleme</a></div>
-    <section class="card tight list small">${shown.map((e) => `<div><span class="muted">${when(e.at)}</span>${e.level !== 'info' ? ` <span class="badge">${esc(e.level)}</span>` : ''}<br>${esc(e.msg)}</div>`).join('') || '<div class="muted">Nichts.</div>'}</section>
-    ${shown.length < list.length ? `<a class="btn" href="${q({ alle: '1' })}">Alle ${list.length} zeigen</a>` : ''}`;
+  view.innerHTML = `<div class="spread"><a href="#/einstellungen" class="btn">${t('‹ Settings', '‹ Einstellungen')}</a></div><h1>${t('Log', 'Protokoll')}</h1>
+    <div class="row"><a class="btn chip ${only ? '' : 'on'}" href="#/protokoll">${t('All', 'Alle')}</a><a class="btn chip ${only ? 'on' : ''}" href="#/protokoll?nur=probleme">${t('Problems only', 'Nur Probleme')}</a></div>
+    <section class="card tight list small">${shown.map((e) => `<div><span class="muted">${when(e.at)}</span>${e.level !== 'info' ? ` <span class="badge">${esc(e.level)}</span>` : ''}<br>${esc(e.msg)}</div>`).join('') || `<div class="muted">${t('Nothing.', 'Nichts.')}</div>`}</section>
+    ${shown.length < list.length ? `<a class="btn" href="${q({ alle: '1' })}">${t(`Show all ${list.length}`, `Alle ${list.length} zeigen`)}</a>` : ''}`;
 };
 
 // -- Ausschnitte (Vorschläge nach dem Hochladen) -----------------------------------
@@ -826,7 +880,7 @@ routes.ausschnitte = async (_arg, params) => {
     ? (await Promise.all(ids.map((id) => api('/api/photos/' + id).catch(() => null)))).filter(Boolean)
     : (await api('/api/photos?view=unreviewed')).photos;
   if (!photos.length) {
-    view.innerHTML = `<h1>Ausschnitte</h1><p class="hint">Nichts zu tun: alle Bilder haben ihre Ausschnitte.</p><p><a class="btn" href="#/bilder">Zu den Bildern</a></p>`;
+    view.innerHTML = `<h1>${t('Cutouts', 'Ausschnitte')}</h1><p class="hint">${t('Nothing to do: all pictures have their cutouts.', 'Nichts zu tun: alle Bilder haben ihre Ausschnitte.')}</p><p><a class="btn" href="#/bilder">${t('To the pictures', 'Zu den Bildern')}</a></p>`;
     return;
   }
   let i = 0;
@@ -836,18 +890,18 @@ routes.ausschnitte = async (_arg, params) => {
     const rows = formats.map((f) => {
       const list = cutouts.filter((c) => c.format === f.key);
       const tiles = list.map((c) => `
-        <button class="cut ${c.chosen ? 'on' : ''} ${c.suitable ? '' : 'meh'}" data-id="${c.id}" style="aspect-ratio:${f.ratio};${cutStyle(p, c.crop)}" aria-label="${f.label}${c.chosen ? ', gewählt' : ''}">
-          ${c.source === 'user' ? `<span class="tag">eigener</span><span class="del" data-del="${c.id}" aria-label="Löschen">&#x2715;</span>` : c.suitable ? '' : '<span class="tag">eher nicht</span>'}
+        <button class="cut ${c.chosen ? 'on' : ''} ${c.suitable ? '' : 'meh'}" data-id="${c.id}" style="aspect-ratio:${f.ratio};${cutStyle(p, c.crop)}" aria-label="${f.label}${c.chosen ? t(', chosen', ', gewählt') : ''}">
+          ${c.source === 'user' ? `<span class="tag">${t('own', 'eigener')}</span><span class="del" data-del="${c.id}" aria-label="${t('Delete', 'Löschen')}">&#x2715;</span>` : c.suitable ? '' : `<span class="tag">${t('rather not', 'eher nicht')}</span>`}
         </button>`).join('');
-      return `<div class="cutrow"><div class="spread"><b>${f.label}</b><button class="small" data-own="${f.key}">Eigener Ausschnitt</button></div>
-        <div class="cuts">${tiles || '<span class="small muted">kein Vorschlag</span>'}</div></div>`;
+      return `<div class="cutrow"><div class="spread"><b>${f.label}</b><button class="small" data-own="${f.key}">${t('Own cutout', 'Eigener Ausschnitt')}</button></div>
+        <div class="cuts">${tiles || `<span class="small muted">${t('no suggestion', 'kein Vorschlag')}</span>`}</div></div>`;
     }).join('');
     view.innerHTML = `
-      <div class="spread"><h1>Ausschnitte</h1><span class="small muted">${i + 1} von ${photos.length}</span></div>
-      <p class="small muted">Tippe an, was du behalten willst. Den Ausschnitt fürs ganze Panel zeigt der Rahmen an Tagen ohne Informationen, den 4:3-Ausschnitt neben der Info-Spalte. „Eher nicht“ heißt: dabei fehlt zu viel vom Bild.</p>
+      <div class="spread"><h1>${t('Cutouts', 'Ausschnitte')}</h1><span class="small muted">${t(`${i + 1} of ${photos.length}`, `${i + 1} von ${photos.length}`)}</span></div>
+      <p class="small muted">${t('Tap what you want to keep. The frame shows the full-panel cutout on days without info, and the 4:3 cutout next to the info column. “Rather not” means: too much of the picture is cut off.', 'Tippe an, was du behalten willst. Den Ausschnitt fürs ganze Panel zeigt der Rahmen an Tagen ohne Informationen, den 4:3-Ausschnitt neben der Info-Spalte. „Eher nicht“ heißt: dabei fehlt zu viel vom Bild.')}</p>
       <div class="card tight"><img class="full" src="${p.thumb}" alt=""><p class="small muted">${esc(p.filename)}</p></div>
       ${rows}
-      <div class="row" style="margin-top:14px"><button class="grow" id="skip">Später</button><button class="primary grow" id="done">Fertig${i + 1 < photos.length ? ' · nächstes Bild' : ''}</button></div>`;
+      <div class="row" style="margin-top:14px"><button class="grow" id="skip">${t('Later', 'Später')}</button><button class="primary grow" id="done">${t('Done', 'Fertig')}${i + 1 < photos.length ? t(' · next picture', ' · nächstes Bild') : ''}</button></div>`;
     $$('.cut').forEach((b) => b.onclick = async (e) => {
       const c = cutouts.find((x) => x.id === Number(b.dataset.id));
       try {
@@ -861,7 +915,7 @@ routes.ausschnitte = async (_arg, params) => {
       if (mark) await api(`/api/photos/${p.id}/reviewed`, { method: 'POST' });
       i++;
       if (i < photos.length) show();
-      else { toast('Ausschnitte gespeichert'); location.hash = '#/bilder'; }
+      else { toast(t('Cutouts saved', 'Ausschnitte gespeichert')); location.hash = '#/bilder'; }
     };
     $('#skip').onclick = () => next(false);
     $('#done').onclick = () => next(true);
@@ -882,11 +936,11 @@ function ownCutout(p, fmt, after) {
   };
   setSize(0.8);
   const card = sheet(`
-    <div class="spread"><b>${fmt.label}</b><button id="oclose">Schließen</button></div>
+    <div class="spread"><b>${fmt.label}</b><button id="oclose">${t('Close', 'Schließen')}</button></div>
     <div class="editor" id="oed"><img id="oimg" src="/photos/${p.id}/image" alt=""><div class="box" id="obox"></div></div>
-    <label class="field">Größe des Ausschnitts<input type="range" id="ozoom" min="20" max="100" value="80"></label>
-    <p class="small muted">Rahmen verschieben, mit dem Regler größer oder kleiner.</p>
-    <div class="row"><button class="primary grow" id="osave">Ausschnitt übernehmen</button></div>`);
+    <label class="field">${t('Size of the crop', 'Größe des Ausschnitts')}<input type="range" id="ozoom" min="20" max="100" value="80"></label>
+    <p class="small muted">${t('Move the box, make it bigger or smaller with the slider.', 'Rahmen verschieben, mit dem Regler größer oder kleiner.')}</p>
+    <div class="row"><button class="primary grow" id="osave">${t('Use this cutout', 'Ausschnitt übernehmen')}</button></div>`);
   const img = $('#oimg', card), box = $('#obox', card), ed = $('#oed', card);
   const place = () => {
     if (!img.clientWidth) return;
@@ -910,14 +964,14 @@ function ownCutout(p, fmt, after) {
   $('#osave', card).onclick = async () => {
     try {
       await api(`/api/photos/${p.id}/cutouts`, { method: 'POST', json: { format: fmt.key, ...crop } });
-      closeSheet(); toast('Ausschnitt gespeichert'); after();
+      closeSheet(); toast(t('Cutout saved', 'Ausschnitt gespeichert')); after();
     } catch (e) { fail(e); }
   };
 }
 
 // -- Infos (Übersicht und je Quelle eine Seite) --------------------------------------
 const placeHits = (hits, attr, i, label) => hits.map((p, j) => `<button class="spread hit" ${attr}="${i}" data-j="${j}"><span>${esc(p.name)}<span class="muted"> · ${esc([p.region, p.country].filter(Boolean).join(', '))}</span></span><span class="muted">${label}</span></button>`).join('');
-const skiHits = (hits, attr, i) => hits.map((r, j) => `<button class="spread hit" ${attr}="${i}" data-j="${j}"><span>${esc(r.name)}<span class="muted"> · ${esc(r.country)}</span></span><span class="muted">hinzufügen</span></button>`).join('');
+const skiHits = (hits, attr, i) => hits.map((r, j) => `<button class="spread hit" ${attr}="${i}" data-j="${j}"><span>${esc(r.name)}<span class="muted"> · ${esc(r.country)}</span></span><span class="muted">${t('add', 'hinzufügen')}</span></button>`).join('');
 const placeName = (p) => [p.name, p.region].filter(Boolean).join(', ');
 const onEnter = (sel, btnFor) => $$(sel).forEach((inp) => inp.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); btnFor(inp).click(); } });
 
@@ -929,79 +983,79 @@ routes.infos = async (arg) => {
   const state = (configured, f) => !configured ? 'off' : errs(f).length ? 'bad' : 'ok';
   const errLine = (f, fallback) => { const e = errs(f)[0]; return e ? `${e.label.split(' · ').pop()}: ${e.error}` : fallback; };
   const fc = src.find((x) => x.key === 'forecast');
-  const wetter = !info.weather.place ? 'Kein Ort gewählt' : `${info.weather.place.split(',')[0]}${fc && fc.summary ? ' · ' + fc.summary : ''}${info.weather.place2 ? ' · zweiter Ort ' + info.weather.place2.split(',')[0] : ''}`;
-  const upcoming = (info.trips || []).filter((t) => (t.to || t.from) >= localDate(new Date()));
-  const urlaub = st.trip ? `${st.trip.title} · ${st.trip.when}${upcoming.length > 1 ? ` · ${upcoming.length} geplant` : ''}` : 'Keiner geplant';
-  const ski = (info.ski || []).length ? info.ski.map((r) => r.name.split(' - ')[0]).join(', ') : 'Keins, die Urlaube haben eigene';
+  const wetter = !info.weather.place ? t('No place chosen', 'Kein Ort gewählt') : `${info.weather.place.split(',')[0]}${fc && fc.summary ? ' · ' + fc.summary : ''}${info.weather.place2 ? t(' · second place ', ' · zweiter Ort ') + info.weather.place2.split(',')[0] : ''}`;
+  const upcoming = (info.trips || []).filter((tr) => (tr.to || tr.from) >= localDate(new Date()));
+  const urlaub = st.trip ? `${st.trip.title} · ${st.trip.when}${upcoming.length > 1 ? t(` · ${upcoming.length} planned`, ` · ${upcoming.length} geplant`) : ''}` : t('None planned', 'Keiner geplant');
+  const ski = (info.ski || []).length ? info.ski.map((r) => r.name.split(' - ')[0]).join(', ') : t('None, vacations have their own', 'Keins, die Urlaube haben eigene');
   const cals = info.calendars.filter((c) => c.url);
   const kids = info.untis.kids.filter((k) => k.user);
   const isSki = (x) => x.key.startsWith('ski-');
   const preview = (when) => `/info-preview?layout=quarter&when=${when}&t=${Date.now()}`;
   view.innerHTML = `
-    <div class="spread"><h1>Infos</h1><button id="refresh">Jetzt abrufen</button></div>
+    <div class="spread"><h1>${t('Info', 'Infos')}</h1><button id="refresh">${t('Fetch now', 'Jetzt abrufen')}</button></div>
     <section class="card tight stack">
-      <div class="spread"><b class="small">So sieht es heute aus</b>
-        <div class="seg"><button class="on" data-pv="morning">morgens</button><button data-pv="afternoon">nachmittags</button></div></div>
-      <div class="frame landscape"><img id="pv" src="${preview('morning')}" alt="Vorschau der Infos"></div>
-      <label class="field">Spalte neben dem Bild<select id="infol">${[['auto', 'Automatisch, wenn es etwas zu zeigen gibt'], ['none', 'Nie, nur das Bild mit dem Wetter'], ['quarter', 'Immer']].map(([k, l]) => `<option value="${k}" ${s.display.info_layout === k || (k === 'auto' && !['none', 'quarter'].includes(s.display.info_layout)) ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-      <p class="small muted">Nur für quer hängende Rahmen. Ohne eingerichtete Quelle zeigt der Rahmen Platzhalter.</p>
+      <div class="spread"><b class="small">${t('How it looks today', 'So sieht es heute aus')}</b>
+        <div class="seg"><button class="on" data-pv="morning">${t('morning', 'morgens')}</button><button data-pv="afternoon">${t('afternoon', 'nachmittags')}</button></div></div>
+      <div class="frame landscape"><img id="pv" src="${preview('morning')}" alt="${t('Preview of the info', 'Vorschau der Infos')}"></div>
+      <label class="field">${t('Column next to the picture', 'Spalte neben dem Bild')}<select id="infol">${[['auto', t('Automatic, when there is something to show', 'Automatisch, wenn es etwas zu zeigen gibt')], ['none', t('Never, just the picture with the weather', 'Nie, nur das Bild mit dem Wetter')], ['quarter', t('Always', 'Immer')]].map(([k, l]) => `<option value="${k}" ${s.display.info_layout === k || (k === 'auto' && !['none', 'quarter'].includes(s.display.info_layout)) ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <p class="small muted">${t('Only for frames hanging in landscape. Without a configured source, the frame shows placeholders.', 'Nur für quer hängende Rahmen. Ohne eingerichtete Quelle zeigt der Rahmen Platzhalter.')}</p>
     </section>
     <section class="card hub">
-      ${hubRow('#/infos/wetter', 'Wetter', errLine((x) => x.key.startsWith('forecast'), wetter), state(!!info.weather.place, (x) => x.key.startsWith('forecast')))}
-      ${hubRow('#/infos/urlaube', 'Urlaube', errLine((x) => x.key.startsWith('trip-'), urlaub), state(upcoming.length > 0, (x) => x.key.startsWith('trip-')))}
-      ${hubRow('#/infos/ski', 'Skigebiete', errLine(isSki, ski), state((info.ski || []).length > 0, isSki))}
-      ${hubRow('#/infos/kalender', 'Kalender und Abfuhr', errLine((x) => x.source === 'calendar', cals.length ? cals.map((c) => c.name).join(', ') : 'Kein Kalender'), state(cals.length > 0, (x) => x.source === 'calendar'))}
-      ${hubRow('#/infos/schule', 'Schule', errLine((x) => x.source === 'untis', kids.length ? `${kids.map((k) => k.name).join(', ')} · Abruf ${info.untis.fetch_time}` : 'Kein Kind eingerichtet'), state(kids.length > 0, (x) => x.source === 'untis'))}
+      ${hubRow('#/infos/wetter', t('Weather', 'Wetter'), errLine((x) => x.key.startsWith('forecast'), wetter), state(!!info.weather.place, (x) => x.key.startsWith('forecast')))}
+      ${hubRow('#/infos/urlaube', t('Vacations', 'Urlaube'), errLine((x) => x.key.startsWith('trip-'), urlaub), state(upcoming.length > 0, (x) => x.key.startsWith('trip-')))}
+      ${hubRow('#/infos/ski', t('Ski resorts', 'Skigebiete'), errLine(isSki, ski), state((info.ski || []).length > 0, isSki))}
+      ${hubRow('#/infos/kalender', t('Calendars and waste collection', 'Kalender und Abfuhr'), errLine((x) => x.source === 'calendar', cals.length ? cals.map((c) => c.name).join(', ') : t('No calendar', 'Kein Kalender')), state(cals.length > 0, (x) => x.source === 'calendar'))}
+      ${hubRow('#/infos/schule', t('School', 'Schule'), errLine((x) => x.source === 'untis', kids.length ? t(`${kids.map((k) => k.name).join(', ')} · fetched at ${info.untis.fetch_time}`, `${kids.map((k) => k.name).join(', ')} · Abruf ${info.untis.fetch_time}`) : t('No child set up', 'Kein Kind eingerichtet')), state(kids.length > 0, (x) => x.source === 'untis'))}
     </section>`;
   $$('[data-pv]').forEach((b) => b.onclick = () => { $$('[data-pv]').forEach((x) => x.classList.toggle('on', x === b)); $('#pv').src = preview(b.dataset.pv); });
   $('#infol').onchange = async (e) => {
     s.display.info_layout = e.target.value;
-    try { await api('/api/settings', { method: 'PUT', json: s }); toast('Gespeichert'); } catch (err) { fail(err); }
+    try { await api('/api/settings', { method: 'PUT', json: s }); toast(t('Saved', 'Gespeichert')); } catch (err) { fail(err); }
   };
   $('#refresh').onclick = async () => {
-    const b = $('#refresh'); b.disabled = true; b.textContent = 'Hole …';
-    try { await api('/api/info/refresh', { method: 'POST' }); toast('Abgerufen'); routes.infos(); } catch (e) { fail(e); b.disabled = false; b.textContent = 'Jetzt abrufen'; }
+    const b = $('#refresh'); b.disabled = true; b.textContent = t('Fetching …', 'Hole …');
+    try { await api('/api/info/refresh', { method: 'POST' }); toast(t('Fetched', 'Abgerufen')); routes.infos(); } catch (e) { fail(e); b.disabled = false; b.textContent = t('Fetch now', 'Jetzt abrufen'); }
   };
 };
 
-const infoPage = (o) => settingsPage({ back: '#/infos', backLabel: 'Infos', status: () => false, savedMsg: 'Gespeichert. Die Daten werden gleich geholt.', ...o });
+const infoPage = (o) => settingsPage({ back: '#/infos', backLabel: t('Info', 'Infos'), status: () => false, savedMsg: t('Saved. The data will be fetched shortly.', 'Gespeichert. Die Daten werden gleich geholt.'), ...o });
 const infoPages = {};
 
 // Wetter: home, second place, model
 infoPages.wetter = () => {
   let places = [], places2 = [];
   return infoPage({
-    title: 'Wetter', status: (x) => x.key.startsWith('forecast'),
-    intro: 'Die Kachel zeigt Tageshöchstwert, Regen, die nächsten Stunden und in einer Zeile das Wetter am zweiten Ort. Abruf stündlich über Open-Meteo, ohne Konto.',
+    title: t('Weather', 'Wetter'), status: (x) => x.key.startsWith('forecast'),
+    intro: t('The tile shows the day’s high, rain, the next hours and, in one line, the weather at the second place. Fetched hourly from Open-Meteo, no account needed.', 'Die Kachel zeigt Tageshöchstwert, Regen, die nächsten Stunden und in einer Zeile das Wetter am zweiten Ort. Abruf stündlich über Open-Meteo, ohne Konto.'),
     body: ({ s }) => {
       const w = s.info.weather;
       return `
-      <section class="card"><h2>Zuhause</h2>
-        <div class="small">${w.place ? `<b>${esc(w.place)}</b> <span class="muted">(${w.lat.toFixed(3)}, ${w.lon.toFixed(3)})</span>` : '<span class="muted">Kein Ort gewählt.</span>'}</div>
-        <div class="row"><input type="text" id="place" class="grow" placeholder="Ort suchen, z. B. Karlsruhe"><button id="geo">Suchen</button></div>
-        <div class="list small">${placeHits(places, 'data-place', 0, 'wählen')}</div>
+      <section class="card"><h2>${t('Home', 'Zuhause')}</h2>
+        <div class="small">${w.place ? `<b>${esc(w.place)}</b> <span class="muted">(${w.lat.toFixed(3)}, ${w.lon.toFixed(3)})</span>` : `<span class="muted">${t('No place chosen.', 'Kein Ort gewählt.')}</span>`}</div>
+        <div class="row"><input type="text" id="place" class="grow" placeholder="${t('Search a place, e.g. London', 'Ort suchen, z. B. Karlsruhe')}"><button id="geo">${t('Search', 'Suchen')}</button></div>
+        <div class="list small">${placeHits(places, 'data-place', 0, t('choose', 'wählen'))}</div>
       </section>
-      <section class="card"><h2>Zweiter Ort</h2>
-        <p class="small muted">Immer dabei, etwa die Großeltern. Geplante Reisen gehören unter <a href="#/infos/urlaube">Urlaube</a>.</p>
-        <div class="small">${w.place2 ? `<b>${esc(w.place2)}</b> <button class="small" id="place2del">entfernen</button>` : '<span class="muted">keiner</span>'}</div>
-        <div class="row"><input type="text" id="place2" class="grow" placeholder="Ort suchen"><button id="geo2">Suchen</button></div>
-        <div class="list small">${placeHits(places2, 'data-place2', 0, 'wählen')}</div>
+      <section class="card"><h2>${t('Second place', 'Zweiter Ort')}</h2>
+        <p class="small muted">${t('Always shown, say the grandparents. Planned trips belong under <a href="#/infos/urlaube">Vacations</a>.', 'Immer dabei, etwa die Großeltern. Geplante Reisen gehören unter <a href="#/infos/urlaube">Urlaube</a>.')}</p>
+        <div class="small">${w.place2 ? `<b>${esc(w.place2)}</b> <button class="small" id="place2del">${t('remove', 'entfernen')}</button>` : `<span class="muted">${t('none', 'keiner')}</span>`}</div>
+        <div class="row"><input type="text" id="place2" class="grow" placeholder="${t('Search a place', 'Ort suchen')}"><button id="geo2">${t('Search', 'Suchen')}</button></div>
+        <div class="list small">${placeHits(places2, 'data-place2', 0, t('choose', 'wählen'))}</div>
       </section>
       <section class="card">
-        <label class="field">Wettermodell
+        <label class="field">${t('Weather model', 'Wettermodell')}
           <select id="wmodel">
-            <option value="dwd" ${w.model === 'dwd' ? 'selected' : ''}>Deutscher Wetterdienst (ICON-D2 / ICON-EU)</option>
-            <option value="" ${w.model !== 'dwd' ? 'selected' : ''}>Automatisch (Open-Meteo wählt das Modell)</option>
+            <option value="dwd" ${w.model === 'dwd' ? 'selected' : ''}>${t('German Weather Service (ICON-D2 / ICON-EU)', 'Deutscher Wetterdienst (ICON-D2 / ICON-EU)')}</option>
+            <option value="" ${w.model !== 'dwd' ? 'selected' : ''}>${t('Automatic (Open-Meteo picks the model)', 'Automatisch (Open-Meteo wählt das Modell)')}</option>
           </select>
         </label>
-        <p class="small muted">Außerhalb Europas wählt Open-Meteo das Modell.</p>
+        <p class="small muted">${t('Outside Europe, Open-Meteo picks the model.', 'Außerhalb Europas wählt Open-Meteo das Modell.')}</p>
       </section>`;
     },
     wire: (ctx) => {
       const w = ctx.s.info.weather;
       const search = async (inp, set) => {
         const name = $(inp).value.trim(); if (!name) return;
-        try { const hits = (await api('/api/info/geocode', { method: 'POST', json: { name } })).places; if (!hits.length) toast('Nichts gefunden'); set(hits); ctx.draw(); $(inp).value = name; } catch (e) { fail(e); }
+        try { const hits = (await api('/api/info/geocode', { method: 'POST', json: { name } })).places; if (!hits.length) toast(t('Nothing found', 'Nichts gefunden')); set(hits); ctx.draw(); $(inp).value = name; } catch (e) { fail(e); }
       };
       $('#geo').onclick = () => search('#place', (h) => { places = h; });
       $('#geo2').onclick = () => search('#place2', (h) => { places2 = h; });
@@ -1018,53 +1072,55 @@ infoPages.wetter = () => {
 infoPages.urlaube = () => {
   const tripPlaces = {}, tripSki = {};
   const today = localDate(new Date());
-  const card = (t, i) => {
-    const past = (t.to || t.from) < today;
+  const card = (trip, i) => {
+    const past = (trip.to || trip.from) < today;
     return `
     <section class="card" ${past ? 'style="opacity:.6"' : ''}>
-      <div class="spread"><h2>${esc(t.name || t.place.split(',')[0] || 'Urlaub')}</h2><button class="icon" data-tdel="${i}" aria-label="Entfernen">✕</button></div>
-      <label class="field">Name auf dem Rahmen<input type="text" data-t="name" data-i="${i}" value="${esc(t.name)}" placeholder="z. B. Skiurlaub Sölden (sonst der Ort)"></label>
-      <div class="row"><label class="field grow">von<input type="date" data-t="from" data-i="${i}" value="${esc(t.from)}"></label><label class="field grow">bis<input type="date" data-t="to" data-i="${i}" value="${esc(t.to)}"></label></div>
-      <label class="switch"><span>Tage wie Wochenende<br><span class="small muted">Wochenend-Uhrzeiten im Zeitplan und Programm</span></span><input type="checkbox" data-tw="${i}" ${t.weekend !== false ? 'checked' : ''}></label>
-      <div class="small">Ort fürs Wetter: ${t.place ? `<b>${esc(t.place)}</b> <button class="small" data-tpdel="${i}">entfernen</button>` : '<span class="muted">keiner</span>'}</div>
-      <div class="row"><input type="text" class="grow" data-tpq="${i}" placeholder="Ort suchen, z. B. Sölden"><button data-tpgo="${i}">Suchen</button></div>
-      <div class="list small">${placeHits(tripPlaces[i] || [], 'data-tppick', i, 'wählen')}</div>
-      <div class="small">Skigebiete (bergfex):</div>
-      <div class="list small">${(t.ski || []).length ? t.ski.map((r, j) => `<div class="spread"><b>${esc(r.name)}</b><button class="small" data-tsdel="${i}" data-j="${j}">entfernen</button></div>`).join('') : '<span class="muted">keins</span>'}</div>
-      <div class="row"><input type="text" class="grow" data-tsq="${i}" placeholder="Skigebiet suchen, z. B. Sölden"><button data-tsgo="${i}">Suchen</button></div>
+      <div class="spread"><h2>${esc(trip.name || trip.place.split(',')[0] || t('Vacation', 'Urlaub'))}</h2><button class="icon" data-tdel="${i}" aria-label="${t('Remove', 'Entfernen')}">✕</button></div>
+      <label class="field">${t('Name on the frame', 'Name auf dem Rahmen')}<input type="text" data-t="name" data-i="${i}" value="${esc(trip.name)}" placeholder="${t('e.g. Skiing in Sölden (else the place)', 'z. B. Skiurlaub Sölden (sonst der Ort)')}"></label>
+      <div class="row"><label class="field grow">${t('from', 'von')}<input type="date" data-t="from" data-i="${i}" value="${esc(trip.from)}"></label><label class="field grow">${t('to', 'bis')}<input type="date" data-t="to" data-i="${i}" value="${esc(trip.to)}"></label></div>
+      <label class="switch"><span>${t('Days like weekend', 'Tage wie Wochenende')}<br><span class="small muted">${t('Weekend times in Times and Schedule', 'Wochenend-Uhrzeiten im Zeitplan und Programm')}</span></span><input type="checkbox" data-tw="${i}" ${trip.weekend !== false ? 'checked' : ''}></label>
+      <div class="small">${t('Place for the weather', 'Ort fürs Wetter')}: ${trip.place ? `<b>${esc(trip.place)}</b> <button class="small" data-tpdel="${i}">${t('remove', 'entfernen')}</button>` : `<span class="muted">${t('none', 'keiner')}</span>`}</div>
+      <div class="row"><input type="text" class="grow" data-tpq="${i}" placeholder="${t('Search a place, e.g. Sölden', 'Ort suchen, z. B. Sölden')}"><button data-tpgo="${i}">${t('Search', 'Suchen')}</button></div>
+      <div class="list small">${placeHits(tripPlaces[i] || [], 'data-tppick', i, t('choose', 'wählen'))}</div>
+      <div class="small">${t('Ski resorts (bergfex):', 'Skigebiete (bergfex):')}</div>
+      <div class="list small">${(trip.ski || []).length ? trip.ski.map((r, j) => `<div class="spread"><b>${esc(r.name)}</b><button class="small" data-tsdel="${i}" data-j="${j}">${t('remove', 'entfernen')}</button></div>`).join('') : `<span class="muted">${t('none', 'keins')}</span>`}</div>
+      <div class="row"><input type="text" class="grow" data-tsq="${i}" placeholder="${t('Search a ski resort, e.g. Sölden', 'Skigebiet suchen, z. B. Sölden')}"><button data-tsgo="${i}">${t('Search', 'Suchen')}</button></div>
       <div class="list small">${skiHits(tripSki[i] || [], 'data-tspick', i)}</div>
     </section>`;
   };
+  // snow report rows: key "ski-…", label "<snow report, translated> · <short resort name>"
+  const shortName = (r) => r.name.split(' - ')[0].split(' / ')[0].trim();
   return infoPage({
-    title: 'Urlaube', status: (x, { s }) => x.key.startsWith('trip-') || s.info.trips.some((t) => (t.ski || []).some((r) => x.label === 'Schneebericht · ' + r.name.split(' - ')[0].split(' / ')[0].trim())),
-    intro: 'Der laufende oder nächste Urlaub steht mit Countdown, dem Wetter am Ziel (für den Anreisetag, sobald die 16-Tage-Vorhersage ihn erreicht) und dem Schneebericht seiner Skigebiete in der Wetterkachel.',
+    title: t('Vacations', 'Urlaube'), status: (x, { s }) => x.key.startsWith('trip-') || (x.key.startsWith('ski-') && s.info.trips.some((trip) => (trip.ski || []).some((r) => x.label.split(' · ').pop() === shortName(r)))),
+    intro: t('The current or next vacation appears in the weather tile with a countdown, the weather at the destination (for the day you arrive, once the 16-day forecast reaches it) and the snow report of its ski resorts.', 'Der laufende oder nächste Urlaub steht mit Countdown, dem Wetter am Ziel (für den Anreisetag, sobald die 16-Tage-Vorhersage ihn erreicht) und dem Schneebericht seiner Skigebiete in der Wetterkachel.'),
     body: ({ s }) => {
       const trips = s.info.trips;
-      const idx = trips.map((t, i) => i);
+      const idx = trips.map((_trip, i) => i);
       const coming = idx.filter((i) => (trips[i].to || trips[i].from) >= today);
       const past = idx.filter((i) => (trips[i].to || trips[i].from) < today);
       return `${coming.map((i) => card(trips[i], i)).join('')}
-        <button id="tadd">＋ Urlaub</button>
-        ${past.length ? `<details><summary class="small muted">Vorbei (${past.length})</summary><div class="stack" style="margin-top:10px">${past.map((i) => card(trips[i], i)).join('')}</div></details>` : ''}`;
+        <button id="tadd">${t('＋ Vacation', '＋ Urlaub')}</button>
+        ${past.length ? `<details><summary class="small muted">${t(`Past (${past.length})`, `Vorbei (${past.length})`)}</summary><div class="stack" style="margin-top:10px">${past.map((i) => card(trips[i], i)).join('')}</div></details>` : ''}`;
     },
     wire: (ctx) => {
       const trips = ctx.s.info.trips;
       $('#tadd').onclick = () => { trips.push({ name: '', from: today, to: today, place: '', lat: 0, lon: 0, ski: [], weekend: true }); ctx.redraw(); };
-      $$('[data-tdel]').forEach((b) => b.onclick = () => { if (confirm('Diesen Urlaub entfernen?')) { trips.splice(b.dataset.tdel, 1); for (const k of [tripPlaces, tripSki]) Object.keys(k).forEach((x) => delete k[x]); ctx.redraw(); } });
+      $$('[data-tdel]').forEach((b) => b.onclick = () => { if (confirm(t('Remove this vacation?', 'Diesen Urlaub entfernen?'))) { trips.splice(b.dataset.tdel, 1); for (const k of [tripPlaces, tripSki]) Object.keys(k).forEach((x) => delete k[x]); ctx.redraw(); } });
       $$('[data-t]').forEach((i) => i.onchange = () => {
-        const t = trips[i.dataset.i];
-        t[i.dataset.t] = i.value.trim();
-        if (i.dataset.t === 'from' && (!t.to || t.to < t.from)) { t.to = t.from; $(`[data-t="to"][data-i="${i.dataset.i}"]`).value = t.to; }
+        const trip = trips[i.dataset.i];
+        trip[i.dataset.t] = i.value.trim();
+        if (i.dataset.t === 'from' && (!trip.to || trip.to < trip.from)) { trip.to = trip.from; $(`[data-t="to"][data-i="${i.dataset.i}"]`).value = trip.to; }
         ctx.touch();
       });
       $$('[data-tw]').forEach((c) => c.onchange = () => { trips[c.dataset.tw].weekend = c.checked; ctx.touch(); });
       $$('[data-tpgo]').forEach((b) => b.onclick = async () => {
         const i = b.dataset.tpgo; const name = $(`[data-tpq="${i}"]`).value.trim(); if (!name) return;
-        try { tripPlaces[i] = (await api('/api/info/geocode', { method: 'POST', json: { name } })).places; if (!tripPlaces[i].length) toast('Nichts gefunden'); ctx.draw(); $(`[data-tpq="${i}"]`).value = name; } catch (e) { fail(e); }
+        try { tripPlaces[i] = (await api('/api/info/geocode', { method: 'POST', json: { name } })).places; if (!tripPlaces[i].length) toast(t('Nothing found', 'Nichts gefunden')); ctx.draw(); $(`[data-tpq="${i}"]`).value = name; } catch (e) { fail(e); }
       });
       $$('[data-tsgo]').forEach((b) => b.onclick = async () => {
         const i = b.dataset.tsgo; const name = $(`[data-tsq="${i}"]`).value.trim(); if (!name) return;
-        try { tripSki[i] = (await api('/api/info/ski-search', { method: 'POST', json: { name } })).resorts; if (!tripSki[i].length) toast('Kein Skigebiet dieses Namens bei bergfex'); ctx.draw(); $(`[data-tsq="${i}"]`).value = name; } catch (e) { fail(e); }
+        try { tripSki[i] = (await api('/api/info/ski-search', { method: 'POST', json: { name } })).resorts; if (!tripSki[i].length) toast(t('No ski resort of that name on bergfex', 'Kein Skigebiet dieses Namens bei bergfex')); ctx.draw(); $(`[data-tsq="${i}"]`).value = name; } catch (e) { fail(e); }
       });
       onEnter('[data-tpq]', (inp) => $(`[data-tpgo="${inp.dataset.tpq}"]`));
       onEnter('[data-tsq]', (inp) => $(`[data-tsgo="${inp.dataset.tsq}"]`));
@@ -1074,9 +1130,9 @@ infoPages.urlaube = () => {
       });
       $$('[data-tpdel]').forEach((b) => b.onclick = () => { Object.assign(trips[b.dataset.tpdel], { place: '', lat: 0, lon: 0 }); ctx.redraw(); });
       $$('[data-tspick]').forEach((b) => b.onclick = () => {
-        const i = b.dataset.tspick; const r = tripSki[i][b.dataset.j]; const t = trips[i];
-        t.ski = t.ski || [];
-        if (!t.ski.some((x) => x.url === r.url)) t.ski.push({ name: r.name, url: r.url });
+        const i = b.dataset.tspick; const r = tripSki[i][b.dataset.j]; const trip = trips[i];
+        trip.ski = trip.ski || [];
+        if (!trip.ski.some((x) => x.url === r.url)) trip.ski.push({ name: r.name, url: r.url });
         delete tripSki[i]; ctx.redraw();
       });
       $$('[data-tsdel]').forEach((b) => b.onclick = () => { trips[b.dataset.tsdel].ski.splice(b.dataset.j, 1); ctx.redraw(); });
@@ -1088,19 +1144,19 @@ infoPages.urlaube = () => {
 infoPages.ski = () => {
   let hits = [];
   return infoPage({
-    title: 'Skigebiete', status: (x) => x.label.startsWith('Schneebericht'),
-    intro: 'Aus dem Schneebericht bei bergfex: Schneehöhe Berg und Tal, Neuschnee, offene Lifte. Diese Gebiete stehen immer in der Wetterkachel; die eines Urlaubs trägst du beim Urlaub ein.',
+    title: t('Ski resorts', 'Skigebiete'), status: (x) => x.key.startsWith('ski-'),
+    intro: t('From the bergfex snow report: snow depth on the mountain and in the valley, fresh snow, open lifts. These resorts always appear in the weather tile; a vacation’s resorts go with the vacation.', 'Aus dem Schneebericht bei bergfex: Schneehöhe Berg und Tal, Neuschnee, offene Lifte. Diese Gebiete stehen immer in der Wetterkachel; die eines Urlaubs trägst du beim Urlaub ein.'),
     body: ({ s }) => `
       <section class="card">
-        <div class="list small">${(s.info.ski || []).length ? s.info.ski.map((r, i) => `<div class="spread"><b>${esc(r.name)}</b><button class="small" data-skidel="${i}">entfernen</button></div>`).join('') : '<span class="muted">Noch keins.</span>'}</div>
-        <div class="row"><input type="text" id="skiq" class="grow" placeholder="Skigebiet suchen, z. B. Feldberg"><button id="skigo">Suchen</button></div>
+        <div class="list small">${(s.info.ski || []).length ? s.info.ski.map((r, i) => `<div class="spread"><b>${esc(r.name)}</b><button class="small" data-skidel="${i}">${t('remove', 'entfernen')}</button></div>`).join('') : `<span class="muted">${t('None yet.', 'Noch keins.')}</span>`}</div>
+        <div class="row"><input type="text" id="skiq" class="grow" placeholder="${t('Search a ski resort, e.g. Zermatt', 'Skigebiet suchen, z. B. Feldberg')}"><button id="skigo">${t('Search', 'Suchen')}</button></div>
         <div class="list small">${skiHits(hits, 'data-skiadd', 0)}</div>
       </section>`,
     wire: (ctx) => {
       const info = ctx.s.info;
       $('#skigo').onclick = async () => {
         const name = $('#skiq').value.trim(); if (!name) return;
-        try { hits = (await api('/api/info/ski-search', { method: 'POST', json: { name } })).resorts; if (!hits.length) toast('Kein Skigebiet dieses Namens bei bergfex'); ctx.draw(); $('#skiq').value = name; } catch (e) { fail(e); }
+        try { hits = (await api('/api/info/ski-search', { method: 'POST', json: { name } })).resorts; if (!hits.length) toast(t('No ski resort of that name on bergfex', 'Kein Skigebiet dieses Namens bei bergfex')); ctx.draw(); $('#skiq').value = name; } catch (e) { fail(e); }
       };
       onEnter('#skiq', () => $('#skigo'));
       $$('[data-skiadd]').forEach((b) => b.onclick = () => {
@@ -1116,21 +1172,21 @@ infoPages.ski = () => {
 
 // Kalender und Abfuhr
 infoPages.kalender = () => infoPage({
-  title: 'Kalender und Abfuhr', status: (x) => x.source === 'calendar',
-  intro: 'Die Termine der Erwachsenen aus ihren Kalendern. Ein Abfuhrkalender wird erkannt und steht als Zeile „Morgen: Restmüll“ in der Wetterkachel, nicht unter den Terminen.',
+  title: t('Calendars and waste collection', 'Kalender und Abfuhr'), status: (x) => x.source === 'calendar',
+  intro: t('The grown-ups’ appointments from their calendars. A waste collection calendar is recognized and appears as a line like “Tomorrow: residual waste” in the weather tile, not among the appointments.', 'Die Termine der Erwachsenen aus ihren Kalendern. Ein Abfuhrkalender wird erkannt und steht als Zeile „Morgen: Restmüll“ in der Wetterkachel, nicht unter den Terminen.'),
   body: ({ s }) => `
     <section class="card">
-      ${s.info.calendars.map((c, i) => `<div class="stack" style="gap:6px"><div class="row"><input type="text" data-c="name" data-i="${i}" value="${esc(c.name)}" placeholder="Name (sonst aus dem Kalender)" style="max-width:150px"><input type="url" class="grow" data-c="url" data-i="${i}" value="${esc(c.url)}" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics"><button class="icon" data-cdel="${i}" aria-label="Entfernen">✕</button></div>
-        <label class="switch small"><span>Mehrtägige Termine unter „Die nächsten Tage“<br><span class="muted">etwa Dienstreisen oder Klassenfahrten, damit sie niemand vergisst</span></span><input type="checkbox" data-cm="${i}" ${c.multiday !== false ? 'checked' : ''}></label>
-        <div class="row"><button data-ctest="${i}">Verbindung testen</button><span class="small muted grow" id="ctest${i}"></span></div></div>`).join('')}
-      <button id="cadd">＋ Kalender</button>
-      <p class="small muted">Google Kalender: Einstellungen des Kalenders › „Kalender integrieren“ › <b>Privatadresse im iCal-Format</b> kopieren. Die Adresse ist geheim wie ein Passwort und bleibt auf diesem Server.</p>
+      ${s.info.calendars.map((c, i) => `<div class="stack" style="gap:6px"><div class="row"><input type="text" data-c="name" data-i="${i}" value="${esc(c.name)}" placeholder="${t('Name (else from the calendar)', 'Name (sonst aus dem Kalender)')}" style="max-width:150px"><input type="url" class="grow" data-c="url" data-i="${i}" value="${esc(c.url)}" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics"><button class="icon" data-cdel="${i}" aria-label="${t('Remove', 'Entfernen')}">✕</button></div>
+        <label class="switch small"><span>${t('Multi-day events under “The next days”', 'Mehrtägige Termine unter „Die nächsten Tage“')}<br><span class="muted">${t('such as business trips or school trips, so nobody forgets them', 'etwa Dienstreisen oder Klassenfahrten, damit sie niemand vergisst')}</span></span><input type="checkbox" data-cm="${i}" ${c.multiday !== false ? 'checked' : ''}></label>
+        <div class="row"><button data-ctest="${i}">${t('Test connection', 'Verbindung testen')}</button><span class="small muted grow" id="ctest${i}"></span></div></div>`).join('')}
+      <button id="cadd">${t('＋ Calendar', '＋ Kalender')}</button>
+      <p class="small muted">${t('Google Calendar: the calendar’s settings › “Integrate calendar” › copy the <b>secret address in iCal format</b>. The address is secret like a password and stays on this server.', 'Google Kalender: Einstellungen des Kalenders › „Kalender integrieren“ › <b>Privatadresse im iCal-Format</b> kopieren. Die Adresse ist geheim wie ein Passwort und bleibt auf diesem Server.')}</p>
     </section>
-    <section class="card"><h2>Abfuhrkalender nach Adresse</h2>
-      <div class="row"><select id="wprov"></select><select id="wtown"><option value="">Ort …</option></select></div>
-      <div class="row"><select id="wstreet" class="grow" disabled><option value="">Straße …</option></select><input type="text" id="wnr" placeholder="Nr." style="max-width:80px"><button id="wgo" disabled>Suchen</button></div>
+    <section class="card"><h2>${t('Waste collection calendar by address', 'Abfuhrkalender nach Adresse')}</h2>
+      <div class="row"><select id="wprov"></select><select id="wtown"><option value="">${t('Town …', 'Ort …')}</option></select></div>
+      <div class="row"><select id="wstreet" class="grow" disabled><option value="">${t('Street …', 'Straße …')}</option></select><input type="text" id="wnr" placeholder="${t('No.', 'Nr.')}" style="max-width:80px"><button id="wgo" disabled>${t('Search', 'Suchen')}</button></div>
       <span class="small muted" id="wout"></span>
-      <p class="small muted">Für Landkreise, die ihre Abfuhrtermine als Kalender-Abo je Adresse anbieten.</p>
+      <p class="small muted">${t('For districts that offer their collection dates as a calendar subscription per address.', 'Für Landkreise, die ihre Abfuhrtermine als Kalender-Abo je Adresse anbieten.')}</p>
     </section>`,
   wire: (ctx) => {
     const info = ctx.s.info;
@@ -1140,41 +1196,41 @@ infoPages.kalender = () => infoPage({
     $('#cadd').onclick = () => { info.calendars.push({ name: '', url: '', multiday: true }); ctx.redraw(); };
     $$('[data-ctest]').forEach((b) => b.onclick = async () => {
       const c = info.calendars[b.dataset.ctest]; const out = $('#ctest' + b.dataset.ctest);
-      if (!c.url.trim()) { out.textContent = 'Adresse fehlt'; out.style.color = 'var(--red)'; return; }
-      b.disabled = true; out.textContent = 'Hole …'; out.style.color = '';
+      if (!c.url.trim()) { out.textContent = t('Address missing', 'Adresse fehlt'); out.style.color = 'var(--red)'; return; }
+      b.disabled = true; out.textContent = t('Fetching …', 'Hole …'); out.style.color = '';
       try { const r = await api('/api/info/calendar-test', { method: 'POST', json: { url: c.url } }); out.textContent = r.message; out.style.color = r.ok ? 'var(--green)' : 'var(--red)'; } catch (e) { out.textContent = e.message; out.style.color = 'var(--red)'; }
       b.disabled = false;
     });
     // provider → town → street + number → iCal link as a new calendar
     const prov = $('#wprov'), town = $('#wtown'), street = $('#wstreet'), nr = $('#wnr'), go = $('#wgo'), out = $('#wout');
-    const say = (t, bad) => { out.textContent = t; out.style.color = bad ? 'var(--red)' : ''; };
+    const say = (msg, bad) => { out.textContent = msg; out.style.color = bad ? 'var(--red)' : ''; };
     const fill = (sel, items, first) => { sel.innerHTML = `<option value="">${first}</option>` + items.map((i) => `<option value="${esc(i)}">${esc(i)}</option>`).join(''); };
     (async () => {
       try {
         const p = await api('/api/info/waste-providers');
         prov.innerHTML = p.providers.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('');
-        const t = await api('/api/info/waste-towns', { method: 'POST', json: { provider: prov.value } });
-        fill(town, t.items, 'Ort …');
+        const towns = await api('/api/info/waste-towns', { method: 'POST', json: { provider: prov.value } });
+        fill(town, towns.items, t('Town …', 'Ort …'));
       } catch (e) { say(e.message, true); }
     })();
     town.onchange = async () => {
-      street.disabled = true; go.disabled = true; fill(street, [], 'Straße …');
+      street.disabled = true; go.disabled = true; fill(street, [], t('Street …', 'Straße …'));
       if (!town.value) return;
-      say('Hole Straßen …');
+      say(t('Fetching streets …', 'Hole Straßen …'));
       try {
         const r = await api('/api/info/waste-streets', { method: 'POST', json: { provider: prov.value, town: town.value } });
-        fill(street, r.items, 'Straße …'); street.disabled = false; say('');
+        fill(street, r.items, t('Street …', 'Straße …')); street.disabled = false; say('');
       } catch (e) { say(e.message, true); }
     };
     street.onchange = () => { go.disabled = !street.value; };
     go.onclick = async () => {
-      if (!nr.value.trim()) { say('Hausnummer fehlt', true); return; }
-      go.disabled = true; say('Suche …');
+      if (!nr.value.trim()) { say(t('House number missing', 'Hausnummer fehlt'), true); return; }
+      go.disabled = true; say(t('Searching …', 'Suche …'));
       try {
         const r = await api('/api/info/waste-feed', { method: 'POST', json: { provider: prov.value, town: town.value, street: street.value, number: nr.value } });
-        if (!info.calendars.some((c) => c.url === r.url)) info.calendars.push({ name: 'Abfuhrtermine', url: r.url, multiday: false });
+        if (!info.calendars.some((c) => c.url === r.url)) info.calendars.push({ name: t('Waste collection', 'Abfuhrtermine'), url: r.url, multiday: false });
         ctx.redraw();
-        toast('Abfuhrkalender eingetragen. Oben speichern, dann wird er geholt.');
+        toast(t('Waste collection calendar added. Save at the top, then it will be fetched.', 'Abfuhrkalender eingetragen. Oben speichern, dann wird er geholt.'));
       } catch (e) { say(e.message, true); go.disabled = false; }
     };
   },
@@ -1185,27 +1241,27 @@ infoPages.schule = () => {
   const schools = {}; // kid index → school search hits
   const kidCard = (k, i) => `
     <section class="card" data-kid="${i}">
-      <div class="spread"><h2>${esc(k.name || 'Kind')}</h2><button class="icon" data-kdel="${i}" aria-label="Entfernen">✕</button></div>
-      <label class="field">Name auf dem Rahmen<input type="text" data-k="name" data-i="${i}" value="${esc(k.name)}" placeholder="z. B. Mia"></label>
-      <div class="row"><input type="text" class="grow" data-ksearch="${i}" placeholder="Schule suchen, z. B. Gymnasium Stutensee"><button data-kfind="${i}">Suchen</button></div>
-      <div class="list small">${(schools[i] || []).map((sc, j) => `<button class="spread hit" data-kpick="${i}" data-j="${j}"><span>${esc(sc.name)}<span class="muted"> · ${esc(sc.address)}</span></span><span class="muted">wählen</span></button>`).join('')}</div>
-      <div class="row"><label class="field grow">Schule<input type="text" data-k="school" data-i="${i}" value="${esc(k.school)}" placeholder="Name oder Anmeldename der Schule"></label>
-        <label class="field grow">WebUntis-Server <span class="muted">(wird ermittelt)</span><input type="text" data-k="server" data-i="${i}" value="${esc(k.server)}" placeholder="leer lassen"></label></div>
-      <div class="row"><label class="field grow">Benutzername<input type="text" data-k="user" data-i="${i}" value="${esc(k.user)}" autocomplete="off"></label>
-        <label class="field grow">Passwort<input type="password" data-k="password" data-i="${i}" value="${esc(k.password)}" autocomplete="new-password"></label></div>
-      <details><summary class="small muted">Elternzugang: wessen Stundenplan?</summary>
-        <div class="row"><label class="field grow">Typ<select data-k="element_type" data-i="${i}">${[[0, 'Eigener Plan des Zugangs'], [5, 'Schüler/in (Id)'], [1, 'Klasse (Id)']].map(([v, l]) => `<option value="${v}" ${Number(k.element_type) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <div class="spread"><h2>${esc(k.name || t('Child', 'Kind'))}</h2><button class="icon" data-kdel="${i}" aria-label="${t('Remove', 'Entfernen')}">✕</button></div>
+      <label class="field">${t('Name on the frame', 'Name auf dem Rahmen')}<input type="text" data-k="name" data-i="${i}" value="${esc(k.name)}" placeholder="${t('e.g. Mia', 'z. B. Mia')}"></label>
+      <div class="row"><input type="text" class="grow" data-ksearch="${i}" placeholder="${t('Search a school, e.g. Gymnasium Stutensee', 'Schule suchen, z. B. Gymnasium Stutensee')}"><button data-kfind="${i}">${t('Search', 'Suchen')}</button></div>
+      <div class="list small">${(schools[i] || []).map((sc, j) => `<button class="spread hit" data-kpick="${i}" data-j="${j}"><span>${esc(sc.name)}<span class="muted"> · ${esc(sc.address)}</span></span><span class="muted">${t('choose', 'wählen')}</span></button>`).join('')}</div>
+      <div class="row"><label class="field grow">${t('School', 'Schule')}<input type="text" data-k="school" data-i="${i}" value="${esc(k.school)}" placeholder="${t('Name or login name of the school', 'Name oder Anmeldename der Schule')}"></label>
+        <label class="field grow">${t('WebUntis server', 'WebUntis-Server')} <span class="muted">${t('(found automatically)', '(wird ermittelt)')}</span><input type="text" data-k="server" data-i="${i}" value="${esc(k.server)}" placeholder="${t('leave empty', 'leer lassen')}"></label></div>
+      <div class="row"><label class="field grow">${t('User name', 'Benutzername')}<input type="text" data-k="user" data-i="${i}" value="${esc(k.user)}" autocomplete="off"></label>
+        <label class="field grow">${t('Password', 'Passwort')}<input type="password" data-k="password" data-i="${i}" value="${esc(k.password)}" autocomplete="new-password"></label></div>
+      <details><summary class="small muted">${t('Parent account: whose timetable?', 'Elternzugang: wessen Stundenplan?')}</summary>
+        <div class="row"><label class="field grow">${t('Type', 'Typ')}<select data-k="element_type" data-i="${i}">${[[0, t('The account’s own timetable', 'Eigener Plan des Zugangs')], [5, t('Student (Id)', 'Schüler/in (Id)')], [1, t('Class (Id)', 'Klasse (Id)')]].map(([v, l]) => `<option value="${v}" ${Number(k.element_type) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
           <label class="field grow">Id<input type="number" data-k="element_id" data-i="${i}" value="${k.element_id || ''}"></label></div>
-        <p class="small muted">Die Id steht in WebUntis in der Adresszeile, wenn man den Stundenplan des Kindes öffnet (…elementId=1234).</p></details>
-      <div class="row"><button data-ktest="${i}">Verbindung testen</button><span class="small muted grow" id="ktest${i}"></span></div>
+        <p class="small muted">${t('The Id is in the address bar of WebUntis when you open the child’s timetable (…elementId=1234).', 'Die Id steht in WebUntis in der Adresszeile, wenn man den Stundenplan des Kindes öffnet (…elementId=1234).')}</p></details>
+      <div class="row"><button data-ktest="${i}">${t('Test connection', 'Verbindung testen')}</button><span class="small muted grow" id="ktest${i}"></span></div>
     </section>`;
   return infoPage({
-    title: 'Schule', status: (x) => x.source === 'untis',
-    intro: 'Stundenplan, Vertretungen und Hausaufgaben je Kind aus WebUntis. Schule reicht: Server und Anmeldename ermittelt rahmen beim Testen und Speichern selbst.',
+    title: t('School', 'Schule'), status: (x) => x.source === 'untis',
+    intro: t('Timetable, substitutions and homework per child from WebUntis. The school is enough: rahmen finds the server and login name itself when testing and saving.', 'Stundenplan, Vertretungen und Hausaufgaben je Kind aus WebUntis. Schule reicht: Server und Anmeldename ermittelt rahmen beim Testen und Speichern selbst.'),
     body: ({ s }) => `
-      <label class="field" style="flex-direction:row;align-items:center;gap:8px">Abruf um<input type="time" id="ftime" value="${esc(s.info.untis.fetch_time)}"></label>
+      <label class="field" style="flex-direction:row;align-items:center;gap:8px">${t('Fetch at', 'Abruf um')}<input type="time" id="ftime" value="${esc(s.info.untis.fetch_time)}"></label>
       ${s.info.untis.kids.map(kidCard).join('')}
-      <button id="kadd">＋ Kind</button>`,
+      <button id="kadd">${t('＋ Child', '＋ Kind')}</button>`,
     wire: (ctx) => {
       const u = ctx.s.info.untis;
       $('#ftime').onchange = (e) => { u.fetch_time = e.target.value; ctx.touch(); };
@@ -1213,9 +1269,9 @@ infoPages.schule = () => {
         const k = u.kids[i.dataset.i];
         k[i.dataset.k] = i.dataset.k.startsWith('element') ? Number(i.value || 0) : (i.dataset.k === 'password' ? i.value : i.value.trim());
         ctx.touch();
-        if (i.dataset.k === 'name') $('h2', i.closest('[data-kid]')).textContent = k.name || 'Kind';
+        if (i.dataset.k === 'name') $('h2', i.closest('[data-kid]')).textContent = k.name || t('Child', 'Kind');
       });
-      $$('[data-kdel]').forEach((b) => b.onclick = () => { if (confirm('Dieses Kind entfernen?')) { u.kids.splice(b.dataset.kdel, 1); ctx.redraw(); } });
+      $$('[data-kdel]').forEach((b) => b.onclick = () => { if (confirm(t('Remove this child?', 'Dieses Kind entfernen?'))) { u.kids.splice(b.dataset.kdel, 1); ctx.redraw(); } });
       $('#kadd').onclick = () => {
         const last = u.kids[u.kids.length - 1] || { server: '', school: '' }; // siblings: same school
         u.kids.push({ name: '', server: last.server, school: last.school, user: '', password: '', element_type: 0, element_id: 0 }); ctx.redraw();
@@ -1223,7 +1279,7 @@ infoPages.schule = () => {
       $$('[data-kfind]').forEach((b) => b.onclick = async () => {
         const i = b.dataset.kfind; const name = $(`[data-ksearch="${i}"]`).value.trim(); if (!name) return;
         b.disabled = true;
-        try { schools[i] = (await api('/api/info/untis-schools', { method: 'POST', json: { name } })).schools; if (!schools[i].length) toast('Keine Schule gefunden'); ctx.draw(); $(`[data-ksearch="${i}"]`).value = name; } catch (e) { fail(e); b.disabled = false; }
+        try { schools[i] = (await api('/api/info/untis-schools', { method: 'POST', json: { name } })).schools; if (!schools[i].length) toast(t('No school found', 'Keine Schule gefunden')); ctx.draw(); $(`[data-ksearch="${i}"]`).value = name; } catch (e) { fail(e); b.disabled = false; }
       });
       onEnter('[data-ksearch]', (inp) => $(`[data-kfind="${inp.dataset.ksearch}"]`));
       $$('[data-kpick]').forEach((b) => b.onclick = () => {
@@ -1231,7 +1287,7 @@ infoPages.schule = () => {
         k.server = sc.server; k.school = sc.login_name; delete schools[b.dataset.kpick]; ctx.redraw();
       });
       $$('[data-ktest]').forEach((b) => b.onclick = async () => {
-        const out = $(`#ktest${b.dataset.ktest}`); out.textContent = 'Prüfe …'; b.disabled = true;
+        const out = $(`#ktest${b.dataset.ktest}`); out.textContent = t('Checking …', 'Prüfe …'); b.disabled = true;
         try { const r = await api('/api/info/untis-test', { method: 'POST', json: { kid: u.kids[b.dataset.ktest] } }); out.textContent = r.message; out.style.color = r.ok ? 'var(--green)' : 'var(--red)'; } catch (e) { out.textContent = e.message; out.style.color = 'var(--red)'; }
         b.disabled = false;
       });
@@ -1258,7 +1314,7 @@ const b64u = {
   enc: (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''),
   dec: (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - s.length % 4) % 4)), (c) => c.charCodeAt(0)),
 };
-const deviceName = () => /iPhone/.test(navigator.userAgent) ? 'iPhone' : /iPad/.test(navigator.userAgent) ? 'iPad' : /Android/.test(navigator.userAgent) ? 'Android-Handy' : 'Computer';
+const deviceName = () => /iPhone/.test(navigator.userAgent) ? 'iPhone' : /iPad/.test(navigator.userAgent) ? 'iPad' : /Android/.test(navigator.userAgent) ? t('Android phone', 'Android-Handy') : t('Computer', 'Computer');
 
 async function passkeyRegister(code, name) {
   const o = await api('/api/auth/passkey/register-options', { method: 'POST', json: { code, name } });
@@ -1282,31 +1338,31 @@ async function passkeyLogin() {
   } });
 }
 // the browser's own messages when the passkey dialog is closed are not helpful
-const passkeyError = (e) => e.name === 'NotAllowedError' ? 'Abgebrochen.' : e.name === 'InvalidStateError' ? 'Auf diesem Gerät gibt es schon einen Passkey für den Rahmen.' : (e.message || String(e));
+const passkeyError = (e) => e.name === 'NotAllowedError' ? t('Cancelled.', 'Abgebrochen.') : e.name === 'InvalidStateError' ? t('This device already has a passkey for the frame.', 'Auf diesem Gerät gibt es schon einen Passkey für den Rahmen.') : (e.message || String(e));
 
 routes.anmelden = async (_, params) => {
   const a = await api('/api/auth');
   if (a.signed_in) return afterLogin();
-  const shared = params.get('geteilt') ? '<div class="warn">Das geteilte Bild ist nicht angekommen, weil du nicht angemeldet warst. Bitte nach dem Anmelden noch einmal teilen.</div>' : '';
-  const head = `<div class="login stack"><div style="text-align:center"><img src="/icon.svg" width="72" height="72" alt=""><h1>Bilderrahmen</h1></div>${shared}`;
+  const shared = params.get('geteilt') ? `<div class="warn">${t('The shared picture did not arrive because you were not signed in. Please share it again after signing in.', 'Das geteilte Bild ist nicht angekommen, weil du nicht angemeldet warst. Bitte nach dem Anmelden noch einmal teilen.')}</div>` : '';
+  const head = `<div class="login stack"><div style="text-align:center"><img src="/icon.svg" width="72" height="72" alt=""><h1>${t('Photo frame', 'Bilderrahmen')}</h1></div>${shared}`;
   const code = params.get('code') || '';
   if (a.lan && a.setup) {
     view.innerHTML = `${head}<section class="card stack">
-      <b>Willkommen! Lege zuerst ein Passwort fest.</b>
-      <p class="small muted">Alle im Haushalt melden sich im WLAN damit an. Mehr braucht es nicht; nur wer den Rahmen später über Tailscale auch von unterwegs öffnen will, richtet dafür zusätzlich einen Passkey ein.</p>
-      <label class="field">Passwort (mindestens 8 Zeichen)<input type="password" id="pw1" autocomplete="new-password"></label>
-      <label class="field">Noch einmal<input type="password" id="pw2" autocomplete="new-password"></label>
-      <button class="primary big" id="go">Festlegen und anmelden</button></section></div>`;
+      <b>${t('Welcome! First set a password.', 'Willkommen! Lege zuerst ein Passwort fest.')}</b>
+      <p class="small muted">${t('Everyone in the household signs in with it on the home Wi-Fi. That is all it takes; only whoever later wants to open the frame from away via Tailscale also sets up a passkey for that.', 'Alle im Haushalt melden sich im WLAN damit an. Mehr braucht es nicht; nur wer den Rahmen später über Tailscale auch von unterwegs öffnen will, richtet dafür zusätzlich einen Passkey ein.')}</p>
+      <label class="field">${t('Password (at least 8 characters)', 'Passwort (mindestens 8 Zeichen)')}<input type="password" id="pw1" autocomplete="new-password"></label>
+      <label class="field">${t('Once more', 'Noch einmal')}<input type="password" id="pw2" autocomplete="new-password"></label>
+      <button class="primary big" id="go">${t('Set and sign in', 'Festlegen und anmelden')}</button></section></div>`;
     $('#go').onclick = async () => {
-      if ($('#pw1').value !== $('#pw2').value) return toast('Die beiden Eingaben sind verschieden.');
-      try { await api('/api/auth/setup', { method: 'POST', json: { password: $('#pw1').value } }); toast('Passwort festgelegt'); afterLogin(); } catch (e) { fail(e); }
+      if ($('#pw1').value !== $('#pw2').value) return toast(t('The two entries differ.', 'Die beiden Eingaben sind verschieden.'));
+      try { await api('/api/auth/setup', { method: 'POST', json: { password: $('#pw1').value } }); toast(t('Password set', 'Passwort festgelegt')); afterLogin(); } catch (e) { fail(e); }
     };
     onEnter('#pw2', () => $('#go'));
   } else if (a.lan) {
     view.innerHTML = `${head}<section class="card stack">
-      <label class="field">Passwort<input type="password" id="pw" autocomplete="current-password" autofocus></label>
-      <button class="primary big" id="go">Anmelden</button>
-      <p class="small muted">Das Passwort hat festgelegt, wer den Rahmen eingerichtet hat. Du bleibst auf diesem Gerät angemeldet.</p></section></div>`;
+      <label class="field">${t('Password', 'Passwort')}<input type="password" id="pw" autocomplete="current-password" autofocus></label>
+      <button class="primary big" id="go">${t('Sign in', 'Anmelden')}</button>
+      <p class="small muted">${t('The password was set by whoever set up the frame. You stay signed in on this device.', 'Das Passwort hat festgelegt, wer den Rahmen eingerichtet hat. Du bleibst auf diesem Gerät angemeldet.')}</p></section></div>`;
     $('#go').onclick = async () => {
       try { await api('/api/auth/login', { method: 'POST', json: { password: $('#pw').value } }); afterLogin(); } catch (e) { fail(e); $('#pw').select(); }
     };
@@ -1314,63 +1370,63 @@ routes.anmelden = async (_, params) => {
     $('#pw').focus();
   } else if (a.https && window.PublicKeyCredential) {
     view.innerHTML = `${head}<section class="card stack">
-      <button class="primary big" id="pk">Mit Passkey anmelden</button>
-      <p class="small muted">Von unterwegs meldest du dich mit dem Passkey dieses Geräts an (Fingerabdruck, Gesicht oder Displaysperre).</p></section>
-      <section class="card stack"><b>Neues Gerät einrichten</b>
-      <p class="small muted">Zu Hause im WLAN unter Einstellungen › Zugang einen Code holen, dann hier eingeben.</p>
-      <label class="field">Code<input type="text" id="code" inputmode="numeric" autocomplete="one-time-code" value="${esc(code)}" placeholder="1234 5678"></label>
-      <label class="field">Name dieses Geräts<input type="text" id="pkname" value="${esc(deviceName())}"></label>
-      <button class="btn big" id="reg">Passkey anlegen</button></section></div>`;
+      <button class="primary big" id="pk">${t('Sign in with passkey', 'Mit Passkey anmelden')}</button>
+      <p class="small muted">${t('When away, you sign in with this device’s passkey (fingerprint, face or screen lock).', 'Von unterwegs meldest du dich mit dem Passkey dieses Geräts an (Fingerabdruck, Gesicht oder Displaysperre).')}</p></section>
+      <section class="card stack"><b>${t('Set up a new device', 'Neues Gerät einrichten')}</b>
+      <p class="small muted">${t('At home on the Wi-Fi, get a code under Settings › Access, then enter it here.', 'Zu Hause im WLAN unter Einstellungen › Zugang einen Code holen, dann hier eingeben.')}</p>
+      <label class="field">${t('Code', 'Code')}<input type="text" id="code" inputmode="numeric" autocomplete="one-time-code" value="${esc(code)}" placeholder="1234 5678"></label>
+      <label class="field">${t('Name of this device', 'Name dieses Geräts')}<input type="text" id="pkname" value="${esc(deviceName())}"></label>
+      <button class="btn big" id="reg">${t('Create passkey', 'Passkey anlegen')}</button></section></div>`;
     $('#pk').onclick = async () => { try { await passkeyLogin(); afterLogin(); } catch (e) { toast(passkeyError(e), 5000); } };
     $('#reg').onclick = async () => {
-      try { await passkeyRegister($('#code').value, $('#pkname').value); toast('Passkey angelegt'); afterLogin(); } catch (e) { toast(passkeyError(e), 6000); }
+      try { await passkeyRegister($('#code').value, $('#pkname').value); toast(t('Passkey created', 'Passkey angelegt')); afterLogin(); } catch (e) { toast(passkeyError(e), 6000); }
     };
     if (code) $('#reg').classList.add('primary');
   } else {
     view.innerHTML = a.lan_url
-      ? `${head}<div class="warn">Du bist über Tailscale hier, nicht über das WLAN (auf diesem Gerät läuft Tailscale und leitet den Namen dorthin). Über Tailscale geht nur ein Passkey.</div><a class="btn big primary" href="${esc(a.lan_url)}/">Im WLAN öffnen: ${esc(a.lan_url.replace(/^http:\/\//, ''))}</a></div>`
-      : `${head}<div class="warn">Von hier aus geht keine Anmeldung. Öffne den Bilderrahmen zu Hause im WLAN (oder, falls eingerichtet, über die HTTPS-Adresse von Tailscale).</div></div>`;
+      ? `${head}<div class="warn">${t('You are here via Tailscale, not via the home Wi-Fi (Tailscale runs on this device and routes the name there). Via Tailscale only a passkey works.', 'Du bist über Tailscale hier, nicht über das WLAN (auf diesem Gerät läuft Tailscale und leitet den Namen dorthin). Über Tailscale geht nur ein Passkey.')}</div><a class="btn big primary" href="${esc(a.lan_url)}/">${t('Open on the Wi-Fi', 'Im WLAN öffnen')}: ${esc(a.lan_url.replace(/^http:\/\//, ''))}</a></div>`
+      : `${head}<div class="warn">${t('Signing in is not possible from here. Open the photo frame at home on the Wi-Fi (or, if set up, via the Tailscale HTTPS address).', 'Von hier aus geht keine Anmeldung. Öffne den Bilderrahmen zu Hause im WLAN (oder, falls eingerichtet, über die HTTPS-Adresse von Tailscale).')}</div></div>`;
   }
 };
 
 routes.zugang = async () => {
   const [a, z] = await Promise.all([api('/api/auth'), api('/api/auth/access')]);
   const keys = z.passkeys.map((k) => `<div class="spread" style="padding:8px 0;border-top:1px solid var(--line)">
-      <span><b>${esc(k.name)}</b>${k.this ? ' <span class="pill">dieses Gerät</span>' : ''}<br>
-      <span class="small muted">eingerichtet ${fmtDay(k.created_at)}${k.last_used ? ` · zuletzt ${ago(k.last_used)}` : ''}</span></span>
-      <button class="btn" data-del="${k.id}">Entfernen</button></div>`).join('');
-  view.innerHTML = `<div class="spread"><a class="btn" href="#/einstellungen">‹ Einstellungen</a></div>
-    <h1>Zugang</h1>
-    <p class="small muted">Zu Hause im WLAN meldet ihr euch mit dem gemeinsamen Passwort an. Das reicht für alles im Haus.</p>
-    <section class="card stack"><b>Von unterwegs (freiwillig)</b>
-      <p class="small muted">Nur wenn der Rahmen über Tailscale erreichbar ist: dann kommt ihr mit einem Passkey auch von unterwegs hinein, und Android bietet „Teilen → Bilderrahmen“ an. Ohne Tailscale funktioniert alles andere genauso.</p>
-      ${keys || '<p class="small muted">Noch keiner eingerichtet.</p>'}
-      ${a.lan ? '<button class="primary" id="newcode">Gerät für unterwegs einrichten</button><div id="codebox"></div>' : '<p class="small muted">Neue Passkeys richtet ihr zu Hause im WLAN ein.</p>'}
+      <span><b>${esc(k.name)}</b>${k.this ? ` <span class="pill">${t('this device', 'dieses Gerät')}</span>` : ''}<br>
+      <span class="small muted">${t('set up', 'eingerichtet')} ${fmtDay(k.created_at)}${k.last_used ? t(` · last used ${ago(k.last_used)}`, ` · zuletzt ${ago(k.last_used)}`) : ''}</span></span>
+      <button class="btn" data-del="${k.id}">${t('Remove', 'Entfernen')}</button></div>`).join('');
+  view.innerHTML = `<div class="spread"><a class="btn" href="#/einstellungen">${t('‹ Settings', '‹ Einstellungen')}</a></div>
+    <h1>${t('Access', 'Zugang')}</h1>
+    <p class="small muted">${t('At home on the Wi-Fi, you sign in with the shared password. That is enough for everything at home.', 'Zu Hause im WLAN meldet ihr euch mit dem gemeinsamen Passwort an. Das reicht für alles im Haus.')}</p>
+    <section class="card stack"><b>${t('When away (optional)', 'Von unterwegs (freiwillig)')}</b>
+      <p class="small muted">${t('Only if the frame can be reached via Tailscale: then a passkey gets you in from away too, and Android offers “Share → rahmen”. Without Tailscale everything else works just the same.', 'Nur wenn der Rahmen über Tailscale erreichbar ist: dann kommt ihr mit einem Passkey auch von unterwegs hinein, und Android bietet „Teilen → rahmen“ an. Ohne Tailscale funktioniert alles andere genauso.')}</p>
+      ${keys || `<p class="small muted">${t('None set up yet.', 'Noch keiner eingerichtet.')}</p>`}
+      ${a.lan ? `<button class="primary" id="newcode">${t('Set up a device for when away', 'Gerät für unterwegs einrichten')}</button><div id="codebox"></div>` : `<p class="small muted">${t('New passkeys are set up at home on the Wi-Fi.', 'Neue Passkeys richtet ihr zu Hause im WLAN ein.')}</p>`}
     </section>
-    ${a.lan ? `<section class="card stack"><b>Passwort ändern</b>
-      <label class="field">Bisheriges Passwort<input type="password" id="old" autocomplete="current-password"></label>
-      <label class="field">Neues Passwort (mindestens 8 Zeichen)<input type="password" id="new" autocomplete="new-password"></label>
-      <button class="btn" id="chpw">Ändern</button>
-      <p class="small muted">Alle anderen Geräte, die mit dem Passwort angemeldet sind (gerade ${z.password_sessions}), müssen sich danach neu anmelden.</p></section>` : ''}
-    <button class="btn big" id="logout">Auf diesem Gerät abmelden</button>`;
+    ${a.lan ? `<section class="card stack"><b>${t('Change password', 'Passwort ändern')}</b>
+      <label class="field">${t('Current password', 'Bisheriges Passwort')}<input type="password" id="old" autocomplete="current-password"></label>
+      <label class="field">${t('New password (at least 8 characters)', 'Neues Passwort (mindestens 8 Zeichen)')}<input type="password" id="new" autocomplete="new-password"></label>
+      <button class="btn" id="chpw">${t('Change', 'Ändern')}</button>
+      <p class="small muted">${t(`All other devices signed in with the password (currently ${z.password_sessions}) have to sign in again afterwards.`, `Alle anderen Geräte, die mit dem Passwort angemeldet sind (gerade ${z.password_sessions}), müssen sich danach neu anmelden.`)}</p></section>` : ''}
+    <button class="btn big" id="logout">${t('Sign out on this device', 'Auf diesem Gerät abmelden')}</button>`;
   $$('[data-del]').forEach((b) => b.onclick = async () => {
-    if (!confirm('Diesen Passkey entfernen? Das Gerät kommt dann von unterwegs nicht mehr hinein.')) return;
-    try { await api(`/api/auth/passkeys/${b.dataset.del}`, { method: 'DELETE' }); toast('Entfernt'); route(); } catch (e) { fail(e); }
+    if (!confirm(t('Remove this passkey? That device can then no longer get in from away.', 'Diesen Passkey entfernen? Das Gerät kommt dann von unterwegs nicht mehr hinein.'))) return;
+    try { await api(`/api/auth/passkeys/${b.dataset.del}`, { method: 'DELETE' }); toast(t('Removed', 'Entfernt')); route(); } catch (e) { fail(e); }
   });
   if ($('#newcode')) $('#newcode').onclick = async () => {
     try {
       const c = await api('/api/auth/code', { method: 'POST' });
       $('#codebox').innerHTML = `<div class="hint stack">
         <div class="code">${esc(c.code)}</div>
-        <div class="small">Gilt ${c.minutes} Minuten und nur einmal.</div>
+        <div class="small">${t(`Valid for ${c.minutes} minutes, and only once.`, `Gilt ${c.minutes} Minuten und nur einmal.`)}</div>
         ${c.url ? `<div class="qr">${c.qr}</div>
-          <div class="small">Mit dem Gerät, das den Passkey bekommen soll: Tailscale einschalten, dann den QR-Code scannen oder <a href="${esc(c.url)}">diesen Link</a> öffnen. Dort „Passkey anlegen“ tippen.</div>`
-        : '<div class="small">Auf dem Gerät mit Tailscale die HTTPS-Adresse des Rahmens öffnen (…ts.net) und dort den Code eingeben. Der Server kennt noch keine Tailscale-Adresse: Tailscale ist hier aus oder nicht installiert. Ohne Tailscale braucht es keinen Passkey.</div>'}
+          <div class="small">${t(`On the device that should get the passkey: turn on Tailscale, then scan the QR code or open <a href="${esc(c.url)}">this link</a>. Tap “Create passkey” there.`, `Mit dem Gerät, das den Passkey bekommen soll: Tailscale einschalten, dann den QR-Code scannen oder <a href="${esc(c.url)}">diesen Link</a> öffnen. Dort „Passkey anlegen“ tippen.`)}</div>`
+        : `<div class="small">${t('On the device with Tailscale, open the frame’s HTTPS address (…ts.net) and enter the code there. The server does not know a Tailscale address yet: Tailscale is off here or not installed. Without Tailscale you don’t need a passkey.', 'Auf dem Gerät mit Tailscale die HTTPS-Adresse des Rahmens öffnen (…ts.net) und dort den Code eingeben. Der Server kennt noch keine Tailscale-Adresse: Tailscale ist hier aus oder nicht installiert. Ohne Tailscale braucht es keinen Passkey.')}</div>`}
       </div>`;
     } catch (e) { fail(e); }
   };
   if ($('#chpw')) $('#chpw').onclick = async () => {
-    try { const r = await api('/api/auth/password', { method: 'POST', json: { old: $('#old').value, new: $('#new').value } }); toast(`Passwort geändert${r.signed_out ? `, ${r.signed_out} andere abgemeldet` : ''}`); route(); } catch (e) { fail(e); }
+    try { const r = await api('/api/auth/password', { method: 'POST', json: { old: $('#old').value, new: $('#new').value } }); toast(t(`Password changed${r.signed_out ? `, ${r.signed_out} others signed out` : ''}`, `Passwort geändert${r.signed_out ? `, ${r.signed_out} andere abgemeldet` : ''}`)); route(); } catch (e) { fail(e); }
   };
   $('#logout').onclick = async () => { await api('/api/auth/logout', { method: 'POST' }); location.hash = '#/anmelden'; };
 };
