@@ -63,10 +63,10 @@ baut und signiert rahmen; du brauchst nur das Zertifikat.
 
 1. Am Rahmen den **Entwicklermodus** einschalten und als IP-Adresse des Entwicklungsrechners die
    Adresse des Pi eintragen.
-2. Am Computer (Windows oder Mac) in der Web-App **Einstellungen › Rahmen-App** öffnen, den Rahmen
+2. Am Computer (Windows, Mac oder Linux) in der Web-App **Einstellungen › Rahmen-App** öffnen, den Rahmen
    kurz wecken und **Vom Rahmen holen** tippen: der Server liest die Geräte-ID (DUID) selbst aus.
-3. **Weiter**. Windows: die angebotene Datei laden, Rechtsklick › *Mit PowerShell ausführen*; Mac: die
-   angezeigte Zeile im Terminal einfügen. Der Browser
+3. **Weiter**. Windows: die angebotene Datei `rahmen-samsung.cmd` laden und doppelklicken; Mac und Linux:
+   die angezeigte Zeile im Terminal einfügen. Der Browser
    öffnet die Anmeldung bei Samsung (kostenloses Konto). Danach holt der Server das Zertifikat bei
    Samsung, baut die App mit seiner eigenen Adresse und signiert sie, auch nach jedem Update neu.
    Ein vorhandenes Zertifikat aus Tizen Studio (author.p12, distributor.p12) lässt sich dort auch

@@ -44,7 +44,7 @@ cargo test --release           # 34 Tests + 3 ignorierte (echte bergfex-Seite, L
   Server-Adresse ändern; Version `0.1.N` mit Zähler `tizen.build`. Signatur-XML ist byteweise wie Tizen Studios
   (Test `tizen_studio_package` mit RAHMEN_TEST_WGT). Samsung-Login für neue Zertifikate geht nur an
   `http://localhost:4794/signin/callback` (andere redirect_uri lehnt Samsung ab). Daher `src/samsung.rs`: Helfer-Skript
-  (Windows: herunterladbare .ps1 mit BOM, „Mit PowerShell ausführen“, weil Defender `irm|iex` blockt; Mac/Linux: `curl|perl`; mit Einmalcode) lauscht dort und reicht Samsungs POST als
+  (Windows: .cmd zum Doppelklicken, startet ihren PowerShell-Teil als Skriptblock; `irm|iex` blockt Defender, .ps1 die Ausführungsrichtlinie; Mac/Linux: `curl|perl`; mit Einmalcode) lauscht dort und reicht Samsungs POST als
   Formular an `/frame-cert/samsung` weiter; der Server macht Schlüssel, CSRs und ruft svdca.samsungqbe.com
   (v3/authors, v3/distributors, Partner). DUID per sdb-Protokoll (Port 26101, `shell:0 getduid`).
 - Der PC-Server (`rahmen.exe`, `rahmen-data`) ist abgeschaltet und nur noch zum Entwickeln/Testen da.

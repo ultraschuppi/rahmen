@@ -686,7 +686,7 @@ routes.app = async () => {
   const url = fa.server_url || st.server_url;
   const serverIp = (url || '').replace(/^https?:\/\//, '').replace(/:\d+$/, '');
   const samsungBody = `
-      <p class="small">Samsung stellt das Zertifikat für deinen Rahmen aus; du brauchst nur ein kostenloses Samsung-Konto. Mach das am Computer (Windows oder Mac), nicht am Handy.</p>
+      <p class="small">Samsung stellt das Zertifikat für deinen Rahmen aus; du brauchst nur ein kostenloses Samsung-Konto. Mach das am Computer (Windows, Mac oder Linux), nicht am Handy.</p>
       <h3 class="small">1. Geräte-ID des Rahmens</h3>
       <p class="small muted">Am Rahmen den Entwicklermodus einschalten und als IP-Adresse des Entwicklungsrechners <code>${esc(serverIp || 'die Adresse dieses Servers')}</code> eintragen. Dann den Rahmen kurz wecken und hier tippen:</p>
       <div class="spread"><input type="text" id="duid" placeholder="z. B. ABCDEF1234567" autocomplete="off" spellcheck="false"><button id="duid-get">Vom Rahmen holen</button></div>
@@ -759,7 +759,7 @@ routes.app = async () => {
       const win = /Win/.test(navigator.platform || navigator.userAgent);
       const cmdRow = (label, how, cmd) => `<p class="small"><b>${label}:</b> ${how}</p><input type="text" class="cmd" readonly value="${esc(cmd)}">`;
       const winRow = `<p class="small"><b>Windows:</b> <a class="btn" href="${esc(r.windows)}" download="rahmen-samsung.cmd">rahmen-samsung.cmd laden</a><br>Dann die Datei öffnen (Doppelklick im Download-Ordner). Fragt der Browser oder Windows nach, ob du sie behalten bzw. ausführen willst: ja.</p>`;
-      const rows = [winRow, cmdRow('Mac', 'Programm „Terminal“ öffnen, diese Zeile einfügen, Enter', r.unix)];
+      const rows = [winRow, cmdRow('Mac/Linux', 'ein Terminal öffnen (Mac: Programm „Terminal“), diese Zeile einfügen, Enter', r.unix)];
       $('#sam-steps').innerHTML = `${(win ? rows : rows.reverse()).join('')}
         <p class="small">Der Browser öffnet die Anmeldung bei Samsung. Danach holt der Server das Zertifikat und baut die App; du landest wieder hier. Datei und Zeile gelten 30 Minuten.</p>`;
       document.querySelectorAll('#sam-steps .cmd').forEach((i) => { i.onfocus = () => { i.select(); try { navigator.clipboard.writeText(i.value); toast('Kopiert.'); } catch (_) {} }; });
