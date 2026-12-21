@@ -169,6 +169,10 @@ routes.jetzt = async () => {
     : `<div class="empty">${s.photos.pool ? t('Getting ready …', 'Wird vorbereitet …') : t('No pictures yet. Add some.', 'Noch keine Bilder. Füge welche hinzu.')}</div>`;
   const shownSince = cur ? (cur.served ? t(`since ${cur.time} · ${esc(cur.day)}`, `seit ${cur.time} · ${esc(cur.day)}`) : t(`from ${cur.time} · ${esc(cur.day)}`, `ab ${cur.time} · ${esc(cur.day)}`)) : '';
 
+  // the preview is computed anew after a change; the frame only fetches it when it wakes (issue #10)
+  const outdated = !s.test_pattern && cur && cur.served && cur.on_frame === false;
+  const wakes = panel && panel.device.next_wake ? when(panel.device.next_wake) : '';
+
   let pending = '';
   for (const d of s.pending) {
     pending += `<div class="warn stack"><div><b>${t('A frame is calling in', 'Ein Rahmen meldet sich')}</b><br><span class="small">${esc(d.device_id)} · ${esc(d.mac || '')} · ${ago(d.last_seen)}</span></div>
@@ -212,6 +216,7 @@ routes.jetzt = async () => {
     <section class="card" style="align-items:center">
       <div class="spread" style="align-self:stretch"><b class="small">${t('On the frame now', 'Jetzt auf dem Rahmen')}</b><span class="small muted">${shownSince}</span></div>
       <div class="frame ${portrait ? 'portrait' : 'landscape'}">${curImg}</div>
+      ${outdated ? `<p class="hint">${t(`This is the updated picture. The frame still shows the previous version and changes ${wakes ? `when it wakes up ${wakes}` : 'at its next wake-up'}.`, `Das ist das neue Bild. Der Rahmen zeigt noch die vorige Fassung und wechselt ${wakes ? `beim Aufwachen ${wakes}` : 'beim nächsten Aufwachen'}.`)}</p>` : ''}
       <p class="small muted" style="text-align:center">${t('Roughly how it looks: computed with the real ink colors.', 'So etwa sieht er aus: gerechnet mit den echten Tintenfarben.')}</p>
     </section>
     ${nextCard}

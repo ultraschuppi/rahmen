@@ -182,6 +182,10 @@ pub async fn frame(
         }
         Err(_) => return err(StatusCode::INTERNAL_SERVER_ERROR, "render failed"),
     };
+    // what the frame shows now: the Now page tells when its preview is newer (issue #10)
+    if st.db.get_kv(crate::api::KV_SHOWN).as_deref() != Some(key.as_str()) {
+        let _ = st.db.set_kv(crate::api::KV_SHOWN, &key);
+    }
     let etag = format!("\"{key}\"");
     let inm = headers.get("if-none-match").and_then(|v| v.to_str().ok()).unwrap_or("").replace("W/", "");
     if inm == etag {

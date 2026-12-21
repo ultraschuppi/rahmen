@@ -73,13 +73,18 @@ fn day_label(sc: &Sched, date: &str) -> String {
     }
 }
 
+/// kv: the render key the frame fetched last, i.e. what it shows now.
+pub const KV_SHOWN: &str = "frame.shown";
+
 fn slot_json(sc: &Sched, st: &Shared, slot: &SlotAt, photo: Option<&Photo>) -> Value {
     let row = sc.db.slot(&slot.key);
     let occ = row.as_ref().and_then(|r| r.occasion_id).and_then(|id| sc.db.occasions().into_iter().find(|o| o.id == id));
-    let preview = photo.and_then(|p| {
-        let key = sc.slot_render_key(slot, p);
-        st.paths.renders.join(format!("{key}.sim.jpg")).exists().then(|| format!("/previews/{key}.sim.jpg"))
-    });
+    let key = photo.map(|p| sc.slot_render_key(slot, p));
+    let preview = key
+        .as_ref()
+        .and_then(|key| st.paths.renders.join(format!("{key}.sim.jpg")).exists().then(|| format!("/previews/{key}.sim.jpg")));
+    // false while the frame still shows an older picture for this slot (until it wakes up)
+    let on_frame = key.as_ref().zip(sc.db.get_kv(KV_SHOWN)).map(|(k, shown)| *k == shown);
     json!({
         "key": slot.key, "ts": slot.ts, "time": slot.time, "date": slot.date, "info": slot.info,
         "day": day_label(sc, &slot.date),
@@ -88,6 +93,7 @@ fn slot_json(sc: &Sched, st: &Shared, slot: &SlotAt, photo: Option<&Photo>) -> V
         "served": row.as_ref().is_some_and(|r| r.served_at.is_some()),
         "occasion": occ.map(|o| json!({"id": o.id, "name": o.name, "text": o.text})),
         "preview": preview,
+        "on_frame": on_frame,
     })
 }
 

@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Setting up rahmen
+    url: https://github.com/ultraschuppi/rahmen#readme
+    about: Installation, the frame, the Samsung certificate, Docker and NAS are described in the README.
+  - name: Security problem
+    url: https://github.com/ultraschuppi/rahmen/security/advisories/new
+    about: Please report security problems privately, not as an issue.
