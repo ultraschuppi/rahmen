@@ -13,6 +13,7 @@ mod db;
 mod device;
 mod holidays;
 mod library;
+mod net;
 mod render;
 mod sched;
 mod settings;
@@ -274,6 +275,7 @@ async fn main() -> anyhow::Result<()> {
     let db = db::Db::open(&args.data.join("rahmen.db"))?;
     // sets the household language as a side effect
     let _ = db.settings();
+    net::load(&db);
     if let Some(Cmd::SetPassword) = args.cmd {
         return auth::set_password_cli(&db);
     }

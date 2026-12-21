@@ -259,9 +259,24 @@ pub async fn renders(State(st): State<Shared>, Path(name): Path<String>) -> Resp
     file(&st.paths.renders.join(name), mime)
 }
 
-pub async fn install(State(st): State<Shared>, Path(name): Path<String>) -> Response {
+pub async fn install(State(st): State<Shared>, Path(name): Path<String>, headers: axum::http::HeaderMap) -> Response {
     if !safe_name(&name) {
         return StatusCode::NOT_FOUND.into_response();
+    }
+    // the address typed on the frame becomes the frame app's server address; build the app
+    // again with it before the frame fetches it
+    if name == "sssp_config.xml" {
+        if let Some(host) = headers.get(axum::http::header::HOST).and_then(|h| h.to_str().ok()).map(str::to_string) {
+            let st2 = st.clone();
+            let _ = tokio::task::spawn_blocking(move || {
+                if crate::net::note_frame_host(&st2.db, &host) {
+                    if let Err(e) = crate::tizen::ensure_package(&st2.db, &st2.paths, crate::net::server_url(st2.port).as_deref()) {
+                        st2.db.event("error", &format!("{e:#}"), None);
+                    }
+                }
+            })
+            .await;
+        }
     }
     let pkg = library::package(&st.paths);
     st.db.event("info", &trh!("Frame fetches /install/{name}", "Rahmen holt /install/{name}"), None);

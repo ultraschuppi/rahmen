@@ -98,14 +98,9 @@ fn battery_estimate(s: &Settings) -> Value {
     json!({ "wakes_per_week": per_week, "pct_per_day": per_day, "weeks": 90.0 / per_day / 7.0 })
 }
 
+/// The address the frame app talks to (see `net`).
 pub(crate) fn server_url(port: u16) -> Option<String> {
-    local_ip().map(|ip| format!("http://{ip}:{port}"))
-}
-
-fn local_ip() -> Option<String> {
-    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
-    s.connect("192.0.2.1:9").ok()?; // no packet is sent; this only picks the outgoing interface
-    Some(s.local_addr().ok()?.ip().to_string())
+    crate::net::server_url(port)
 }
 
 pub async fn state(State(st): State<Shared>) -> R {
@@ -156,7 +151,7 @@ pub async fn state(State(st): State<Shared>) -> R {
             "test_pattern": sc.s.display.test_pattern,
             "battery_estimate": battery_estimate(&sc.s),
             "package": pkg.map(|p| json!({"version": p.version, "package_id": p.package_id, "size": p.size})),
-            "server_url": local_ip().map(|ip| format!("http://{ip}:{port}")),
+            "server_url": server_url(port),
             "trip": trip,
         })
     })
@@ -1165,7 +1160,12 @@ pub async fn update_apply(State(st): State<Shared>, Json(r): Json<UpdateReq>) ->
 // -- frame app built and signed here -----------------------------------------------------------
 
 pub async fn frame_app(State(st): State<Shared>) -> R {
-    let v = blocking(move || crate::tizen::status(&st.db, &st.paths, server_url(st.port).as_deref())).await?;
+    let v = blocking(move || {
+        let mut v = crate::tizen::status(&st.db, &st.paths, server_url(st.port).as_deref());
+        v["addresses"] = crate::net::addresses(st.port);
+        v
+    })
+    .await?;
     Ok(Json(v).into_response())
 }
 
@@ -1208,7 +1208,7 @@ pub async fn frame_cert_delete(State(st): State<Shared>) -> R {
 pub async fn frame_duid(State(st): State<Shared>) -> R {
     let v = blocking(move || {
         let known: Vec<std::net::IpAddr> = st.db.devices().iter().filter_map(|d| d.ip.as_deref()?.parse().ok()).collect();
-        let own = local_ip().and_then(|i| i.parse().ok());
+        let own = crate::net::local_ip();
         crate::samsung::find_duid(&known, own)
     })
     .await?
