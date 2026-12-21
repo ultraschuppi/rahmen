@@ -20,6 +20,7 @@ use serde::Serialize;
 use std::path::Path;
 
 use crate::db::Crop;
+use crate::i18n::{self, Lang};
 use crate::render::{self, Rendered};
 use crate::settings::{Display, Tone};
 
@@ -27,7 +28,7 @@ static REGULAR: &[u8] = include_bytes!("../fonts/FiraSans-Regular.ttf");
 static BOLD: &[u8] = include_bytes!("../fonts/FiraSans-Bold.ttf");
 
 /// Bump when the placeholder data or the drawing changes, so cached renders are redone.
-pub const VERSION: u32 = 17;
+pub const VERSION: u32 = 18;
 
 /// Where the information goes: a 640 px column of tiles beside a 4:3 photo. The one layout
 /// there is; whether a picture gets it at all is `layout_for`'s answer.
@@ -130,14 +131,33 @@ pub struct Weather {
     pub away: Option<Away>,
     /// Sunrise and sunset, "8:12" and "16:30".
     pub sun: Option<(String, String)>,
-    /// The bins: "Heute: Restmüll" or "Morgen: Wertstoff, Papier".
-    pub waste: Option<String>,
+    /// The bins: "Morgen: Restmüll · Wertstoff Mo 5.1.".
+    pub waste: Option<WasteLine>,
     /// Ski resorts, name and snow line: ("Sölden", "130 cm Berg · 20 cm Tal · neu 15 cm · Lifte 28/31")
     pub ski: Vec<(String, String)>,
     /// The holiday under way or next to come.
     pub trip: Option<TripView>,
     /// The frame's battery as last reported, with the days it should still last.
     pub battery: Option<Battery>,
+}
+
+/// The bins' line: the pickup of today or tomorrow in bold ("Morgen: Restmüll", empty when
+/// none), then the later ones ("Wertstoff Mo 5.1. · Papier Mi 7.1.").
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct WasteLine {
+    pub soon: String,
+    pub rest: String,
+}
+
+impl WasteLine {
+    /// The whole line as one text.
+    pub fn text(&self) -> String {
+        match (self.soon.is_empty(), self.rest.is_empty()) {
+            (false, false) => format!("{} · {}", self.soon, self.rest),
+            (false, true) => self.soon.clone(),
+            _ => self.rest.clone(),
+        }
+    }
 }
 
 /// The battery as the picture shows it: the icon filled to `pct` (steps of 5 %), beside it the
@@ -152,10 +172,10 @@ pub struct Battery {
 impl Battery {
     fn label(&self) -> String {
         match self.days {
-            _ if self.charging => "lädt".into(),
-            1 => "noch ~1 Tag".into(),
-            0 => "fast leer".into(),
-            d => format!("noch ~{d} Tage"),
+            _ if self.charging => trh!("charging", "lädt"),
+            1 => trh!("~1 day left", "noch ~1 Tag"),
+            0 => trh!("almost empty", "fast leer"),
+            d => trh!("~{d} days left", "noch ~{d} Tage"),
         }
     }
     fn low(&self) -> bool {
@@ -195,18 +215,26 @@ pub struct Span {
 }
 
 impl Span {
-    /// "bis Mi 23.12." once it runs, else "Do 24.–Sa 26.12."
+    /// "bis Mi 23.12." once it runs, else "Do 24.–Sa 26.12." (in the household language).
     pub fn when(&self, today: NaiveDate) -> String {
+        self.when_in(today, i18n::household())
+    }
+
+    /// As `when`, in the given language: "until Wed 23 Dec", "Thu 24–Sat 26 Dec".
+    pub fn when_in(&self, today: NaiveDate, l: Lang) -> String {
+        let to = short_date_in(self.to, l);
         if self.from <= today && self.to == today {
-            "bis heute".into()
+            tr_in!(l, "until today", "bis heute")
         } else if self.from <= today && self.to == today + chrono::Duration::days(1) {
-            "bis morgen".into()
+            tr_in!(l, "until tomorrow", "bis morgen")
         } else if self.from <= today {
-            format!("bis {}", short_date(self.to))
+            tr_in!(l, "until {to}", "bis {to}")
         } else if self.from.month() == self.to.month() {
-            format!("{} {}.–{}", &short_date(self.from)[..2], self.from.day(), short_date(self.to))
+            let (wd, day) = (weekday_short(self.from, l), self.from.day());
+            tr_in!(l, "{wd} {day}–{to}", "{wd} {day}.–{to}")
         } else {
-            format!("{}–{}", short_date(self.from), short_date(self.to))
+            let from = short_date_in(self.from, l);
+            format!("{from}–{to}")
         }
     }
 }
@@ -272,13 +300,48 @@ impl DayData {
     }
 }
 
-const WEEKDAYS: [&str; 7] = ["Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag"];
-pub fn short_date(d: NaiveDate) -> String {
-    format!("{} {}.{}.", &WEEKDAYS[d.weekday().num_days_from_monday() as usize][..2], d.day(), d.month())
+const WEEKDAYS_DE: [&str; 7] = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
+const WEEKDAYS_EN: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const MONTHS_EN: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/// The weekday, short: "Di" / "Tue".
+pub fn weekday_short(d: NaiveDate, l: Lang) -> &'static str {
+    let i = d.weekday().num_days_from_monday() as usize;
+    match l {
+        Lang::De => WEEKDAYS_DE[i],
+        Lang::En => WEEKDAYS_EN[i],
+    }
 }
 
+/// "Di 12.1." / "Tue 12 Jan".
+pub fn short_date_in(d: NaiveDate, l: Lang) -> String {
+    let (wd, day) = (weekday_short(d, l), d.day());
+    match l {
+        Lang::De => format!("{wd} {day}.{}.", d.month()),
+        Lang::En => format!("{wd} {day} {}", MONTHS_EN[d.month0() as usize]),
+    }
+}
+
+/// `short_date_in` in the household language (the picture's).
+pub fn short_date(d: NaiveDate) -> String {
+    short_date_in(d, i18n::household())
+}
+
+/// A made-up lesson: the German abbreviation, in English the usual English one.
 fn lesson(s: &str, st: Status) -> Lesson {
-    Lesson { subject: s.into(), status: st }
+    let en = match s {
+        "D" => "En",
+        "M" => "Ma",
+        "E" => "Fr",
+        "Sp" => "PE",
+        "Ku" => "Art",
+        "Ge" => "Hi",
+        "Rel" => "RE",
+        "HSU" => "Sci",
+        other => other,
+    };
+    let subject = if i18n::household() == Lang::En { en } else { s };
+    Lesson { subject: subject.into(), status: st }
 }
 
 /// A made-up school day, so the layouts can be judged before anything is connected.
@@ -290,19 +353,19 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
         Kid {
             name: "Mia".into(),
             lessons: vec![lesson("D", Normal), lesson("M", Normal), lesson("E", Cancelled), lesson("Bio", Normal), lesson("Sp", Normal), lesson("Sp", Normal)],
-            note: Some((Cancelled, "3. Stunde entfällt · erst 9:40 los".into())),
-            homework: vec!["Mathe S. 42, Nr. 3–6".into(), "Englisch Vokabeln Unit 4".into()],
+            note: Some((Cancelled, trh!("period 3 cancelled · starts 9:40", "3. Stunde entfällt · erst 9:40 los"))),
+            homework: vec![trh!("Maths p. 42, no. 3–6", "Mathe S. 42, Nr. 3–6"), trh!("French vocabulary unit 4", "Englisch Vokabeln Unit 4")],
         },
         Kid {
             name: "Ben".into(),
             lessons: vec![lesson("M", Normal), lesson("D", Normal), lesson("Ku", Normal), lesson("Ku", Normal), lesson("Ge", Substitution), lesson("E", Normal)],
-            note: Some((Substitution, "5. Stunde Vertretung Frau Koch".into())),
-            homework: vec!["Deutsch Lesetagebuch".into()],
+            note: Some((Substitution, trh!("period 5 covered by Ms Koch", "5. Stunde Vertretung Frau Koch"))),
+            homework: vec![trh!("English reading log", "Deutsch Lesetagebuch")],
         },
         Kid {
             name: "Lea".into(),
             lessons: vec![lesson("Rel", Normal), lesson("D", Normal), lesson("M", Normal), lesson("Mu", Changed), lesson("HSU", Normal)],
-            note: Some((Changed, "4. Stunde in Raum 12".into())),
+            note: Some((Changed, trh!("period 4 in room 12", "4. Stunde in Raum 12"))),
             homework: vec![],
         },
     ];
@@ -320,20 +383,22 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
     let hc = |hour: u32, sky: Sky, temp: i32| HourCast { hour, sky, temp };
     let weather = if afternoon {
         let hours = vec![hc(14, Sky::Rain, 4), hc(16, Sky::Cloud, 3), hc(18, Sky::Cloud, 2), hc(20, Sky::Moon, 1), hc(22, Sky::Snow, 0)];
-        Weather { sky: Sky::Cloud, temp: 4, line: "abends trocken".into(), hours, away: None, sun: Some(("8:12".into(), "16:30".into())), waste: Some("Morgen: Wertstoff · Restmüll Fr 9.1.".into()), ski: vec![], trip: None, battery: None }
+        let waste = WasteLine { soon: trh!("Tomorrow: Recycling", "Morgen: Wertstoff"), rest: trh!("General waste Fri 9 Jan", "Restmüll Fr 9.1.") };
+        Weather { sky: Sky::Cloud, temp: 4, line: trh!("dry in the evening", "abends trocken"), hours, away: None, sun: Some(("8:12".into(), "16:30".into())), waste: Some(waste), ski: vec![], trip: None, battery: None }
     } else {
         let hours = vec![hc(8, Sky::Sun, -1), hc(10, Sky::SunCloud, 1), hc(12, Sky::Cloud, 3), hc(14, Sky::Rain, 3), hc(16, Sky::Rain, 2), hc(18, Sky::Cloud, 1)];
         let trip = TripView {
-            title: "Skiurlaub Sölden".into(),
-            when: "noch 13 Tage".into(),
-            weather: Some((Sky::Snow, "Sa 2.1.: -8 bis -2° Schnee".into())),
-            ski: vec![("Sölden".to_string(), "130 cm Berg · 20 cm Tal · neu 15 cm · Lifte 28/31".to_string())],
+            title: trh!("Ski trip Sölden", "Skiurlaub Sölden"),
+            when: trh!("in 13 days", "noch 13 Tage"),
+            weather: Some((Sky::Snow, trh!("Sat 2 Jan: -8 to -2° snow", "Sa 2.1.: -8 bis -2° Schnee"))),
+            ski: vec![("Sölden".to_string(), trh!("130 cm top · 20 cm base · 15 cm fresh · lifts 28/31", "130 cm Berg · 20 cm Tal · neu 15 cm · Lifte 28/31"))],
         };
-        Weather { sky: Sky::Rain, temp: 3, line: "Regen ab 14 Uhr · Schirm".into(), hours, away: None, sun: Some(("8:12".into(), "16:30".into())), waste: Some("Heute: Restmüll · Papier Mi 7.1.".into()), ski: vec![], trip: Some(trip), battery: None }
+        let waste = WasteLine { soon: trh!("Today: General waste", "Heute: Restmüll"), rest: trh!("Paper Wed 7 Jan", "Papier Mi 7.1.") };
+        Weather { sky: Sky::Rain, temp: 3, line: trh!("Rain from 14:00 · umbrella", "Regen ab 14 Uhr · Schirm"), hours, away: None, sun: Some(("8:12".into(), "16:30".into())), waste: Some(waste), ski: vec![], trip: Some(trip), battery: None }
     };
     let events = vec![
-        Event { time: "12:30".into(), text: "Zahnarzt Tim".into() },
-        Event { time: "18:00".into(), text: "Elternabend Ben".into() },
+        Event { time: "12:30".into(), text: trh!("Dentist Tim", "Zahnarzt Tim") },
+        Event { time: "18:00".into(), text: trh!("Parents' evening Ben", "Elternabend Ben") },
     ];
     let tomorrow = {
         let t = date + chrono::Duration::days(1);
@@ -341,7 +406,7 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
         let l = |v: Vec<Lesson>| if school_t { v } else { vec![] };
         Box::new(DayData {
             date: t,
-            weather: Weather { sky: Sky::Sun, temp: 8, line: "sonnig, kalt".into(), hours: vec![], away: None, sun: None, waste: None, ski: vec![], trip: None, battery: None },
+            weather: Weather { sky: Sky::Sun, temp: 8, line: trh!("sunny, cold", "sonnig, kalt"), hours: vec![], away: None, sun: None, waste: None, ski: vec![], trip: None, battery: None },
             kids: vec![
                 Kid {
                     name: "Mia".into(),
@@ -352,17 +417,17 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
                 Kid {
                     name: "Ben".into(),
                     lessons: l(vec![lesson("E", Cancelled), lesson("D", Normal), lesson("M", Normal), lesson("Ge", Normal), lesson("Bio", Normal), lesson("Ku", Normal), lesson("Ku", Normal)]),
-                    note: school_t.then(|| (Cancelled, "1. Stunde entfällt · erst 8:35 los".into())),
+                    note: school_t.then(|| (Cancelled, trh!("period 1 cancelled · starts 8:35", "1. Stunde entfällt · erst 8:35 los"))),
                     homework: vec![],
                 },
                 Kid {
                     name: "Lea".into(),
                     lessons: l(vec![lesson("D", Normal), lesson("M", Normal), lesson("Sp", Changed), lesson("Sp", Changed), lesson("Rel", Normal)]),
-                    note: school_t.then(|| (Changed, "Sport · Turnbeutel".into())),
+                    note: school_t.then(|| (Changed, trh!("PE · gym bag", "Sport · Turnbeutel"))),
                     homework: vec![],
                 },
             ],
-            events: vec![Event { time: "9:00".into(), text: "Kinderarzt Anna".into() }],
+            events: vec![Event { time: "9:00".into(), text: trh!("Paediatrician Anna", "Kinderarzt Anna") }],
             afternoon: false,
             evening: false,
             tomorrow: None,
@@ -372,8 +437,8 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
     };
     let d = |n: i64| date + chrono::Duration::days(n);
     let spans = vec![
-        Span { who: "Tim".into(), text: "Dienstreise Hamburg".into(), from: d(-1), to: d(1) },
-        Span { who: "Ben".into(), text: "Klassenfahrt Bodensee".into(), from: d(3), to: d(5) },
+        Span { who: "Tim".into(), text: trh!("Business trip Hamburg", "Dienstreise Hamburg"), from: d(-1), to: d(1) },
+        Span { who: "Ben".into(), text: trh!("School trip Lake Constance", "Klassenfahrt Bodensee"), from: d(3), to: d(5) },
     ];
     let next_school = tomorrow.kids.iter().any(|k| !k.lessons.is_empty()).then(|| tomorrow.clone());
     DayData { date, weather, kids, events, afternoon, evening: false, spans, next_school, tomorrow: Some(tomorrow) }
@@ -655,7 +720,8 @@ impl<'a> Pen<'a> {
         let icon = (col * 0.5).min(40.0) as i32;
         for (i, h) in hours.iter().enumerate() {
             let cx = x + col * (i as f32 + 0.5);
-            let label = format!("{} Uhr", h.hour);
+            let hour = h.hour;
+            let label = trh!("{hour}:00", "{hour} Uhr");
             let lw = self.width(false, 20.0, &label);
             self.text(false, 20.0, cx - lw / 2.0, y + 18.0, ink.black, &label);
             self.sky(h.sky, (cx - icon as f32 / 2.0) as i32, (y + 26.0) as i32, icon, ink);
@@ -749,7 +815,7 @@ pub fn render_overlay(w: &Weather, path: &Path, crop: Option<Crop>, fit: &str, d
         let tw = canvas.width() as f32;
         let canvas_h = canvas.height() as f32;
         let mut pen = Pen::new(&mut canvas);
-        let ww = w.waste.as_deref().map(|t| pen.width(false, 26.0, t) + 96.0).unwrap_or(0.0);
+        let ww = w.waste.as_ref().map(|t| pen.width(false, 26.0, &t.text()) + 96.0).unwrap_or(0.0);
         let trip_ski = w.trip.iter().flat_map(|t| t.ski.iter());
         let sw = w.ski.iter().chain(trip_ski).map(|(_, l)| pen.width(false, 24.0, l) + 100.0).fold(0.0_f32, f32::max);
         let trw = w
@@ -765,7 +831,7 @@ pub fn render_overlay(w: &Weather, path: &Path, crop: Option<Crop>, fit: &str, d
         let bw = lw.max(if w.hours.is_empty() { 300.0 } else { 480.0 }).min(tw * 0.45);
         let bh = 150.0 + weather_extra(w);
         let (ix, iy, iw) = tile(&mut pen, &ink, tw - 36.0 - bw, 36.0, bw, bh);
-        let lw = pen.text(true, 50.0, ix, iy + 48.0, ink.black, "Heute");
+        let lw = pen.text(true, 50.0, ix, iy + 48.0, ink.black, &trh!("Today", "Heute"));
         weather_body(&mut pen, &ink, w, ix, iy, iw, lw);
         if let Some(p) = w.battery {
             // bottom right of the photo, on a small white plate
@@ -880,21 +946,16 @@ fn weather_body(pen: &mut Pen, ink: &Inks, w: &Weather, ix: f32, iy: f32, iw: f3
         pen.hours(&w.hours, ix, y + 6.0, iw, ink);
         y += HOURS_H;
     }
-    // the bins: "Morgen: Restmüll · Wertstoff Mo 5.1.", the first part bold when it is a day's name
+    // the bins: "Morgen: Restmüll · Wertstoff Mo 5.1.", today's or tomorrow's in bold
     if let Some(t) = &w.waste {
         pen.rect(ix as i32, y as i32, iw as i32, 2, ink.black);
         pen.bin((ix + 4.0) as i32, (y + 10.0) as i32, 36, ink);
-        let (bold, rest) = match t.split_once(" · ") {
-            Some((a, b)) if a.starts_with("Heute:") || a.starts_with("Morgen:") => (a, Some(b)),
-            None if t.starts_with("Heute:") || t.starts_with("Morgen:") => (t.as_str(), None),
-            _ => ("", Some(t.as_str())),
-        };
         let mut x = ix + 48.0;
-        if !bold.is_empty() {
-            x += pen.text(true, 26.0, x, y + 38.0, ink.black, bold);
+        if !t.soon.is_empty() {
+            x += pen.text(true, 26.0, x, y + 38.0, ink.black, &t.soon);
         }
-        if let Some(r) = rest {
-            let r = if bold.is_empty() { r.to_string() } else { format!(" · {r}") };
+        if !t.rest.is_empty() {
+            let r = if t.soon.is_empty() { t.rest.clone() } else { format!(" · {}", t.rest) };
             pen.text_fit(false, 26.0, x, y + 38.0, ix + iw - x, ink.black, &r);
         }
         y += 52.0;
@@ -1000,14 +1061,15 @@ fn timetable_tile(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, title: Opti
     let (ix, iy, iw) = tile(pen, ink, x, y, w, h);
     let mut ty = tile_head(pen, ink, ix, iy, title);
     if rows.is_empty() {
-        pen.text(false, 28.0, ix, ty + 34.0, ink.black, "schulfrei");
+        pen.text(false, 28.0, ix, ty + 34.0, ink.black, &trh!("no school", "schulfrei"));
         return y + h;
     }
+    let free = trh!("no school", "frei");
     for (i, k) in rows.into_iter().enumerate() {
         if k.lessons.is_empty() {
             // this child only: no school, or no data
             let nw2 = pen.text(true, 28.0, ix, ty + 34.0, ink.black, &k.name) + 12.0;
-            let what = k.note.as_ref().map(|(_, n)| n.as_str()).unwrap_or("frei");
+            let what = k.note.as_ref().map(|(_, n)| n.as_str()).unwrap_or(&free);
             pen.text_fit(false, 28.0, ix + nw2, ty + 34.0, iw - nw2, ink.black, what);
             ty += 44.0;
             continue;
@@ -1043,32 +1105,54 @@ fn cal_min_h(n: usize, flagged: usize) -> f32 {
     TILE_FRAME + n.max(1) as f32 * LINE_H + if n > 1 { n as f32 * HEAD_H } else { flagged.min(1) as f32 * HEAD_H }
 }
 
-fn sections_tile(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, sections: Vec<(String, Vec<Line>, bool)>, drop: &[&str], max_h: f32) -> f32 {
-    let mut sections: Vec<(String, Vec<Line>, bool)> = sections.into_iter().filter(|s| !s.1.is_empty()).collect();
-    // too little room for a line of each: sections go in the order of `drop` (by heading start)
-    let min_h = |v: &[(String, Vec<Line>, bool)]| cal_min_h(v.len(), v.iter().filter(|s| s.2 || s.0.starts_with("Morgen")).count());
-    for name in drop {
+/// Which section of the calendar tile.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Sec {
+    Today,
+    Tomorrow,
+    /// "Die nächsten Tage": multi-day entries.
+    Coming,
+}
+
+struct Section {
+    kind: Sec,
+    title: String,
+    lines: Vec<Line>,
+}
+
+impl Section {
+    /// Tomorrow's and the multi-day ones carry their heading even alone.
+    fn always_head(&self) -> bool {
+        self.kind != Sec::Today
+    }
+}
+
+fn sections_tile(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, sections: Vec<Section>, drop: &[Sec], max_h: f32) -> f32 {
+    let mut sections: Vec<Section> = sections.into_iter().filter(|s| !s.lines.is_empty()).collect();
+    // too little room for a line of each: sections go in the order of `drop`
+    let min_h = |v: &[Section]| cal_min_h(v.len(), v.iter().filter(|s| s.always_head()).count());
+    for kind in drop {
         if sections.len() <= 1 || min_h(&sections) <= max_h {
             break;
         }
-        sections.retain(|s| !s.0.starts_with(name));
+        sections.retain(|s| s.kind != *kind);
     }
     // only tomorrow's left: say so in the title
     let many = sections.len() > 1;
-    let head = |s: &(String, Vec<Line>, bool)| many || s.2 || s.0.starts_with("Morgen");
+    let head = |s: &Section| many || s.always_head();
     let heads = sections.iter().filter(|s| head(s)).count() as f32;
-    let total: usize = sections.iter().map(|s| s.1.len()).sum();
+    let total: usize = sections.iter().map(|s| s.lines.len()).sum();
     let budget = (((max_h - TILE_FRAME - heads * HEAD_H) / LINE_H).floor().max(sections.len() as f32)) as usize;
     // lines per section: all if they fit, else at least one each, the rest in order
-    let mut take: Vec<usize> = sections.iter().map(|s| s.1.len().min(1)).collect();
+    let mut take: Vec<usize> = sections.iter().map(|s| s.lines.len().min(1)).collect();
     if total <= budget {
-        take = sections.iter().map(|s| s.1.len()).collect();
+        take = sections.iter().map(|s| s.lines.len()).collect();
     } else {
         let mut left = budget.saturating_sub(take.iter().sum());
         while left > 0 {
             let before = left;
             for (i, s) in sections.iter().enumerate() {
-                if left > 0 && take[i] < s.1.len() {
+                if left > 0 && take[i] < s.lines.len() {
                     take[i] += 1;
                     left -= 1;
                 }
@@ -1087,17 +1171,18 @@ fn sections_tile(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, sections: Ve
     let (ix, iy, iw) = tile(pen, ink, x, y, w, h);
     let mut ty = iy + NO_TITLE_H;
     if sections.is_empty() {
-        pen.text(false, 28.0, ix, ty + 34.0, ink.black, "keine Termine");
+        pen.text(false, 28.0, ix, ty + 34.0, ink.black, &trh!("no appointments", "keine Termine"));
     }
     for (i, s) in sections.iter().enumerate() {
         if head(s) {
-            pen.text(true, 26.0, ix, ty + 30.0, ink.blue, &s.0);
+            pen.text(true, 26.0, ix, ty + 30.0, ink.blue, &s.title);
             ty += HEAD_H;
         }
         let n = take[i];
-        for (j, Line(c, b, t)) in s.1.iter().take(n).enumerate() {
-            if j + 1 == n && n < s.1.len() && n >= 2 {
-                pen.text_fit(false, 28.0, ix, ty + 34.0, iw, ink.black, &format!("… und {} weitere", s.1.len() - n + 1));
+        for (j, Line(c, b, t)) in s.lines.iter().take(n).enumerate() {
+            if j + 1 == n && n < s.lines.len() && n >= 2 {
+                let more = s.lines.len() - n + 1;
+                pen.text_fit(false, 28.0, ix, ty + 34.0, iw, ink.black, &trh!("… and {more} more", "… und {more} weitere"));
                 ty += LINE_H;
             } else {
                 ty = marked_line(pen, ink, ix, ty, iw, *c, b, t);
@@ -1111,13 +1196,14 @@ fn timetable_two(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, today: &DayD
     // block height and line pitch of the two rows
     let (bh, rs) = (36.0 * dn.block, 44.0 * dn.block);
     let tomorrow = next.date == today.date + chrono::Duration::days(1);
-    let next_label = if tomorrow { "morgen".to_string() } else { short_date(next.date)[..2].to_string() };
+    let (today_label, tomorrow_label) = (trh!("today", "heute"), trh!("tomorrow", "morgen"));
+    let next_label = if tomorrow { tomorrow_label.clone() } else { weekday_short(next.date, i18n::household()).to_string() };
     let note = |k: &Kid| k.note.as_ref().filter(|(s, _)| *s != Status::Normal).cloned();
     // pair the children by name: both days come from the same list
     let rows: Vec<(&Kid, Option<&Kid>)> = today.kids.iter().map(|k| (k, next.kids.iter().find(|n| n.name == k.name))).collect();
     // one grid for both days and all children: period 3 today stands over period 3 tomorrow
     let slots = rows.iter().flat_map(|(t, n)| [t.lessons.len(), n.map_or(0, |n| n.lessons.len())]).max().unwrap_or(0);
-    let lw = pen.width(false, 24.0, "morgen").max(pen.width(false, 24.0, &next_label)) + 12.0;
+    let lw = [&today_label, &tomorrow_label, &next_label].iter().map(|l| pen.width(false, 24.0, l)).fold(0.0_f32, f32::max) + 12.0;
     // notes wrap (up to two lines) instead of running into the edge
     let notes: Vec<Option<(Status, Vec<String>)>> =
         rows.iter().map(|(_, n)| n.and_then(note).map(|(s, t)| (s, pen.wrap(false, 26.0, &t, w - 48.0 - lw - 20.0, dn.note_lines)))).collect();
@@ -1132,23 +1218,24 @@ fn timetable_two(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, today: &DayD
     let h = NO_TITLE_H + rows.iter().enumerate().map(|(i, r)| row_h(i, r)).sum::<f32>() + 36.0;
     let (ix, iy, iw) = tile(pen, ink, x, y, w, h);
     let mut ty = iy + NO_TITLE_H;
+    let free = trh!("no school", "frei");
     for (i, r) in rows.iter().enumerate() {
         let (t, n) = r;
         let nl = n.map(|n| !n.lessons.is_empty()).unwrap_or(false);
         if t.lessons.is_empty() && !nl {
             let nw2 = pen.text(true, 28.0, ix, ty + 34.0, ink.black, &t.name) + 12.0;
-            pen.text_fit(false, 28.0, ix + nw2, ty + 34.0, iw - nw2, ink.black, "frei");
+            pen.text_fit(false, 28.0, ix + nw2, ty + 34.0, iw - nw2, ink.black, &free);
             ty += 44.0;
             continue;
         }
         pen.text_fit(true, 26.0, ix, ty + 25.0, iw, ink.black, &t.name);
         ty += NAME_H;
         let lx = ix;
-        for (i, (label, lessons)) in [("heute", &t.lessons), (next_label.as_str(), &n.map(|n| n.lessons.clone()).unwrap_or_default())].into_iter().enumerate() {
+        for (i, (label, lessons)) in [(today_label.as_str(), &t.lessons), (next_label.as_str(), &n.map(|n| n.lessons.clone()).unwrap_or_default())].into_iter().enumerate() {
             let ry = ty + i as f32 * rs;
             pen.text(false, 24.0, lx, ry + bh - 4.0, ink.black, label);
             if lessons.is_empty() {
-                pen.text(false, 26.0, lx + lw, ry + bh - 4.0, ink.black, "frei");
+                pen.text(false, 26.0, lx + lw, ry + bh - 4.0, ink.black, &free);
             } else {
                 lesson_row(pen, ink, lx + lw, ry + 2.0, iw - lw, lessons, bh, slots);
             }
@@ -1196,7 +1283,8 @@ fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u32)
     // afternoon: tomorrow's weather rides along in the weather line, not in a row of its own
     if !morning && !d.evening {
         if let Some(t) = d.tomorrow.as_deref() {
-            weather.line = format!("{} · morgen {}° {}", weather.line, t.weather.temp, t.weather.line);
+            let (line, temp, next) = (&weather.line, t.weather.temp, &t.weather.line);
+            weather.line = trh!("{line} · tomorrow {temp}° {next}", "{line} · morgen {temp}° {next}");
         }
     }
     let school = d.kids.iter().any(|k| !k.lessons.is_empty());
@@ -1205,7 +1293,12 @@ fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u32)
     let th = 150.0 + weather_extra(&weather);
     let (ix, iy, iw) = tile(pen, ink, x, y, w, th);
     // the evening's weather is tomorrow's
-    let head = if d.evening { format!("Morgen {}", short_date(d.date + chrono::Duration::days(1))) } else { short_date(d.date) };
+    let head = if d.evening {
+        let day = short_date(d.date + chrono::Duration::days(1));
+        trh!("Tomorrow {day}", "Morgen {day}")
+    } else {
+        short_date(d.date)
+    };
     let dw = pen.text_fit(true, 50.0, ix, iy + 48.0, iw - 150.0, ink.black, &head);
     weather_body(pen, ink, &weather, ix, iy, iw, dw);
     y += th + gap;
@@ -1218,18 +1311,22 @@ fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u32)
     if !morning && !d.evening && school && next_school.is_some() {
         y = timetable_two(pen, ink, x, y, w, d, next_school.unwrap(), dn) + gap;
     } else {
-        let (title, src): (String, &DayData) = match (tomorrow, next_school) {
-            _ if morning && school => ("Stundenplan".into(), d),
-            (Some(t), _) if morning && t.kids.iter().any(|k| !k.lessons.is_empty()) => (format!("Morgen, {}", short_date(t.date)), t),
+        // a plain "Stundenplan" says nothing the blocks do not: only another day gets a title
+        let tomorrow_title = |date: NaiveDate| {
+            let day = short_date(date);
+            trh!("Tomorrow, {day}", "Morgen, {day}")
+        };
+        let (title, src): (Option<String>, &DayData) = match (tomorrow, next_school) {
+            _ if morning && school => (None, d),
+            (Some(t), _) if morning && t.kids.iter().any(|k| !k.lessons.is_empty()) => (Some(tomorrow_title(t.date)), t),
             (_, Some(n)) if !morning => {
                 let tm = Some(n.date) == tomorrow.map(|t| t.date);
-                (if tm && d.evening { "Stundenplan".into() } else if tm { format!("Morgen, {}", short_date(n.date)) } else { format!("Stundenplan {}", short_date(n.date)) }, n)
+                let day = short_date(n.date);
+                (if tm && d.evening { None } else if tm { Some(tomorrow_title(n.date)) } else { Some(trh!("Timetable {day}", "Stundenplan {day}")) }, n)
             }
-            _ => ("Heute".into(), d),
+            _ => (None, d),
         };
-        // a plain "Stundenplan" says nothing the blocks do not: only a day gets a title
-        let title = Some(title.as_str()).filter(|t| *t != "Stundenplan" && *t != "Heute");
-        y = timetable_tile(pen, ink, x, y, w, title, src, dn) + gap;
+        y = timetable_tile(pen, ink, x, y, w, title.as_deref(), src, dn) + gap;
     }
 
     if !morning {
@@ -1241,7 +1338,7 @@ fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u32)
         let (ix, iy, iw) = tile(pen, ink, x, y, w, h);
         let mut ty = iy + NO_TITLE_H;
         if hw.is_empty() {
-            pen.text(false, 28.0, ix, ty + 34.0, ink.black, "keine");
+            pen.text(false, 28.0, ix, ty + 34.0, ink.black, &trh!("no homework", "keine"));
         }
         for (name, text) in hw {
             pen.ring((ix + 12.0) as i32, (ty + 24.0) as i32, 13, 3, ink.black, ink.white);
@@ -1250,7 +1347,7 @@ fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u32)
             ty += 44.0;
         }
         if more > 0 {
-            pen.text(false, 26.0, ix + 36.0, ty + 34.0, ink.black, &format!("+ {more} weitere"));
+            pen.text(false, 26.0, ix + 36.0, ty + 34.0, ink.black, &trh!("+ {more} more", "+ {more} weitere"));
         }
         y += h + gap;
     }
@@ -1259,22 +1356,22 @@ fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u32)
     // tomorrow's; then multi-day entries of the coming days (away on business, a class trip)
     let ev = |e: &Event| Line(ink.blue, e.time.clone(), e.text.clone());
     let next: Vec<&Event> = tomorrow.map(|t| t.events.iter().collect()).unwrap_or_default();
-    let mut sections: Vec<(String, Vec<Line>, bool)> = vec![("Heute".into(), d.events.iter().map(ev).collect(), false)];
+    let mut sections: Vec<Section> = vec![Section { kind: Sec::Today, title: trh!("Today", "Heute"), lines: d.events.iter().map(ev).collect() }];
     if !morning {
-        let t = d.date + chrono::Duration::days(1);
-        sections.push((format!("Morgen, {}", short_date(t)), next.into_iter().map(ev).collect(), false));
+        let day = short_date(d.date + chrono::Duration::days(1));
+        sections.push(Section { kind: Sec::Tomorrow, title: trh!("Tomorrow, {day}", "Morgen, {day}"), lines: next.into_iter().map(ev).collect() });
     }
     let spans: Vec<Line> = d.spans.iter().map(|s| Line(ink.green, s.who.clone(), format!("{} · {}", s.text, s.when(d.date)))).collect();
-    sections.push(("Die nächsten Tage".into(), spans, true));
-    let filled: Vec<&(String, Vec<Line>, bool)> = sections.iter().filter(|s| !s.1.is_empty()).collect();
+    sections.push(Section { kind: Sec::Coming, title: trh!("Coming days", "Die nächsten Tage"), lines: spans });
+    let filled: Vec<&Section> = sections.iter().filter(|s| !s.lines.is_empty()).collect();
     // short of room: in the afternoon today's go first (mostly over), then the multi-day ones;
     // tomorrow's stay
-    let drop: &[&str] = if morning || d.evening { &["Die nächsten Tage"] } else { &["Heute", "Die nächsten Tage"] };
+    let drop: &[Sec] = if morning || d.evening { &[Sec::Coming] } else { &[Sec::Today, Sec::Coming] };
     // the calendar should show two or three entries, not just one line per section
     let n = filled.len();
-    let entries: usize = filled.iter().map(|s| s.1.len()).sum();
+    let entries: usize = filled.iter().map(|s| s.lines.len()).sum();
     let want = entries.min(3).max(n);
-    let heads = if n > 1 { n } else { filled.iter().filter(|s| s.2 || s.0.starts_with("Morgen")).count() };
+    let heads = if n > 1 { n } else { filled.iter().filter(|s| s.always_head()).count() };
     let fits = TILE_FRAME + want.max(1) as f32 * LINE_H + heads as f32 * HEAD_H <= bottom - y;
     sections_tile(pen, ink, x, y, w, sections, drop, bottom - y);
     if let Some(p) = d.weather.battery {
@@ -1287,7 +1384,8 @@ fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u32)
 mod preview {
     use super::*;
 
-    /// Renders the made-up day (morning and afternoon) into the temp folder, to look at:
+    /// Renders the made-up day (morning, afternoon, evening, overlay, a long day) into the temp
+    /// folder, in English and German, to look at:
     /// `cargo test --release preview_placeholder -- --ignored --nocapture`
     #[test]
     #[ignore]
@@ -1297,53 +1395,82 @@ mod preview {
         image::RgbImage::from_fn(1600, 1200, |x, y| image::Rgb([(x / 7) as u8, (y / 5) as u8, 150])).save(&photo).unwrap();
         let disp = Display { mount: "landscape".into(), ..Display::default() };
         let date = NaiveDate::from_ymd_opt(2027, 1, 12).unwrap(); // a Tuesday
-        for (afternoon, evening) in [(false, false), (true, false), (true, true)] {
-            let mut d = placeholder(date, afternoon, true).evening(evening);
-            d.weather.battery = Some(if evening { Battery { pct: 15, days: 2, charging: false } } else { Battery { pct: 70, days: 15, charging: false } });
-            let r = render(Layout::Quarter, &d, &PhotoIn { path: &photo, crop: None }, &disp, &Tone::default()).unwrap();
-            let out = dir.join(format!("rahmen-preview-{}.jpg", if evening { "evening" } else if afternoon { "afternoon" } else { "morning" }));
+        for lang in ["en", "de"] {
+            // the picture is drawn in the household language
+            crate::i18n::set_household(lang);
+            for (afternoon, evening) in [(false, false), (true, false), (true, true)] {
+                let mut d = placeholder(date, afternoon, true).evening(evening);
+                d.weather.battery = Some(if evening { Battery { pct: 15, days: 2, charging: false } } else { Battery { pct: 70, days: 15, charging: false } });
+                let r = render(Layout::Quarter, &d, &PhotoIn { path: &photo, crop: None }, &disp, &Tone::default()).unwrap();
+                let out = dir.join(format!("rahmen-preview-{}-{lang}.jpg", if evening { "evening" } else if afternoon { "afternoon" } else { "morning" }));
+                std::fs::write(&out, r.sim_jpeg).unwrap();
+                println!("{}", out.display());
+            }
+            // the photo alone with the weather box
+            let mut w = placeholder(date, false, true).weather;
+            w.battery = Some(Battery { pct: 45, days: 9, charging: false });
+            let r = render_overlay(&w, &photo, None, "crop", &disp, &Tone::default()).unwrap();
+            let out = dir.join(format!("rahmen-preview-overlay-{lang}.jpg"));
             std::fs::write(&out, r.sim_jpeg).unwrap();
             println!("{}", out.display());
-        }
-        // the photo alone with the weather box
-        let mut w = placeholder(date, false, true).weather;
-        w.battery = Some(Battery { pct: 45, days: 9, charging: false });
-        let r = render_overlay(&w, &photo, None, "crop", &disp, &Tone::default()).unwrap();
-        let out = dir.join("rahmen-preview-overlay.jpg");
-        std::fs::write(&out, r.sim_jpeg).unwrap();
-        println!("{}", out.display());
-        // a long day: eight periods with long abbreviations and a long note, morning and afternoon
-        let long = |k: &mut Kid| {
-            k.lessons = ["Abiff", "DEUT", "Mathe", "Bio", "Ph", "KIRS", "Sport", "Info"]
-                .iter()
-                .enumerate()
-                .map(|(i, s)| Lesson { subject: s.to_string(), status: if i == 5 { Status::Cancelled } else { Status::Normal } })
-                .collect();
-            k.note = Some((Status::Cancelled, "schon 11:20 Schluss · 1. Std. fakultativer Weihnachtsgottesdienst in der Stadtkirche, danach Zeugnisausgabe im Klassenzimmer".into()));
-        };
-        for afternoon in [false, true] {
-            let mut d = placeholder(date, afternoon, true);
-            long(&mut d.kids[0]);
-            d.kids[0].homework = vec!["Mathe S. 112 Nr. 4–9".into(), "Bio Referat vorbereiten".into()];
-            if let Some(t) = d.tomorrow.as_mut() {
-                t.events.push(Event { time: "15:30".into(), text: "Elterngespräch Schule".into() });
-                t.events.push(Event { time: "19:00".into(), text: "Chorprobe".into() });
-            }
-            for k in d.kids.iter_mut().chain(d.next_school.iter_mut().flat_map(|n| n.kids.iter_mut())).chain(d.tomorrow.iter_mut().flat_map(|n| n.kids.iter_mut())) {
-                if k.name == "Ben" {
-                    k.name = "Maximilian".into();
+            // a long day: eight periods with long abbreviations and a long note, morning and afternoon
+            let long = |k: &mut Kid| {
+                k.lessons = ["Abiff", "DEUT", "Mathe", "Bio", "Ph", "KIRS", "Sport", "Info"]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| Lesson { subject: s.to_string(), status: if i == 5 { Status::Cancelled } else { Status::Normal } })
+                    .collect();
+                k.note = Some((
+                    Status::Cancelled,
+                    trh!(
+                        "ends 11:20 · period 1 optional Christmas service in the town church, then school reports in the classroom",
+                        "schon 11:20 Schluss · 1. Std. fakultativer Weihnachtsgottesdienst in der Stadtkirche, danach Zeugnisausgabe im Klassenzimmer"
+                    ),
+                ));
+            };
+            for afternoon in [false, true] {
+                let mut d = placeholder(date, afternoon, true);
+                long(&mut d.kids[0]);
+                d.kids[0].homework = vec![trh!("Maths p. 112 no. 4–9", "Mathe S. 112 Nr. 4–9"), trh!("Biology prepare presentation", "Bio Referat vorbereiten")];
+                if let Some(t) = d.tomorrow.as_mut() {
+                    t.events.push(Event { time: "15:30".into(), text: trh!("Parent-teacher meeting", "Elterngespräch Schule") });
+                    t.events.push(Event { time: "19:00".into(), text: trh!("Choir rehearsal", "Chorprobe") });
                 }
+                for k in d.kids.iter_mut().chain(d.next_school.iter_mut().flat_map(|n| n.kids.iter_mut())).chain(d.tomorrow.iter_mut().flat_map(|n| n.kids.iter_mut())) {
+                    if k.name == "Ben" {
+                        k.name = "Maximilian".into();
+                    }
+                }
+                if let Some(n) = d.next_school.as_mut() {
+                    long(&mut n.kids[0]);
+                }
+                if let Some(n) = d.tomorrow.as_mut() {
+                    long(&mut n.kids[0]);
+                }
+                let r = render(Layout::Quarter, &d, &PhotoIn { path: &photo, crop: None }, &disp, &Tone::default()).unwrap();
+                let out = dir.join(format!("rahmen-preview-long-{}-{lang}.jpg", if afternoon { "afternoon" } else { "morning" }));
+                std::fs::write(&out, r.sim_jpeg).unwrap();
+                println!("{}", out.display());
             }
-            if let Some(n) = d.next_school.as_mut() {
-                long(&mut n.kids[0]);
-            }
-            if let Some(n) = d.tomorrow.as_mut() {
-                long(&mut n.kids[0]);
-            }
-            let r = render(Layout::Quarter, &d, &PhotoIn { path: &photo, crop: None }, &disp, &Tone::default()).unwrap();
-            let out = dir.join(format!("rahmen-preview-long-{}.jpg", if afternoon { "afternoon" } else { "morning" }));
-            std::fs::write(&out, r.sim_jpeg).unwrap();
-            println!("{}", out.display());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_in_both_languages() {
+        let d = NaiveDate::from_ymd_opt(2027, 1, 12).unwrap();
+        assert_eq!(short_date_in(d, Lang::De), "Di 12.1.");
+        assert_eq!(short_date_in(d, Lang::En), "Tue 12 Jan");
+    }
+
+    #[test]
+    fn waste_line_text() {
+        let w = WasteLine { soon: "Morgen: Restmüll".into(), rest: "Papier Mi 7.1.".into() };
+        assert_eq!(w.text(), "Morgen: Restmüll · Papier Mi 7.1.");
+        assert_eq!(WasteLine { soon: String::new(), rest: "Papier Mi 7.1.".into() }.text(), "Papier Mi 7.1.");
     }
 }

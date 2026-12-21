@@ -22,7 +22,7 @@ pub const PROVIDERS: &[Provider] = &[Provider {
 }];
 
 pub fn provider(id: &str) -> Result<&'static Provider> {
-    PROVIDERS.iter().find(|p| p.id == id).ok_or_else(|| anyhow!("Unbekannter Anbieter"))
+    PROVIDERS.iter().find(|p| p.id == id).ok_or_else(|| anyhow!(tr!("Unknown provider", "Unbekannter Anbieter")))
 }
 
 /// One pass through the form: the start page's hidden fields carry the session.
@@ -47,7 +47,7 @@ impl Form {
             }
         }
         if !hidden.iter().any(|(k, _)| k == "SessionId") {
-            bail!("Das Formular des Anbieters sieht anders aus als erwartet");
+            bail!(tr!("The provider's form looks different than expected", "Das Formular des Anbieters sieht anders aus als erwartet"));
         }
         Ok(Form { base: p.base, hidden })
     }
@@ -71,7 +71,8 @@ impl Form {
             .header("Content-Type", "text/plain; charset=UTF-8")
             .send(self.body(action, true, fields).as_bytes())?;
         if !resp.status().is_success() {
-            bail!("HTTP {} vom Anbieter", resp.status().as_u16());
+            let status = resp.status().as_u16();
+            bail!(tr!("HTTP {status} from the provider", "HTTP {status} vom Anbieter"));
         }
         Ok(serde_json::from_str(&resp.body_mut().read_to_string()?)?)
     }
@@ -79,8 +80,8 @@ impl Form {
     /// The items the page offers for a select after an event.
     fn items(&self, action: &str, fields: &[(&str, &str)], select: &str) -> Result<Vec<String>> {
         let v = self.event(action, fields)?;
-        let values = v["Response"]["values"].as_array().ok_or_else(|| anyhow!("Antwort des Anbieters unverständlich"))?;
-        let field = values.iter().find(|f| f["name"] == select).ok_or_else(|| anyhow!("Antwort des Anbieters ohne {select}"))?;
+        let values = v["Response"]["values"].as_array().ok_or_else(|| anyhow!(tr!("The provider's answer could not be read", "Antwort des Anbieters unverständlich")))?;
+        let field = values.iter().find(|f| f["name"] == select).ok_or_else(|| anyhow!(tr!("The provider's answer lacks {select}", "Antwort des Anbieters ohne {select}")))?;
         Ok(field["items"]
             .as_array()
             .map(|a| a.iter().filter_map(|i| i["item"].as_str()).filter(|s| !s.is_empty()).map(str::to_string).collect())
@@ -118,7 +119,8 @@ pub fn feed(p: &Provider, town: &str, street: &str, number: &str) -> Result<Stri
         .header("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
         .send(form.body("forward", false, &fields).as_bytes())?;
     if !resp.status().is_success() {
-        bail!("HTTP {} vom Anbieter", resp.status().as_u16());
+        let status = resp.status().as_u16();
+        bail!(tr!("HTTP {status} from the provider", "HTTP {status} vom Anbieter"));
     }
     let html = resp.body_mut().read_to_string()?;
     let marker = "WasteManagementServiceServlet?ApplicationName=Calendar";
@@ -136,7 +138,7 @@ pub fn feed(p: &Provider, town: &str, street: &str, number: &str) -> Result<Stri
         .map(|s| entities(&strip_tags(s)).split_whitespace().collect::<Vec<_>>().join(" "))
         .map(|s| s.split("Bestimmen Sie").next().unwrap_or("").trim().chars().take(200).collect::<String>())
         .filter(|s| !s.is_empty());
-    bail!("{}", note.unwrap_or_else(|| "Für diese Adresse gibt es keinen Abfuhrkalender".into()))
+    bail!("{}", note.unwrap_or_else(|| tr!("There is no collection calendar for this address", "Für diese Adresse gibt es keinen Abfuhrkalender")))
 }
 
 /// "12 a" → ("12", "a"); "12a" → ("12", "a"); "11" → ("11", "").

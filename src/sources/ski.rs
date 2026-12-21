@@ -5,6 +5,8 @@
 use anyhow::{anyhow, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::Lang;
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct Snow {
     /// The resort as bergfex names it: "Sölden".
@@ -27,29 +29,29 @@ pub struct Snow {
 
 impl Snow {
     /// One sentence for the status list and the test button.
-    pub fn summary(&self) -> String {
+    pub fn summary(&self, l: Lang) -> String {
         let mut p = vec![];
         if let Some(m) = self.mountain_cm {
             p.push(match self.fresh_cm {
-                Some(n) if n > 0 => format!("Berg {m} cm (neu {n})"),
-                _ => format!("Berg {m} cm"),
+                Some(n) if n > 0 => tr_in!(l, "top {m} cm ({n} fresh)", "Berg {m} cm (neu {n})"),
+                _ => tr_in!(l, "top {m} cm", "Berg {m} cm"),
             });
         }
         if let Some(v) = self.valley_cm {
-            p.push(format!("Tal {v} cm"));
+            p.push(tr_in!(l, "base {v} cm", "Tal {v} cm"));
         }
         if let Some(c) = &self.condition {
             p.push(c.clone());
         }
         if let Some((o, t)) = self.lifts {
-            p.push(format!("Lifte {o} von {t}"));
+            p.push(tr_in!(l, "lifts {o} of {t}", "Lifte {o} von {t}"));
         }
         if let Some((o, t)) = self.slopes_km {
-            p.push(format!("Pisten {o} von {t} km"));
+            p.push(tr_in!(l, "slopes {o} of {t} km", "Pisten {o} von {t} km"));
         }
         if let Some(op) = &self.operation {
             if self.lifts.is_none() {
-                p.push(format!("Betrieb {op}"));
+                p.push(tr_in!(l, "operation {op}", "Betrieb {op}"));
             }
         }
         let when = if self.at.is_empty() { String::new() } else { format!(", {}", self.at) };
@@ -57,22 +59,23 @@ impl Snow {
     }
 
     /// The short line under the second place in the weather tile, or nothing worth a line.
-    pub fn line(&self) -> Option<String> {
+    pub fn line(&self, l: Lang) -> Option<String> {
         let mut p = vec![];
         if let Some(m) = self.mountain_cm {
-            p.push(format!("{m} cm Berg"));
+            p.push(tr_in!(l, "{m} cm top", "{m} cm Berg"));
         }
         if let Some(v) = self.valley_cm {
-            p.push(format!("{v} cm Tal"));
+            p.push(tr_in!(l, "{v} cm base", "{v} cm Tal"));
         }
         if let Some(n) = self.fresh_cm.filter(|n| *n > 0) {
-            p.push(format!("neu {n} cm"));
+            p.push(tr_in!(l, "{n} cm fresh", "neu {n} cm"));
         }
+        // bergfex's own words for the resort's operation
         let closed = self.operation.as_deref().is_some_and(|o| o.contains("geschlossen") || o.contains("Saisonende"));
         match self.lifts {
-            Some((0, _)) => p.push("Lifte geschlossen".into()),
-            Some((o, t)) => p.push(format!("Lifte {o}/{t}")),
-            None if closed => p.push("geschlossen".into()),
+            Some((0, _)) => p.push(tr_in!(l, "lifts closed", "Lifte geschlossen")),
+            Some((o, t)) => p.push(tr_in!(l, "lifts {o}/{t}", "Lifte {o}/{t}")),
+            None if closed => p.push(tr_in!(l, "closed", "geschlossen")),
             None => {}
         }
         if p.is_empty() {
@@ -87,10 +90,10 @@ impl Snow {
 pub fn fetch(url: &str) -> Result<Snow> {
     let url = url.trim();
     if !url.starts_with("https://") || !url.contains("bergfex.") {
-        return Err(anyhow!("Bitte den Link zum bergfex-Schneebericht angeben, etwa https://www.bergfex.at/soelden/schneebericht/"));
+        return Err(anyhow!(tr!("Please give the link to the bergfex snow report, e.g. https://www.bergfex.at/soelden/schneebericht/", "Bitte den Link zum bergfex-Schneebericht angeben, etwa https://www.bergfex.at/soelden/schneebericht/")));
     }
     let body = get_patient(url)?;
-    parse(&body).ok_or_else(|| anyhow!("Auf dieser Seite steht kein Schneebericht. Gemeint ist die Seite „Schneebericht“ des Skigebiets bei bergfex."))
+    parse(&body).ok_or_else(|| anyhow!(tr!("This page holds no snow report. Use the resort's “Schneebericht” page on bergfex.", "Auf dieser Seite steht kein Schneebericht. Gemeint ist die Seite „Schneebericht“ des Skigebiets bei bergfex.")))
 }
 
 /// bergfex sits behind Cloudflare, which now and then turns a request away (403) – more often
@@ -251,17 +254,20 @@ km</span></dd>
         assert_eq!(s.lifts, Some((28, 31)));
         assert_eq!(s.slopes_km, Some((134, 144)));
         assert_eq!(s.operation.as_deref(), Some("täglich"));
-        assert_eq!(s.line().unwrap(), "130 cm Berg · 20 cm Tal · neu 15 cm · Lifte 28/31");
-        assert_eq!(s.summary(), "Sölden, Heute, 15:10: Berg 130 cm (neu 15), Tal 20 cm, Pulver, Lifte 28 von 31, Pisten 134 von 144 km");
+        assert_eq!(s.line(Lang::De).unwrap(), "130 cm Berg · 20 cm Tal · neu 15 cm · Lifte 28/31");
+        assert_eq!(s.line(Lang::En).unwrap(), "130 cm top · 20 cm base · 15 cm fresh · lifts 28/31");
+        assert_eq!(s.summary(Lang::De), "Sölden, Heute, 15:10: Berg 130 cm (neu 15), Tal 20 cm, Pulver, Lifte 28 von 31, Pisten 134 von 144 km");
+        assert_eq!(s.summary(Lang::En), "Sölden, Heute, 15:10: top 130 cm (15 fresh), base 20 cm, Pulver, lifts 28 of 31, slopes 134 of 144 km");
     }
 
     #[test]
     fn closed_resort_and_no_report() {
         let s = Snow { name: "Stuhleck".into(), lifts: Some((0, 12)), mountain_cm: Some(40), ..Default::default() };
-        assert_eq!(s.line().unwrap(), "40 cm Berg · Lifte geschlossen");
+        assert_eq!(s.line(Lang::De).unwrap(), "40 cm Berg · Lifte geschlossen");
+        assert_eq!(s.line(Lang::En).unwrap(), "40 cm top · lifts closed");
         let s = Snow { operation: Some("Saisonende".into()), ..Default::default() };
-        assert_eq!(s.line().unwrap(), "geschlossen");
-        assert!(Snow::default().line().is_none());
+        assert_eq!(s.line(Lang::De).unwrap(), "geschlossen");
+        assert!(Snow::default().line(Lang::De).is_none());
         assert!(parse("<html><title>bergfex</title><dl><dt>Wetter</dt><dd>schön</dd></dl></html>").is_none());
     }
 }
@@ -275,7 +281,7 @@ mod live_tests {
         let p = "C:/Users/user/AppData/Local/Temp/claude/s/174077666553/scratchpad/bergfex/soelden_ureq.html";
         let html = std::fs::read_to_string(p).unwrap();
         let s = super::parse(&html).unwrap();
-        println!("SNOW {} | {}", s.summary(), s.line().unwrap_or_default());
+        println!("SNOW {} | {}", s.summary(crate::i18n::Lang::De), s.line(crate::i18n::Lang::De).unwrap_or_default());
     }
 }
 
@@ -301,6 +307,24 @@ pub const INDEX: &[(&str, &str)] = &[
     ("Liechtenstein", "https://www.bergfex.at/liechtenstein/schneebericht/"),
     ("Spanien", "https://www.bergfex.at/spanien/schneebericht/"),
 ];
+
+/// A country of `INDEX` (its German name, as stored in the index) in the given language.
+pub fn country_name(de: &str, l: Lang) -> String {
+    let en = match de {
+        "Österreich" => "Austria",
+        "Deutschland" => "Germany",
+        "Schweiz" => "Switzerland",
+        "Südtirol" => "South Tyrol",
+        "Italien" => "Italy",
+        "Frankreich" => "France",
+        "Spanien" => "Spain",
+        other => other,
+    };
+    match l {
+        Lang::De => de.to_string(),
+        Lang::En => en.to_string(),
+    }
+}
 
 /// Loads the whole index: every country page that answers. Slow (a dozen requests), so the
 /// caller keeps the result for a day.
