@@ -52,6 +52,12 @@ enum Cmd {
     SetPassword,
     /// Load the newest version from GitHub and put it in place (then restarts the service).
     Update,
+    /// Add pictures from files or folders (folders with their subfolders), e.g. from a USB stick.
+    Import {
+        /// Picture files or folders
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
+    },
 }
 
 pub struct AppState {
@@ -281,6 +287,9 @@ async fn main() -> anyhow::Result<()> {
     }
     if let Some(Cmd::Update) = args.cmd {
         return update::cli(&args.data, &db);
+    }
+    if let Some(Cmd::Import { paths: files }) = &args.cmd {
+        return library::import_cli(&db, &paths, files);
     }
     let state = Arc::new(AppState { db, paths, port: args.listen.port(), auth: auth::Auth::default() });
     let (ver, listen) = (env!("CARGO_PKG_VERSION"), args.listen);

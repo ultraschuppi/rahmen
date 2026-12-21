@@ -117,6 +117,65 @@ pub fn add_bytes(db: &Db, paths: &Paths, bytes: &[u8], filename: &str, source: &
     Ok(Added::New(id))
 }
 
+/// `rahmen import <files or folders>`: adds every picture found (folders with subfolders),
+/// with crop suggestions as after an upload. Pictures already there are skipped.
+pub fn import_cli(db: &Db, paths: &Paths, args: &[std::path::PathBuf]) -> Result<()> {
+    fn walk(p: &Path, out: &mut Vec<std::path::PathBuf>) {
+        if p.is_dir() {
+            if let Ok(rd) = std::fs::read_dir(p) {
+                let mut v: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+                v.sort();
+                for e in v {
+                    walk(&e, out);
+                }
+            }
+        } else if p.is_file() {
+            out.push(p.to_path_buf());
+        }
+    }
+    let mut files = vec![];
+    for a in args {
+        if !a.exists() {
+            let a = a.display();
+            bail!(trh!("{a} not found", "{a} nicht gefunden"));
+        }
+        walk(a, &mut files);
+    }
+    let (mut new, mut old, mut bad) = (0, 0, 0);
+    for f in &files {
+        let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if name.starts_with('.') {
+            continue;
+        }
+        let bytes = match std::fs::read(f) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("{}: {e}", f.display());
+                bad += 1;
+                continue;
+            }
+        };
+        if sniff_ext(&bytes).is_none() {
+            continue; // not a picture: skip quietly (sidecar files, videos)
+        }
+        match add_bytes(db, paths, &bytes, &name, "import", None) {
+            Ok(Added::New(id)) => {
+                let _ = db.conn().execute("UPDATE photos SET reviewed=0 WHERE id=?", [id]);
+                let _ = crate::cutout::suggest(db, paths, id);
+                println!("+ {name}");
+                new += 1;
+            }
+            Ok(Added::Existing(_)) => old += 1,
+            Err(e) => {
+                eprintln!("{e}");
+                bad += 1;
+            }
+        }
+    }
+    println!("{}", trh!("{new} pictures added, {old} were already there, {bad} could not be read", "{new} Bilder hinzugefügt, {old} waren schon da, {bad} ließen sich nicht lesen"));
+    Ok(())
+}
+
 /// Deletes photos that were in the trash for more than 30 days, with their files.
 pub fn purge_trash(db: &Db, paths: &Paths) {
     let old = db.photos(&format!("deleted_at IS NOT NULL AND deleted_at < {}", now() - 30 * 86400));

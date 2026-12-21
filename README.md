@@ -48,6 +48,7 @@ app from; if it changes, the frame loses its connection.
   `sudo rahmen update` on the Pi. The database is backed up first (`/var/lib/rahmen/backup`).
   Running the install script again works too.
 - **Forgot the password:** `sudo rahmen set-password` on the Pi.
+- **Many pictures at once** (e.g. from a USB stick): `sudo -u rahmen rahmen import /media/usb/Fotos` on the Pi; folders are read with their subfolders, duplicates skipped.
 - Pictures and settings live in `/var/lib/rahmen`, the program in `/opt/rahmen`. To keep the data on
   an attached disk, put `RAHMEN_DATA=/mnt/disk/rahmen` into `/etc/default/rahmen`.
 - Built yourself: `sudo sh deploy/install.sh ./rahmen` installs your own binary.
