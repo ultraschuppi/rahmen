@@ -339,9 +339,17 @@ while (-not $done -and (Get-Date) -lt $until) {{
 }}
 foreach ($l in $ls) {{ $l.Stop() }}
 if ($done) {{ Write-Host 'Angemeldet. Den Rest macht der Server, schau in den Browser. Dieses Fenster kann zu.' }} else {{ Write-Host 'Keine Anmeldung angekommen. Bitte in der Web-App nochmal starten.' }}
-Start-Sleep -Seconds 8
 "#
     ))
+}
+
+/// For Windows: a .cmd to double-click. Windows 11 runs downloaded .ps1 files only when signed
+/// (RemoteSigned), and Defender blocks "irm | iex" lines, so the .cmd starts PowerShell on its own
+/// lower part. Execution policy does not apply to a script block.
+pub fn helper_cmd(origin: &str, code: &str) -> Result<String> {
+    let ps = helper_ps1(origin, code)?;
+    let head = "@echo off\r\ntitle rahmen: Anmeldung bei Samsung\r\nset \"RAHMEN_CMD=%~f0\"\r\npowershell -NoProfile -Command \"$s = [IO.File]::ReadAllText($env:RAHMEN_CMD); & ([ScriptBlock]::Create($s.Substring($s.IndexOf('#' + 'PS'))))\"\r\necho.\r\npause\r\nexit /b\r\n#PS\r\n";
+    Ok(format!("{head}{}", ps.replace("\r\n", "\n").replace('\n', "\r\n")))
 }
 
 /// For macOS and Linux (perl is there on both): `curl -fsS …/frame-cert/helper.pl?c=… | perl`.

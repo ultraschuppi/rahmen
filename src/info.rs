@@ -27,7 +27,7 @@ static REGULAR: &[u8] = include_bytes!("../fonts/FiraSans-Regular.ttf");
 static BOLD: &[u8] = include_bytes!("../fonts/FiraSans-Bold.ttf");
 
 /// Bump when the placeholder data or the drawing changes, so cached renders are redone.
-pub const VERSION: u32 = 10;
+pub const VERSION: u32 = 11;
 
 /// Where the information goes: a 640 px column of tiles beside a 4:3 photo. The one layout
 /// there is; whether a picture gets it at all is `layout_for`'s answer.
@@ -136,6 +136,8 @@ pub struct Weather {
     pub ski: Vec<(String, String)>,
     /// The holiday under way or next to come.
     pub trip: Option<TripView>,
+    /// The frame's battery as last reported, in steps of 5 %.
+    pub battery: Option<u8>,
 }
 
 /// The next holiday as the tile shows it.
@@ -225,7 +227,8 @@ impl DayData {
             // tomorrow's weather, as its morning picture would show it
             if let Some(t) = &self.tomorrow {
                 let waste = self.weather.waste.take();
-                self.weather = Weather { waste, ..t.weather.clone() };
+                let battery = self.weather.battery;
+                self.weather = Weather { waste, battery, ..t.weather.clone() };
             }
         }
         self
@@ -294,7 +297,7 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
     let hc = |hour: u32, sky: Sky, temp: i32| HourCast { hour, sky, temp };
     let weather = if afternoon {
         let hours = vec![hc(14, Sky::Rain, 4), hc(16, Sky::Cloud, 3), hc(18, Sky::Cloud, 2), hc(20, Sky::Moon, 1), hc(22, Sky::Snow, 0)];
-        Weather { sky: Sky::Cloud, temp: 4, line: "abends trocken".into(), hours, away: None, sun: Some(("8:12".into(), "16:30".into())), waste: Some("Morgen: Wertstoff · Restmüll Fr 9.1.".into()), ski: vec![], trip: None }
+        Weather { sky: Sky::Cloud, temp: 4, line: "abends trocken".into(), hours, away: None, sun: Some(("8:12".into(), "16:30".into())), waste: Some("Morgen: Wertstoff · Restmüll Fr 9.1.".into()), ski: vec![], trip: None, battery: None }
     } else {
         let hours = vec![hc(8, Sky::Sun, -1), hc(10, Sky::SunCloud, 1), hc(12, Sky::Cloud, 3), hc(14, Sky::Rain, 3), hc(16, Sky::Rain, 2), hc(18, Sky::Cloud, 1)];
         let trip = TripView {
@@ -303,7 +306,7 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
             weather: Some((Sky::Snow, "Sa 2.1.: -8 bis -2° Schnee".into())),
             ski: vec![("Sölden".to_string(), "130 cm Berg · 20 cm Tal · neu 15 cm · Lifte 28/31".to_string())],
         };
-        Weather { sky: Sky::Rain, temp: 3, line: "Regen ab 14 Uhr · Schirm".into(), hours, away: None, sun: Some(("8:12".into(), "16:30".into())), waste: Some("Heute: Restmüll · Papier Mi 7.1.".into()), ski: vec![], trip: Some(trip) }
+        Weather { sky: Sky::Rain, temp: 3, line: "Regen ab 14 Uhr · Schirm".into(), hours, away: None, sun: Some(("8:12".into(), "16:30".into())), waste: Some("Heute: Restmüll · Papier Mi 7.1.".into()), ski: vec![], trip: Some(trip), battery: None }
     };
     let events = vec![
         Event { time: "12:30".into(), text: "Zahnarzt Tim".into() },
@@ -315,7 +318,7 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
         let l = |v: Vec<Lesson>| if school_t { v } else { vec![] };
         Box::new(DayData {
             date: t,
-            weather: Weather { sky: Sky::Sun, temp: 8, line: "sonnig, kalt".into(), hours: vec![], away: None, sun: None, waste: None, ski: vec![], trip: None },
+            weather: Weather { sky: Sky::Sun, temp: 8, line: "sonnig, kalt".into(), hours: vec![], away: None, sun: None, waste: None, ski: vec![], trip: None, battery: None },
             kids: vec![
                 Kid {
                     name: "Mia".into(),
@@ -666,6 +669,7 @@ pub fn render_overlay(w: &Weather, path: &Path, crop: Option<Crop>, fit: &str, d
     let ink = Inks::of(t);
     {
         let tw = canvas.width() as f32;
+        let canvas_h = canvas.height() as f32;
         let mut pen = Pen::new(&mut canvas);
         let ww = w.waste.as_deref().map(|t| pen.width(false, 26.0, t) + 96.0).unwrap_or(0.0);
         let trip_ski = w.trip.iter().flat_map(|t| t.ski.iter());
@@ -685,9 +689,37 @@ pub fn render_overlay(w: &Weather, path: &Path, crop: Option<Crop>, fit: &str, d
         let (ix, iy, iw) = tile(&mut pen, &ink, tw - 36.0 - bw, 36.0, bw, bh);
         let lw = pen.text(true, 50.0, ix, iy + 48.0, ink.black, "Heute");
         weather_body(&mut pen, &ink, w, ix, iy, iw, lw);
+        if let Some(p) = w.battery {
+            // bottom right of the photo, on a small white plate
+            let th = canvas_h - 36.0 - 44.0;
+            let need = pen.width(false, 24.0, &format!("{p} %")) + 15.0 + 46.0 + 32.0;
+            pen.round_rect((tw - 36.0 - need) as i32, th as i32, need as i32, 44, 12, ink.white);
+            battery(&mut pen, &ink, tw - 36.0 - 16.0, th + 10.0, p);
+        }
     }
     let idx = render::quantize(&canvas, &t.measured, t.dither != "none");
     render::finish(&idx, disp, t)
+}
+
+/// A small battery: "65 %" and an icon, right-aligned at `right`, 24 px high from `top`.
+/// Red from 20 % down. Returns its width.
+fn battery(pen: &mut Pen, ink: &Inks, right: f32, top: f32, pct: u8) -> f32 {
+    let (bw, bh) = (46, 24);
+    let x = right as i32 - bw - 5;
+    let y = top as i32;
+    let fill = if pct <= 20 { ink.red } else { ink.black };
+    pen.round_rect(x, y, bw, bh, 5, ink.black);
+    pen.round_rect(x + 3, y + 3, bw - 6, bh - 6, 3, ink.white);
+    pen.rect(x + bw, y + 7, 5, bh - 14, ink.black);
+    let inner = bw - 12;
+    let w = ((inner as f32) * pct as f32 / 100.0).round().max(if pct > 0 { 3.0 } else { 0.0 }) as i32;
+    if w > 0 {
+        pen.rect(x + 6, y + 6, w, bh - 12, fill);
+    }
+    let label = format!("{pct} %");
+    let tw = pen.width(false, 24.0, &label);
+    pen.text(false, 24.0, x as f32 - 10.0 - tw, top + 20.0, if pct <= 20 { ink.red } else { ink.black }, &label);
+    bw as f32 + 15.0 + tw
 }
 
 // -- the quarter: a narrow column of tiles ---------------------------------------------
@@ -997,7 +1029,7 @@ fn draw_quarter(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u3
     let pad = 28.0;
     let (x, w) = (rx + pad + 4.0, rw - 2.0 * pad - 4.0);
     let gap = 24.0;
-    let bottom = ry + rh - pad;
+    let bottom = ry + rh - pad - if d.weather.battery.is_some() { 30.0 } else { 0.0 };
     let mut y = ry + pad;
     let morning = !d.afternoon;
     let school = d.kids.iter().any(|k| !k.lessons.is_empty());
@@ -1070,6 +1102,9 @@ fn draw_quarter(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u3
     // tomorrow's stay
     let drop: &[&str] = if morning || d.evening { &["Die nächsten Tage"] } else { &["Heute", "Die nächsten Tage"] };
     sections_tile(pen, ink, x, y, w, &title, sections, drop, bottom - y);
+    if let Some(p) = d.weather.battery {
+        battery(pen, ink, x + w - 4.0, bottom + 8.0, p);
+    }
 }
 
 #[cfg(test)]
@@ -1087,11 +1122,19 @@ mod preview {
         let disp = Display { mount: "landscape".into(), ..Display::default() };
         let date = NaiveDate::from_ymd_opt(2027, 1, 12).unwrap(); // a Tuesday
         for (afternoon, evening) in [(false, false), (true, false), (true, true)] {
-            let d = placeholder(date, afternoon, true).evening(evening);
+            let mut d = placeholder(date, afternoon, true).evening(evening);
+            d.weather.battery = Some(if evening { 15 } else { 70 });
             let r = render(Layout::Quarter, &d, &PhotoIn { path: &photo, crop: None }, &disp, &Tone::default()).unwrap();
             let out = dir.join(format!("rahmen-preview-{}.jpg", if evening { "evening" } else if afternoon { "afternoon" } else { "morning" }));
             std::fs::write(&out, r.sim_jpeg).unwrap();
             println!("{}", out.display());
         }
+        // the photo alone with the weather box
+        let mut w = placeholder(date, false, true).weather;
+        w.battery = Some(45);
+        let r = render_overlay(&w, &photo, None, "crop", &disp, &Tone::default()).unwrap();
+        let out = dir.join("rahmen-preview-overlay.jpg");
+        std::fs::write(&out, r.sim_jpeg).unwrap();
+        println!("{}", out.display());
     }
 }

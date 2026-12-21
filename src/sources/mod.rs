@@ -296,7 +296,7 @@ fn weather_for(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool) -> Weath
     let trip = trip_view(db, s, date);
     // a resort of the coming holiday shows there, not twice
     let ski: Vec<(String, String)> = ski_lines(db, s).into_iter().filter(|(n, _)| !trip.as_ref().is_some_and(|t| t.ski.iter().any(|(m, _)| m == n))).collect();
-    let empty = |line: &str| Weather { sky: info::Sky::Cloud, temp: 0, line: line.into(), hours: vec![], away: None, sun: None, waste: None, ski: ski.clone(), trip: trip.clone() };
+    let empty = |line: &str| Weather { sky: info::Sky::Cloud, temp: 0, line: line.into(), hours: vec![], away: None, sun: None, waste: None, ski: ski.clone(), trip: trip.clone(), battery: None };
     if !s.info.weather.configured() {
         return empty("Wetter nicht eingerichtet");
     }
@@ -306,7 +306,7 @@ fn weather_for(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool) -> Weath
             let (from, to) = if afternoon { (13, 21) } else { (7, 19) };
             // the strip: morning 8–18 h, afternoon 14–22 h, every two hours
             let hours = weather::hours(d, from + 1, 2, if afternoon { 5 } else { 6 });
-            Weather { sky: weather::sky(d.code), temp: d.tmax.round() as i32, line: weather::line(d, from, to), hours, away: away_for(db, s, date), sun: d.sunrise.clone().zip(d.sunset.clone()), waste: None, ski, trip }
+            Weather { sky: weather::sky(d.code), temp: d.tmax.round() as i32, line: weather::line(d, from, to), hours, away: away_for(db, s, date), sun: d.sunrise.clone().zip(d.sunset.clone()), waste: None, ski, trip, battery: None }
         }
         None => empty("keine Wetterdaten"),
     }
@@ -661,6 +661,7 @@ pub fn day_data(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool, evening
     // the bins: in the afternoon today's pickup is done, so from tomorrow on
     let from = if afternoon { date + Duration::days(1) } else { date };
     d.weather.waste = waste_line(&waste_next(db, s, from), date);
+    d.weather.battery = last_battery(db);
     Some(d)
 }
 
@@ -871,4 +872,13 @@ mod migrate_tests {
         let t: crate::settings::Trip = serde_json::from_str(r#"{"name":"x","from":"2027-01-02","to":"2027-01-09"}"#).unwrap();
         assert!(t.weekend);
     }
+}
+
+/// The battery the frame reported last, rounded to 5 % (so a small change makes no new picture).
+pub fn last_battery(db: &Db) -> Option<u8> {
+    let pct: f64 = db
+        .conn()
+        .query_row("SELECT battery_pct FROM telemetry WHERE battery_pct IS NOT NULL ORDER BY at DESC LIMIT 1", [], |r| r.get(0))
+        .ok()?;
+    Some(((pct / 5.0).round() * 5.0).clamp(0.0, 100.0) as u8)
 }

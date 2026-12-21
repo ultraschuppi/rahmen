@@ -89,7 +89,8 @@ von heute aus früheren Abrufen (`keep_days`). Beispielbilder: `cargo test --rel
 --ignored --nocapture` (Temp-Ordner). Die Spalte nur, wenn es
 etwas zu zeigen gibt; sonst nur das Bild mit Wetter-Overlay in der Ecke. Keine neuen Layouts, neue Elemente in
 die Kachelspalte (`draw_quarter`) und ins Overlay (`render_overlay`). Rahmen hängt QUER (mount `landscape`).
-`info::VERSION` hochzählen, wenn sich das Zeichnen ändert (Render-Cache).
+`info::VERSION` hochzählen, wenn sich das Zeichnen ändert (Render-Cache). Akku: letzter gemeldeter Stand
+(`Weather.battery`, auf 5 % gerundet) unten rechts in der Spalte bzw. als Plakette im Foto.
 
 ## Rahmen und Netz (Stand 21.12.2026)
 

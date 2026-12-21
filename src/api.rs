@@ -1216,7 +1216,7 @@ pub async fn samsung_start(Json(b): Json<SamsungStart>) -> R {
     let code = crate::samsung::start(duids, b.origin.clone());
     let o = &b.origin;
     Ok(Json(json!({
-        "windows": format!("{o}/frame-cert/helper.ps1?c={code}"),
+        "windows": format!("{o}/frame-cert/helper.cmd?c={code}"),
         "unix": format!("curl -fsS '{o}/frame-cert/helper.pl?c={code}' | perl"),
         "login_url": crate::samsung::LOGIN_URL,
     }))
@@ -1232,17 +1232,14 @@ pub async fn samsung_helper(Path(file): Path<String>, Query(q): Query<CodeQuery>
     let origin = crate::samsung::origin_for(&q.c).ok_or_else(not_found)?;
     let text = match file.as_str() {
         "helper.ps1" => crate::samsung::helper_ps1(&origin, &q.c),
+        "helper.cmd" => crate::samsung::helper_cmd(&origin, &q.c),
         "helper.pl" => crate::samsung::helper_pl(&origin, &q.c),
         _ => return Err(not_found()),
     }
     .map_err(|e| bad(&e.to_string()))?;
-    if file == "helper.ps1" {
-        // a file to run with "Run with PowerShell"; the BOM makes Windows PowerShell read it as UTF-8
-        return Ok((
-            [("content-type", "application/octet-stream"), ("cache-control", "no-store"), ("content-disposition", "attachment; filename=\"rahmen-samsung.ps1\"")],
-            format!("\u{feff}{text}"),
-        )
-            .into_response());
+    if file == "helper.cmd" {
+        // to double-click on Windows (see samsung::helper_cmd)
+        return Ok(([("content-type", "application/octet-stream"), ("cache-control", "no-store"), ("content-disposition", "attachment; filename=\"rahmen-samsung.cmd\"")], text).into_response());
     }
     Ok(([("content-type", "text/plain; charset=utf-8"), ("cache-control", "no-store")], text).into_response())
 }

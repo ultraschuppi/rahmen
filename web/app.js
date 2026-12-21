@@ -758,7 +758,7 @@ routes.app = async () => {
       const r = await api('/api/frame-app/samsung', { method: 'POST', json: { duids: [duid], origin: location.origin } });
       const win = /Win/.test(navigator.platform || navigator.userAgent);
       const cmdRow = (label, how, cmd) => `<p class="small"><b>${label}:</b> ${how}</p><input type="text" class="cmd" readonly value="${esc(cmd)}">`;
-      const winRow = `<p class="small"><b>Windows:</b> <a class="btn" href="${esc(r.windows)}" download="rahmen-samsung.ps1">rahmen-samsung.ps1 laden</a><br>Dann im Download-Ordner Rechtsklick auf die Datei › <i>Mit PowerShell ausführen</i> (unter Windows 11 eventuell erst <i>Weitere Optionen anzeigen</i>).</p>`;
+      const winRow = `<p class="small"><b>Windows:</b> <a class="btn" href="${esc(r.windows)}" download="rahmen-samsung.cmd">rahmen-samsung.cmd laden</a><br>Dann die Datei öffnen (Doppelklick im Download-Ordner). Fragt der Browser oder Windows nach, ob du sie behalten bzw. ausführen willst: ja.</p>`;
       const rows = [winRow, cmdRow('Mac', 'Programm „Terminal“ öffnen, diese Zeile einfügen, Enter', r.unix)];
       $('#sam-steps').innerHTML = `${(win ? rows : rows.reverse()).join('')}
         <p class="small">Der Browser öffnet die Anmeldung bei Samsung. Danach holt der Server das Zertifikat und baut die App; du landest wieder hier. Datei und Zeile gelten 30 Minuten.</p>`;
