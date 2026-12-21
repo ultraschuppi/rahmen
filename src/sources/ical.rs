@@ -346,11 +346,11 @@ fn parse_events(ics: &str) -> Vec<VEvent> {
 pub fn fetch(url: &str) -> Result<String> {
     let url = url.trim().replacen("webcal://", "https://", 1);
     if !url.starts_with("https://") && !url.starts_with("http://") {
-        return Err(anyhow!("Die Adresse muss mit https:// beginnen."));
+        return Err(anyhow!(tr!("The address must start with https://.", "Die Adresse muss mit https:// beginnen.")));
     }
     let body = super::get(&url)?;
     if !body.contains("BEGIN:VCALENDAR") {
-        return Err(anyhow!("Das ist kein Kalender im iCal-Format."));
+        return Err(anyhow!(tr!("This is not a calendar in iCal format.", "Das ist kein Kalender im iCal-Format.")));
     }
     Ok(body)
 }
@@ -363,7 +363,7 @@ pub fn calendar_name(ics: &str) -> Option<String> {
 /// The entries of a feed for each day from `from` to `to` (inclusive), in the zone `tz`.
 pub fn events(ics: &str, calendar: &str, tz: Tz, from: NaiveDate, to: NaiveDate) -> Result<Vec<CalEvent>> {
     if !ics.contains("BEGIN:VCALENDAR") {
-        return Err(anyhow!("kein iCal-Inhalt"));
+        return Err(anyhow!(tr!("no iCal content", "kein iCal-Inhalt")));
     }
     let all = parse_events(ics);
     // overrides: (uid, original wall-clock start) → replaced

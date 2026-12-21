@@ -11,6 +11,34 @@ use std::collections::HashMap;
 
 use crate::settings::UntisKid;
 
+/// An error WebUntis reported by its JSON-RPC code, so callers can tell them apart without
+/// reading the (translated) text.
+#[derive(Debug)]
+struct RpcError {
+    code: i64,
+    text: String,
+}
+
+impl std::fmt::Display for RpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl std::error::Error for RpcError {}
+
+/// WebUntis' code for a wrong user name or password.
+const BAD_LOGIN: i64 = -8504;
+
+/// The name of an interface `Session::periods` reports ("JSON-RPC", "app", "web", "REST").
+fn via_name(via: &str) -> String {
+    match via {
+        "app" => tr!("app interface", "App-Schnittstelle"),
+        "web" => tr!("web interface", "Web-Schnittstelle"),
+        other => other.to_string(),
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Period {
     pub date: NaiveDate,
@@ -58,14 +86,15 @@ pub fn search_schools(name: &str) -> Result<Vec<School>> {
         .post("https://mobile.webuntis.com/ms/schoolquery2")
         .header("Content-Type", "application/json")
         .send_json(&body)
-        .map_err(|e| anyhow!("Schulsuche nicht erreichbar: {e}"))?;
-    let v: Value = resp.into_body().read_json().map_err(|e| anyhow!("Schulsuche: Antwort unverständlich: {e}"))?;
+        .map_err(|e| anyhow!(tr!("School search unreachable: {e}", "Schulsuche nicht erreichbar: {e}")))?;
+    let v: Value = resp.into_body().read_json().map_err(|e| anyhow!(tr!("School search: answer could not be read: {e}", "Schulsuche: Antwort unverständlich: {e}")))?;
     if let Some(err) = v.get("error") {
         let code = err.get("code").and_then(|c| c.as_i64()).unwrap_or(0);
         if code == -6003 {
-            bail!("zu viele Treffer, bitte genauer eingeben");
+            bail!(tr!("too many matches, please be more specific", "zu viele Treffer, bitte genauer eingeben"));
         }
-        bail!("Schulsuche: {} ({code})", err.get("message").and_then(|m| m.as_str()).unwrap_or(""));
+        let m = err.get("message").and_then(|m| m.as_str()).unwrap_or("");
+        bail!(tr!("School search: {m} ({code})", "Schulsuche: {m} ({code})"));
     }
     let hits = v.pointer("/result/schools").and_then(|s| s.as_array()).cloned().unwrap_or_default();
     let str_of = |h: &Value, k: &str| h.get(k).and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
@@ -84,7 +113,7 @@ pub fn resolve(kid: &UntisKid) -> Result<UntisKid> {
     k.school = k.school.trim().to_string();
     k.user = k.user.trim().to_string();
     if k.server.is_empty() && k.school.is_empty() {
-        bail!("Schule fehlt: Name oder Anmeldename der Schule eintragen");
+        bail!(tr!("School missing: enter the school's name or login name", "Schule fehlt: Name oder Anmeldename der Schule eintragen"));
     }
     if k.school.is_empty() {
         // a dedicated server such as thomasm-gym.webuntis.com carries the login name
@@ -96,25 +125,30 @@ pub fn resolve(kid: &UntisKid) -> Result<UntisKid> {
         return Ok(k);
     }
     let hits = search_schools(&k.school)?;
+    let school = k.school.clone();
     let hit = match hits.len() {
         0 if !display_like => {
             // a login name the search does not know: perhaps on a dedicated server
             let server = format!("{}.webuntis.com", k.school.to_lowercase());
             let r = rpc(&server, &k.school, "", "authenticate", json!({ "user": "probe", "password": "probe", "client": "rahmen" }));
             match r {
-                Err(e) if e.to_string().contains("Passwort falsch") => {
+                // the school exists: it only turned the made-up login away
+                Err(e) if e.downcast_ref::<RpcError>().is_some_and(|r| r.code == BAD_LOGIN) => {
                     k.server = server;
                     return Ok(k);
                 }
-                _ => bail!("Schule „{}“ nicht gefunden: Namen der Schule eintragen, z. B. „Gymnasium Musterstadt“", k.school),
+                _ => bail!(tr!(
+                    "School “{school}” not found: enter the school's name, e.g. “Springfield High School”",
+                    "Schule „{school}“ nicht gefunden: Namen der Schule eintragen, z. B. „Gymnasium Musterstadt“"
+                )),
             }
         }
-        0 => bail!("Schule „{}“ nicht gefunden: anders schreiben oder den Ort dazu", k.school),
+        0 => bail!(tr!("School “{school}” not found: try another spelling or add the town", "Schule „{school}“ nicht gefunden: anders schreiben oder den Ort dazu")),
         1 => &hits[0],
-        _ => hits
-            .iter()
-            .find(|h| h.login_name.eq_ignore_ascii_case(&k.school) || (!k.server.is_empty() && h.server == k.server))
-            .ok_or_else(|| anyhow!("Schule „{}“ ist mehrdeutig: {}", k.school, hits.iter().map(|h| format!("{} ({})", h.name, h.address)).collect::<Vec<_>>().join("; ")))?,
+        _ => hits.iter().find(|h| h.login_name.eq_ignore_ascii_case(&k.school) || (!k.server.is_empty() && h.server == k.server)).ok_or_else(|| {
+            let list = hits.iter().map(|h| format!("{} ({})", h.name, h.address)).collect::<Vec<_>>().join("; ");
+            anyhow!(tr!("School “{school}” is ambiguous: {list}", "Schule „{school}“ ist mehrdeutig: {list}"))
+        })?,
     };
     k.server = hit.server.clone();
     k.school = hit.login_name.clone();
@@ -209,19 +243,20 @@ fn web_login(host: &str, school: &str, user: &str, password: &str) -> Result<Str
         .post(&url)
         .header("Accept", "application/json")
         .send_form([("school", school), ("j_username", user), ("j_password", password), ("token", "")])
-        .map_err(|e| anyhow!("Web-Login: {e}"))?;
+        .map_err(|e| anyhow!(tr!("Web login: {e}", "Web-Login: {e}")))?;
     let status = resp.status().as_u16();
     let cookie = cookie_header(&resp);
     let body = resp.into_body().read_to_string().unwrap_or_default();
     let state = serde_json::from_str::<Value>(&body).ok().and_then(|v| v.get("state").and_then(|s| s.as_str()).map(|s| s.to_string())).unwrap_or_default();
     if status >= 400 {
-        bail!("Web-Login: HTTP {status}");
+        bail!(tr!("Web login: HTTP {status}", "Web-Login: HTTP {status}"));
     }
     if state != "SUCCESS" {
-        bail!("Web-Login: {}", if state.is_empty() { "unerwartete Antwort".to_string() } else { state });
+        let state = if state.is_empty() { tr!("unexpected answer", "unerwartete Antwort") } else { state };
+        bail!(tr!("Web login: {state}", "Web-Login: {state}"));
     }
     if !cookie.contains("JSESSIONID") {
-        bail!("Web-Login: keine Sitzung erhalten");
+        bail!(tr!("Web login: no session received", "Web-Login: keine Sitzung erhalten"));
     }
     Ok(cookie)
 }
@@ -257,31 +292,31 @@ fn rpc(host: &str, school: &str, cookie: &str, method: &str, params: Value) -> R
     if !cookie.is_empty() {
         req = req.header("Cookie", cookie);
     }
-    let resp = req.send_json(&body).map_err(|e| anyhow!("{host} nicht erreichbar: {e}"))?;
-    let v: Value = resp.into_body().read_json().map_err(|e| anyhow!("Antwort von {host} unverständlich: {e}"))?;
+    let resp = req.send_json(&body).map_err(|e| anyhow!(tr!("{host} unreachable: {e}", "{host} nicht erreichbar: {e}")))?;
+    let v: Value = resp.into_body().read_json().map_err(|e| anyhow!(tr!("Could not read the answer from {host}: {e}", "Antwort von {host} unverständlich: {e}")))?;
     if let Some(err) = v.get("error") {
         let code = err.get("code").and_then(|c| c.as_i64()).unwrap_or(0);
         let msg = err.get("message").and_then(|m| m.as_str()).unwrap_or("");
-        let nice = match code {
-            -8504 => "Benutzername oder Passwort falsch".to_string(),
-            -8500 => "Schule unbekannt (Schulname prüfen)".to_string(),
-            -8509 => "kein Recht auf diesen Stundenplan".to_string(),
-            -8520 => "nicht angemeldet".to_string(),
+        let text = match code {
+            BAD_LOGIN => tr!("user name or password wrong", "Benutzername oder Passwort falsch"),
+            -8500 => tr!("school unknown (check the school name)", "Schule unbekannt (Schulname prüfen)"),
+            -8509 => tr!("no right to this timetable", "kein Recht auf diesen Stundenplan"),
+            -8520 => tr!("not logged in", "nicht angemeldet"),
             _ => format!("WebUntis: {msg} ({code})"),
         };
-        bail!(nice);
+        return Err(RpcError { code, text }.into());
     }
-    v.get("result").cloned().ok_or_else(|| anyhow!("WebUntis: leere Antwort auf {method}"))
+    v.get("result").cloned().ok_or_else(|| anyhow!(tr!("WebUntis: empty answer to {method}", "WebUntis: leere Antwort auf {method}")))
 }
 
 pub fn login(kid: &UntisKid) -> Result<Session> {
     let host = host(&kid.server);
     if host.is_empty() || kid.school.trim().is_empty() || kid.user.trim().is_empty() {
-        bail!("Server, Schule und Benutzername fehlen");
+        bail!(tr!("Server, school and user name are missing", "Server, Schule und Benutzername fehlen"));
     }
     let school = kid.school.trim().to_string();
     let r = rpc(&host, &school, "", "authenticate", json!({ "user": kid.user.trim(), "password": kid.password, "client": "rahmen" }))?;
-    let sid = r.get("sessionId").and_then(|s| s.as_str()).ok_or_else(|| anyhow!("WebUntis: keine Sitzung"))?;
+    let sid = r.get("sessionId").and_then(|s| s.as_str()).ok_or_else(|| anyhow!(tr!("WebUntis: no session", "WebUntis: keine Sitzung")))?;
     let mut s = Session {
         cookie: format!("JSESSIONID={sid}; schoolname=\"_{}\"", base64(&school)),
         host,
@@ -304,7 +339,7 @@ pub fn login(kid: &UntisKid) -> Result<Session> {
                     s.tenant = jwt_payload(&t).and_then(|p| p.get("tenant_id").map(|v| v.to_string().trim_matches('"').to_string()));
                     s.token = Some(t.trim().to_string());
                 }
-                Ok(_) => s.web_note = Some("kein Token".into()),
+                Ok(_) => s.web_note = Some(tr!("no token", "kein Token")),
                 Err(e) => s.web_note = Some(format!("Token: {e}")),
             }
         }
@@ -382,24 +417,24 @@ impl Session {
             let body = resp.into_body().read_to_string().unwrap_or_default();
             let why = serde_json::from_str::<Value>(&body).ok().and_then(|v| v.get("errorMessage").and_then(|m| m.as_str()).map(|m| format!(": {m}"))).unwrap_or_default();
             bail!(match status {
-                401 | 403 => format!("kein Zugriff (HTTP {status}{why})"),
-                404 => "Schnittstelle nicht vorhanden (HTTP 404)".to_string(),
+                401 | 403 => tr!("no access (HTTP {status}{why})", "kein Zugriff (HTTP {status}{why})"),
+                404 => tr!("interface not available (HTTP 404)", "Schnittstelle nicht vorhanden (HTTP 404)"),
                 s => format!("HTTP {s}{why}"),
             });
         }
-        resp.into_body().read_to_string().map_err(|e| anyhow!("unlesbar: {e}"))
+        resp.into_body().read_to_string().map_err(|e| anyhow!(tr!("unreadable: {e}", "unlesbar: {e}")))
     }
 
     fn web_get(&self, path_and_query: &str) -> Result<Value> {
         let t = self.web_get_text(path_and_query)?;
-        serde_json::from_str(&t).map_err(|e| anyhow!("unverständlich: {e}"))
+        serde_json::from_str(&t).map_err(|e| anyhow!(tr!("could not be read: {e}", "unverständlich: {e}")))
     }
 
     /// The REST API's weekly timetable (what the current WebUntis web app shows).
     /// `elem_type` 5 = student, 1 = class, 2 = teacher.
     pub fn timetable_rest(&self, elem_type: i64, elem_id: i64, from: NaiveDate, to: NaiveDate) -> Result<Vec<Period>> {
         if self.token.is_none() {
-            bail!("kein Token");
+            bail!(tr!("no token", "kein Token"));
         }
         let (rt, tt) = match elem_type {
             5 => ("STUDENT", "MY_TIMETABLE"),
@@ -412,7 +447,7 @@ impl Session {
             to.format("%Y-%m-%d")
         ))?;
         if v.get("days").is_none() {
-            bail!("REST: keine Tage in der Antwort");
+            bail!(tr!("REST: no days in the answer", "REST: keine Tage in der Antwort"));
         }
         Ok(map_periods_rest(&v))
     }
@@ -431,11 +466,11 @@ impl Session {
             day.format("%Y-%m-%d")
         ))?;
         if let Some(e) = v.pointer("/data/error").or_else(|| v.pointer("/data/result/error")) {
-            let msg = e.pointer("/data/messageKey").or_else(|| e.get("message")).and_then(|m| m.as_str()).unwrap_or("Fehler");
+            let msg = e.pointer("/data/messageKey").or_else(|| e.get("message")).and_then(|m| m.as_str()).map(str::to_string).unwrap_or_else(|| tr!("error", "Fehler"));
             bail!("WebUntis: {msg}");
         }
         if v.pointer("/data/result/data").is_none() {
-            bail!("WebUntis: keine Stundenplandaten in der Antwort");
+            bail!(tr!("WebUntis: no timetable data in the answer", "WebUntis: keine Stundenplandaten in der Antwort"));
         }
         Ok(map_periods_web(&v, elem_id))
     }
@@ -467,7 +502,8 @@ impl Session {
         if via.is_empty() {
             bail!("{last}");
         }
-        tracing::info!("Untis {}: nur tageweise abrufbar ({via}), {} Stunden", kid.name, periods.len());
+        let (name, way, n) = (&kid.name, via_name(via), periods.len());
+        tracing::info!("{}", trh!("Untis {name}: only day by day ({way}), {n} periods", "Untis {name}: nur tageweise abrufbar ({way}), {n} Stunden"));
         Ok((periods, homework, via))
     }
 
@@ -486,8 +522,8 @@ impl Session {
         // the app's way; its own idea of who this is, unless the kid names an element
         let want = (kid.element_type != 0 && kid.element_id != 0).then_some((elem_type, elem_id));
         match self.mobile(kid).and_then(|m| mobile_fetch(m, want, from, to)) {
-            Ok((p, h, _)) => return Ok((p, h, "App-Schnittstelle")),
-            Err(e) => errors.push(format!("App-Schnittstelle: {e}")),
+            Ok((p, h, _)) => return Ok((p, h, "app")),
+            Err(e) => errors.push(tr!("App interface: {e}", "App-Schnittstelle: {e}")),
         }
         if !all_ways {
             bail!("{}", errors.join(" · "));
@@ -514,10 +550,10 @@ impl Session {
         })();
         match weekly {
             Ok(p) => {
-                let (p, via) = finish(p, "Web-Schnittstelle");
+                let (p, via) = finish(p, "web");
                 return Ok((p, vec![], via));
             }
-            Err(e) => errors.push(format!("Web-Schnittstelle: {e}")),
+            Err(e) => errors.push(tr!("Web interface: {e}", "Web-Schnittstelle: {e}")),
         }
         match self.timetable_rest(elem_type, elem_id, from, to) {
             Ok(p) => {
@@ -546,7 +582,10 @@ impl Session {
         match self.person_type {
             5 | 2 if self.person_id != 0 => Ok((self.person_type, self.person_id)),
             _ if self.klasse_id != 0 => Ok((1, self.klasse_id)),
-            _ => bail!("Dieser Zugang hat keinen eigenen Stundenplan (Elternzugang?). Bitte Typ und Id des Kindes eintragen."),
+            _ => bail!(tr!(
+                "This login has no timetable of its own (a parent's login?). Please enter the child's type and id.",
+                "Dieser Zugang hat keinen eigenen Stundenplan (Elternzugang?). Bitte Typ und Id des Kindes eintragen."
+            )),
         }
     }
 }
@@ -879,19 +918,19 @@ pub struct Mobile {
 fn rpc_intern(host: &str, school: &str, method: &str, params: Value) -> Result<Value> {
     let url = rpc_url(host, school).replace("jsonrpc.do", "jsonrpc_intern.do");
     let body = json!({ "id": "rahmen", "method": method, "params": [params], "jsonrpc": "2.0" });
-    let resp = super::agent().post(&url).header("Content-Type", "application/json").send_json(&body).map_err(|e| anyhow!("{host} nicht erreichbar: {e}"))?;
-    let v: Value = resp.into_body().read_json().map_err(|e| anyhow!("Antwort von {host} unverständlich: {e}"))?;
+    let resp = super::agent().post(&url).header("Content-Type", "application/json").send_json(&body).map_err(|e| anyhow!(tr!("{host} unreachable: {e}", "{host} nicht erreichbar: {e}")))?;
+    let v: Value = resp.into_body().read_json().map_err(|e| anyhow!(tr!("Could not read the answer from {host}: {e}", "Antwort von {host} unverständlich: {e}")))?;
     if let Some(err) = v.get("error") {
         let code = err.get("code").and_then(|c| c.as_i64()).unwrap_or(0);
         let msg = err.get("message").and_then(|m| m.as_str()).unwrap_or("");
         bail!(match code {
-            -8504 => "Benutzername oder Passwort falsch".to_string(),
-            -8500 => "Schule unbekannt".to_string(),
-            -8509 => "kein Recht".to_string(),
+            BAD_LOGIN => tr!("user name or password wrong", "Benutzername oder Passwort falsch"),
+            -8500 => tr!("school unknown", "Schule unbekannt"),
+            -8509 => tr!("no right", "kein Recht"),
             _ => format!("{msg} ({code})"),
         });
     }
-    v.get("result").cloned().ok_or_else(|| anyhow!("leere Antwort auf {method}"))
+    v.get("result").cloned().ok_or_else(|| anyhow!(tr!("empty answer to {method}", "leere Antwort auf {method}")))
 }
 
 impl Mobile {
@@ -899,7 +938,7 @@ impl Mobile {
         let host = host(&kid.server);
         let school = kid.school.trim().to_string();
         let r = rpc_intern(&host, &school, "getAppSharedSecret", json!({ "userName": kid.user.trim(), "password": kid.password }))?;
-        let secret = r.as_str().ok_or_else(|| anyhow!("kein App-Geheimnis erhalten"))?;
+        let secret = r.as_str().ok_or_else(|| anyhow!(tr!("no app secret received", "kein App-Geheimnis erhalten")))?;
         Ok(Mobile { host, school, user: kid.user.trim().to_string(), secret: base32_decode(secret) })
     }
 
@@ -1090,7 +1129,7 @@ pub fn mobile_fetch(m: &Mobile, want: Option<(i64, i64)>, from: NaiveDate, to: N
         None => {
             let (t, id, _) = m.user_data()?;
             if id == 0 {
-                bail!("App-Schnittstelle: Zugang ohne eigenen Stundenplan");
+                bail!(tr!("App interface: login without a timetable of its own", "App-Schnittstelle: Zugang ohne eigenen Stundenplan"));
             }
             (t, id)
         }
@@ -1108,8 +1147,9 @@ fn plan(s: &Session, kid: &UntisKid, from: NaiveDate, to: NaiveDate, grid: &Grid
         Ok((p, h, via)) => Ok((p, h, (t, id), via)),
         // a student login without the right to its own plan: the class's plan
         Err(e) if t == 5 && kid.element_type == 0 && s.klasse_id != 0 => {
-            tracing::info!("Untis {}: {e}; nehme den Klassenplan", kid.name);
-            let (p, h, via) = s.periods(kid, 1, s.klasse_id, from, to, grid).map_err(|e2| anyhow!("{e} · Klassenplan: {e2}"))?;
+            let name = &kid.name;
+            tracing::info!("{}", trh!("Untis {name}: {e}; taking the class timetable", "Untis {name}: {e}; nehme den Klassenplan"));
+            let (p, h, via) = s.periods(kid, 1, s.klasse_id, from, to, grid).map_err(|e2| anyhow!(tr!("{e} · class timetable: {e2}", "{e} · Klassenplan: {e2}")))?;
             Ok((p, h, (1, s.klasse_id), via))
         }
         Err(e) => Err(e),
@@ -1123,7 +1163,8 @@ pub fn fetch(kid: &UntisKid, from: NaiveDate, to: NaiveDate) -> Result<KidData> 
     let result = (|| -> Result<KidData> {
         let grid = s.timegrid().unwrap_or_default();
         let (periods, app_homework, element, via) = plan(&s, kid, from, to, &grid)?;
-        tracing::debug!("Untis {}: {} Stunden über {via}", kid.name, periods.len());
+        let (name, n, way) = (&kid.name, periods.len(), via_name(via));
+        tracing::debug!("{}", trh!("Untis {name}: {n} periods via {way}", "Untis {name}: {n} Stunden über {way}"));
         let (homework, homework_error) = match s.homework(from, to) {
             Ok(h) => (h, None),
             Err(_) if !app_homework.is_empty() => (app_homework, None),
@@ -1139,13 +1180,18 @@ pub fn fetch(kid: &UntisKid, from: NaiveDate, to: NaiveDate) -> Result<KidData> 
 pub fn test(kid: &UntisKid, today: NaiveDate) -> Result<String> {
     let given = kid;
     let kid = &resolve(kid)?;
-    let found = if kid.server != host(&given.server) || kid.school != given.school.trim() { format!("Schule {} auf {} · ", kid.school, kid.server) } else { String::new() };
+    let found = if kid.server != host(&given.server) || kid.school != given.school.trim() {
+        let (school, server) = (&kid.school, &kid.server);
+        tr!("School {school} on {server} · ", "Schule {school} auf {server} · ")
+    } else {
+        String::new()
+    };
     let s = login(kid)?;
     let who = match s.person_type {
-        5 => "Schüler",
-        2 => "Lehrkraft",
-        12 => "Eltern",
-        _ => "Zugang",
+        5 => tr!("pupil", "Schüler"),
+        2 => tr!("teacher", "Lehrkraft"),
+        12 => tr!("parent", "Eltern"),
+        _ => tr!("login", "Zugang"),
     };
     let result = (|| -> Result<String> {
         let grid = s.timegrid().unwrap_or_default();
@@ -1153,26 +1199,35 @@ pub fn test(kid: &UntisKid, today: NaiveDate) -> Result<String> {
         let (periods, app_hw, (t, id), via) = plan(&s, kid, today, week_end, &grid)?;
         let today_n = periods.iter().filter(|p| p.date == today).count();
         let hw = match s.homework(today, week_end) {
-            Ok(h) => format!("{} Hausaufgaben", h.len()),
-            Err(_) if !app_hw.is_empty() => format!("{} Hausaufgaben (App)", app_hw.len()),
-            Err(e) => format!("Hausaufgaben nicht abrufbar ({e})"),
+            Ok(h) => {
+                let n = h.len();
+                tr!("{n} homework entries", "{n} Hausaufgaben")
+            }
+            Err(_) if !app_hw.is_empty() => {
+                let n = app_hw.len();
+                tr!("{n} homework entries (app)", "{n} Hausaufgaben (App)")
+            }
+            Err(e) => tr!("homework not available ({e})", "Hausaufgaben nicht abrufbar ({e})"),
         };
         let web = match (&s.web_cookie, &s.token, &s.web_note) {
             (Some(_), Some(_), _) => String::new(),
-            (_, _, Some(n)) => format!(" · Web-Sitzung: {n}"),
+            (_, _, Some(n)) => tr!(" · web session: {n}", " · Web-Sitzung: {n}"),
             _ => String::new(),
         };
-        Ok(format!(
-            "{found}Angemeldet als {who} (Id {}), Stundenplan von {} {id} über {via}: heute {today_n} Stunden, bis {} {} · {hw}{web}",
-            s.person_id,
-            match t {
-                1 => "Klasse",
-                5 => "Schüler",
-                2 => "Lehrkraft",
-                _ => "Element",
-            },
-            week_end.format("%d.%m."),
-            periods.len()
+        let (person, way, n) = (s.person_id, via_name(via), periods.len());
+        let kind = match t {
+            1 => tr!("class", "Klasse"),
+            5 => tr!("pupil", "Schüler"),
+            2 => tr!("teacher", "Lehrkraft"),
+            _ => tr!("element", "Element"),
+        };
+        let until = match crate::i18n::lang() {
+            crate::i18n::Lang::De => week_end.format("%d.%m.").to_string(),
+            crate::i18n::Lang::En => week_end.format("%d/%m").to_string(),
+        };
+        Ok(tr!(
+            "{found}Logged in as {who} (id {person}), timetable of {kind} {id} via {way}: today {today_n} periods, until {until} {n} · {hw}{web}",
+            "{found}Angemeldet als {who} (Id {person}), Stundenplan von {kind} {id} über {way}: heute {today_n} Stunden, bis {until} {n} · {hw}{web}"
         ))
     })();
     s.logout();

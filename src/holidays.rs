@@ -2,6 +2,8 @@
 
 use chrono::{Datelike, Duration, NaiveDate, Weekday};
 
+use crate::i18n::Lang;
+
 fn easter(year: i32) -> NaiveDate {
     // Anonymous Gregorian algorithm (Meeus/Jones/Butcher)
     let a = year % 19;
@@ -21,8 +23,49 @@ fn easter(year: i32) -> NaiveDate {
     NaiveDate::from_ymd_opt(year, month as u32, day as u32).unwrap()
 }
 
-/// The holiday's name, if `date` is a public holiday in `state` (two-letter code).
-pub fn holiday(date: NaiveDate, state: &str) -> Option<&'static str> {
+/// The holiday's name, if `date` is a public holiday in `state` (two-letter code), in the
+/// language of the request (or the household's).
+pub fn holiday(date: NaiveDate, state: &str) -> Option<String> {
+    holiday_in(date, state, crate::i18n::lang())
+}
+
+/// As `holiday`, in the given language.
+pub fn holiday_in(date: NaiveDate, state: &str, l: Lang) -> Option<String> {
+    let de = holiday_de(date, state)?;
+    Some(match l {
+        Lang::De => de.to_string(),
+        Lang::En => english(de).to_string(),
+    })
+}
+
+/// The English name of a holiday by its German one.
+fn english(de: &str) -> &str {
+    match de {
+        "Neujahr" => "New Year's Day",
+        "Heilige Drei Könige" => "Epiphany",
+        "Frauentag" => "Women's Day",
+        "Tag der Arbeit" => "Labour Day",
+        "Mariä Himmelfahrt" => "Assumption Day",
+        "Weltkindertag" => "Children's Day",
+        "Tag der Deutschen Einheit" => "German Unity Day",
+        "Reformationstag" => "Reformation Day",
+        "Allerheiligen" => "All Saints' Day",
+        "1. Weihnachtstag" => "Christmas Day",
+        "2. Weihnachtstag" => "Boxing Day",
+        "Karfreitag" => "Good Friday",
+        "Ostersonntag" => "Easter Sunday",
+        "Ostermontag" => "Easter Monday",
+        "Christi Himmelfahrt" => "Ascension Day",
+        "Pfingstsonntag" => "Whit Sunday",
+        "Pfingstmontag" => "Whit Monday",
+        "Fronleichnam" => "Corpus Christi",
+        "Buß- und Bettag" => "Day of Repentance and Prayer",
+        other => other,
+    }
+}
+
+/// The holiday's German name, which also serves as its key.
+fn holiday_de(date: NaiveDate, state: &str) -> Option<&'static str> {
     let y = date.year();
     let e = easter(y);
     let is = |s: &[&str]| s.contains(&state);
@@ -75,10 +118,11 @@ mod tests {
     fn known_dates() {
         let d = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
         assert_eq!(easter(2027), d(2027, 3, 28));
-        assert_eq!(holiday(d(2027, 3, 26), "BY"), Some("Karfreitag"));
-        assert_eq!(holiday(d(2027, 5, 27), "BY"), Some("Fronleichnam"));
-        assert_eq!(holiday(d(2027, 5, 27), "HH"), None);
-        assert_eq!(holiday(d(2026, 11, 18), "SN"), Some("Buß- und Bettag"));
-        assert_eq!(holiday(d(2026, 12, 21), "BY"), None);
+        assert_eq!(holiday_in(d(2027, 3, 26), "BY", Lang::De).as_deref(), Some("Karfreitag"));
+        assert_eq!(holiday_in(d(2027, 3, 26), "BY", Lang::En).as_deref(), Some("Good Friday"));
+        assert_eq!(holiday_de(d(2027, 5, 27), "BY"), Some("Fronleichnam"));
+        assert_eq!(holiday_de(d(2027, 5, 27), "HH"), None);
+        assert_eq!(holiday_de(d(2026, 11, 18), "SN"), Some("Buß- und Bettag"));
+        assert_eq!(holiday_de(d(2026, 12, 21), "BY"), None);
     }
 }

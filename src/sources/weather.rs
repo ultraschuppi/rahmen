@@ -6,6 +6,7 @@ use anyhow::{anyhow, Result};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::Lang;
 use crate::info::{HourCast, Sky};
 
 /// Settings value for the DWD ICON models.
@@ -125,7 +126,7 @@ pub fn sky_at(code: i32, day: bool) -> Sky {
 }
 
 pub fn parse(json: &str) -> Result<Vec<Day>> {
-    let r: Resp = serde_json::from_str(json).map_err(|e| anyhow!("Antwort von Open-Meteo unverständlich: {e}"))?;
+    let r: Resp = serde_json::from_str(json).map_err(|e| anyhow!(tr!("Open-Meteo sent an answer that could not be read: {e}", "Antwort von Open-Meteo unverständlich: {e}")))?;
     let mut days = vec![];
     for (i, t) in r.daily.time.iter().enumerate() {
         let date = NaiveDate::parse_from_str(t, "%Y-%m-%d")?;
@@ -209,43 +210,79 @@ fn is_wet(h: &Hour) -> bool {
     h.precip_prob >= 50 || matches!(h.code, 51..=99)
 }
 
-pub fn describe(code: i32) -> &'static str {
+pub fn describe(code: i32, l: Lang) -> String {
     match code {
-        0 => "sonnig",
-        1 => "heiter",
-        2 => "wolkig",
-        3 => "bedeckt",
-        45 | 48 => "Nebel",
-        51..=57 => "Nieselregen",
-        61..=67 => "Regen",
-        71..=77 => "Schnee",
-        80..=82 => "Schauer",
-        85 | 86 => "Schneeschauer",
-        95..=99 => "Gewitter",
-        _ => "",
+        0 => tr_in!(l, "sunny", "sonnig"),
+        1 => tr_in!(l, "mostly sunny", "heiter"),
+        2 => tr_in!(l, "partly cloudy", "wolkig"),
+        3 => tr_in!(l, "overcast", "bedeckt"),
+        45 | 48 => tr_in!(l, "fog", "Nebel"),
+        51..=57 => tr_in!(l, "drizzle", "Nieselregen"),
+        61..=67 => tr_in!(l, "rain", "Regen"),
+        71..=77 => tr_in!(l, "snow", "Schnee"),
+        80..=82 => tr_in!(l, "showers", "Schauer"),
+        85 | 86 => tr_in!(l, "snow showers", "Schneeschauer"),
+        95..=99 => tr_in!(l, "thunderstorms", "Gewitter"),
+        _ => String::new(),
     }
 }
 
 /// One line under the temperature: when it gets wet, or that it stays dry.
 /// `from`/`to` are the hours of the day that matter (school morning: 7–19, afternoon: 13–21).
-pub fn line(day: &Day, from: u32, to: u32) -> String {
+pub fn line(day: &Day, from: u32, to: u32, l: Lang) -> String {
     let hour = |h: &Hour| h.time.get(..2).and_then(|s| s.parse::<u32>().ok()).unwrap_or(0);
     let wet: Vec<u32> = day.hours.iter().filter(|h| (from..=to).contains(&hour(h)) && is_wet(h)).map(hour).collect();
-    let what = if is_snow(day.code) || day.hours.iter().any(|h| is_snow(h.code)) { "Schnee" } else { "Regen" };
+    let snow = is_snow(day.code) || day.hours.iter().any(|h| is_snow(h.code));
+    let what = if snow { tr_in!(l, "Snow", "Schnee") } else { tr_in!(l, "Rain", "Regen") };
     let mut s = match (wet.first(), wet.last()) {
         // a wet day code with no wet hour in the window would read "Schauer, trocken"
-        (None, _) | (_, None) if matches!(day.code, 51..=99) => "meist trocken".to_string(),
-        (None, _) | (_, None) => format!("{}, trocken", describe(day.code)),
-        (Some(&a), Some(&b)) if a <= from && b >= to => format!("{what} den ganzen Tag"),
-        (Some(&a), Some(&b)) if a <= from => format!("{what} bis {} Uhr", b + 1),
-        (Some(&a), Some(&b)) if b >= to => format!("{what} ab {a} Uhr"),
-        (Some(&a), Some(&b)) => format!("{what} {a}–{} Uhr", b + 1),
+        (None, _) | (_, None) if matches!(day.code, 51..=99) => tr_in!(l, "mostly dry", "meist trocken"),
+        (None, _) | (_, None) => {
+            let d = describe(day.code, l);
+            tr_in!(l, "{d}, dry", "{d}, trocken")
+        }
+        (Some(&a), Some(&b)) if a <= from && b >= to => tr_in!(l, "{what} all day", "{what} den ganzen Tag"),
+        (Some(&a), Some(&b)) if a <= from => {
+            let b = b + 1;
+            tr_in!(l, "{what} until {b}:00", "{what} bis {b} Uhr")
+        }
+        (Some(&a), Some(&b)) if b >= to => tr_in!(l, "{what} from {a}:00", "{what} ab {a} Uhr"),
+        (Some(&a), Some(&b)) => {
+            let b = b + 1;
+            tr_in!(l, "{what} {a}:00–{b}:00", "{what} {a}–{b} Uhr")
+        }
     };
-    if !wet.is_empty() && what == "Regen" {
-        s.push_str(" · Schirm");
+    if !wet.is_empty() && !snow {
+        s.push_str(&tr_in!(l, " · umbrella", " · Schirm"));
     }
     if day.tmin <= 0.0 && day.tmax > 0.0 {
-        s = format!("früh {}° · {s}", day.tmin.round() as i32);
+        let t = day.tmin.round() as i32;
+        s = tr_in!(l, "morning {t}° · {s}", "früh {t}° · {s}");
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn day(code: i32, wet_from: u32, wet_to: u32) -> Day {
+        let hours = (0..24)
+            .map(|h| Hour { time: format!("{h:02}:00"), code: if (wet_from..wet_to).contains(&h) { 61 } else { 3 }, temp: 5.0, precip_prob: if (wet_from..wet_to).contains(&h) { 80 } else { 0 }, day: None })
+            .collect();
+        Day { date: NaiveDate::from_ymd_opt(2027, 1, 12).unwrap(), code, tmax: 6.0, tmin: 2.0, precip_prob: 80, precip_sum: 3.0, hours, sunrise: None, sunset: None }
+    }
+
+    #[test]
+    fn line_in_both_languages() {
+        let d = day(61, 14, 24);
+        assert_eq!(line(&d, 7, 19, Lang::De), "Regen ab 14 Uhr · Schirm");
+        assert_eq!(line(&d, 7, 19, Lang::En), "Rain from 14:00 · umbrella");
+        let d = day(61, 10, 13);
+        assert_eq!(line(&d, 7, 19, Lang::De), "Regen 10–13 Uhr · Schirm");
+        assert_eq!(line(&d, 7, 19, Lang::En), "Rain 10:00–13:00 · umbrella");
+        let d = day(3, 0, 0);
+        assert_eq!(line(&d, 7, 19, Lang::De), "bedeckt, trocken");
+        assert_eq!(line(&d, 7, 19, Lang::En), "overcast, dry");
+    }
 }
