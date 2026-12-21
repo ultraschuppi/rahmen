@@ -221,7 +221,13 @@ async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .init();
-    let args = Args::parse();
+    let mut args = Args::parse();
+    // `sudo rahmen set-password` on a Pi: no RAHMEN_DATA, no ./rahmen-data, but the installed
+    // service's data folder exists – use that rather than start an empty database here.
+    let installed = PathBuf::from("/var/lib/rahmen");
+    if std::env::var_os("RAHMEN_DATA").is_none() && args.data == PathBuf::from("./rahmen-data") && !args.data.exists() && installed.join("rahmen.db").exists() {
+        args.data = installed;
+    }
     let paths = library::Paths::new(&args.data)?;
     let db = db::Db::open(&args.data.join("rahmen.db"))?;
     if let Some(Cmd::SetPassword) = args.cmd {

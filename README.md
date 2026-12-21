@@ -46,6 +46,7 @@ mv rahmen-armv7 rahmen && sudo sh install.sh ./rahmen
 ```
 
 Danach im Browser `http://<pi-adresse>:8765` öffnen. Für ein Update dasselbe noch einmal.
+Passwort vergessen: auf dem Pi `sudo rahmen set-password` (findet die Daten in `/var/lib/rahmen` selbst).
 Bilder und Einstellungen liegen in `/var/lib/rahmen`. Für eine angeschlossene Festplatte
 `RAHMEN_DATA=/mnt/platte/rahmen` in `/etc/default/rahmen` eintragen.
 
