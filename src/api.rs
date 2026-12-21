@@ -145,7 +145,7 @@ pub async fn state(State(st): State<Shared>) -> R {
         };
         let pkg = library::package(&st2.paths);
         let port = st2.port;
-        let trip = sources::trip_view(&st2.db, &sc.s, sc.date_of(t));
+        let trip = sources::trip_view_in(&st2.db, &sc.s, sc.date_of(t), crate::i18n::lang());
         json!({
             "now": t,
             "current": cur, "next": next,

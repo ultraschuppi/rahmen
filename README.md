@@ -1,129 +1,173 @@
 # rahmen
 
-Ein Programm für den Samsung **EM32DX** (32″ Farb-E-Paper, E Ink Spectra 6), das auf einem
-Raspberry Pi im Heimnetz läuft. Es
+A small home server for the Samsung **EM32DX**, a 32″ colour e-paper frame (E Ink Spectra 6).
+It runs on a Raspberry Pi (or any Linux box) in your home network and
 
-- stellt dem Rahmen zu festen Zeiten ein neues Bild bereit (Werktag und Wochenende getrennt,
-  Feiertage je Bundesland und Urlaub wie Wochenende) und sagt ihm, wann er wieder aufwachen soll;
-- rechnet jedes Foto passend für die sechs Tintenfarben um (Ausschnitt oder ganzes Bild,
-  Farbanpassung, Rasterung) und dreht es für hochkant oder quer hängende Rahmen;
-- bringt eine Web-App fürs Handy mit: was gerade am Rahmen hängt, das Programm der nächsten
-  Tage (anderes Bild, festhalten, selbst wählen), Anlässe wie Geburtstage, Bilder hochladen,
-  Ausschnitt wählen, Zeitplan, Ausrichtung und Akkustand;
-- schlägt nach dem Hochladen Ausschnitte vor (Gesichter, Motiv, Bildschärfe; ohne Cloud, ohne KI-Dienst):
-  ganzes Panel quer und hochkant, dazu das 4:3-Bild neben der Info-Spalte. Man tippt an, was gefällt,
-  oder zieht eigene Ausschnitte;
-- zeigt neben dem Bild eine Spalte mit Informationen, sobald es etwas zu zeigen gibt (sonst bleibt das
-  ganze Bild, das Wetter kommt als kleine Box in die Ecke): den kompletten Stundenplan jedes Kindes aus
-  WebUntis (ein Zugang pro Kind; Entfall rot, Vertretung und Raumwechsel gelb, dazu eine Zeile wie „erst
-  8:50 los“; nachmittags und an freien Tagen vor einem Schultag der Plan des nächsten Tages), die Termine
-  der Erwachsenen aus iCal-Kalendern (etwa die private iCal-Adresse eines Google-Kalenders, mit
-  Verbindungsprüfung) und das Wetter (Modelle des Deutschen Wetterdienstes oder Open-Meteos Auswahl,
-  abgerufen über Open-Meteo; Tageswert plus die nächsten Stunden mit Symbol, Sonnenauf- und -untergang,
-  dazu wahlweise ein zweiter Ort, etwa das Urlaubsziel). Skigebiete lassen sich in der Web-App bei
-  bergfex suchen und hinzufügen; jedes bekommt aus seinem Schneebericht eine Zeile in der Wetterkachel
-  mit Schneehöhe Berg und Tal, Neuschnee und offenen Liften. Ein Abfuhrkalender (viele Landkreise bieten ein
-  iCal-Abo je Adresse; für den AWB Landkreis Karlsruhe sucht die Web-App ihn nach Ort, Straße und
-  Hausnummer) wird erkannt und landet als Zeile in der Wetterkachel statt unter den Terminen: der
-  nächste Termin jeder Tonne, „Morgen: Restmüll · Wertstoff Do 7.1.“; nachmittags Hausaufgaben und der
-  Blick auf morgen. Zugangsdaten bleiben in
-  der lokalen Datenbank. Untis wird um 06:00 geholt (einstellbar) und danach alle vier Stunden, Kalender
-  halbstündlich, Wetter stündlich.
+- hands the frame a new picture at fixed times (weekdays and weekends apart, public holidays and
+  your holidays like weekends) and tells it when to wake up next;
+- converts every photo for the panel's six ink colours (crop or whole picture, colour adjustment,
+  dithering) and rotates it for frames hanging in portrait or landscape;
+- comes with a web app for your phone: what is on the frame now, the programme of the next days
+  (skip, pin, choose a picture yourself), occasions such as birthdays, uploading pictures (several at
+  once, by drag and drop, or shared from Android), crops, schedule, orientation and battery;
+- suggests crops after an upload (faces, subject, sharpness; on the Pi, no cloud service);
+- shows a column of information beside the picture when there is something to show (otherwise the
+  whole picture, with the weather as a small box in the corner): the weather with the next hours,
+  sunrise and sunset, a second place and ski resorts; your appointments from iCal calendars;
+  rubbish collection; the timetables of your children from WebUntis (red: cancelled, yellow: changed);
+  homework; your next holiday with a countdown.
 
-Auf dem Rahmen läuft die App aus [tesserae.em32dx](https://github.com/partridgeworks/tesserae.em32dx)
-(MIT, Carl Partridge). `rahmen` spricht dieselbe Geräte-Schnittstelle wie Tesserae, die App läuft
-also unverändert. Es ist eine einzige Programmdatei ohne Abhängigkeiten.
+The frame runs the app from [tesserae.em32dx](https://github.com/partridgeworks/tesserae.em32dx)
+(MIT, Carl Partridge). rahmen builds and signs it for your frame itself; you only need a free Samsung
+account. Everything is one program file without dependencies. English and German: the web app
+follows your browser, the picture follows the household setting.
 
-## Auf dem Raspberry Pi installieren
+## What you need
 
-Auf dem Pi (jedes Modell, 32 oder 64 Bit; auch jeder andere Linux-Rechner mit systemd) im Terminal:
+- A Samsung EM32DX.
+- A Raspberry Pi (any model, 32 or 64 bit) or another Linux computer with systemd that stays on,
+  in the same network as the frame.
+- A computer (Windows, macOS or Linux) for the one-time setup of the frame, and a free Samsung account.
+
+## 1. Install on the Raspberry Pi
+
+In a terminal on the Pi:
 
 ```sh
 curl -fsSL https://github.com/ultraschuppi/rahmen/releases/latest/download/install.sh | sudo sh
 ```
 
-Das Skript lädt die passende Version, prüft sie, richtet den Dienst ein und nennt am Ende die Adresse
-für den Browser, etwa `http://raspberrypi.local:8765`. Dort legst du beim ersten Öffnen das Passwort fest.
+The script downloads the right build, checks it, sets up the service and prints the address to open
+in a browser, for example `http://raspberrypi.local:8765`. The first time you open it, you set the
+household password.
 
-- **Updates:** in der Web-App unter **Einstellungen › Version und Updates** auf „Jetzt aktualisieren“
-  tippen, oder auf dem Pi `sudo rahmen update`. Vorher wird die Datenbank gesichert
-  (`/var/lib/rahmen/backup`). Das Installationsskript noch einmal auszuführen geht auch.
-- **Passwort vergessen:** auf dem Pi `sudo rahmen set-password`.
-- Bilder und Einstellungen liegen in `/var/lib/rahmen`, das Programm in `/opt/rahmen`. Für eine
-  angeschlossene Festplatte `RAHMEN_DATA=/mnt/platte/rahmen` in `/etc/default/rahmen` eintragen.
-- Selbst gebaut: `sudo sh deploy/install.sh ./rahmen` installiert eine eigene Programmdatei.
+**Give the Pi a fixed IP address in your router.** The frame remembers the address it installed its
+app from; if it changes, the frame loses its connection.
 
-**Gib dem Pi im Router eine feste IP-Adresse.** Der Rahmen merkt sich die Adresse, unter der er
-seine App installiert hat. Ändert sie sich, verliert er seine Verbindung.
+- **Updates:** in the web app under **Settings › Version and updates** tap **Update now**, or run
+  `sudo rahmen update` on the Pi. The database is backed up first (`/var/lib/rahmen/backup`).
+  Running the install script again works too.
+- **Forgot the password:** `sudo rahmen set-password` on the Pi.
+- Pictures and settings live in `/var/lib/rahmen`, the program in `/opt/rahmen`. To keep the data on
+  an attached disk, put `RAHMEN_DATA=/mnt/disk/rahmen` into `/etc/default/rahmen`.
+- Built yourself: `sudo sh deploy/install.sh ./rahmen` installs your own binary.
 
-## Den Rahmen einrichten (einmalig)
+## 2. Set up the frame (once)
 
-Samsung will die App mit einem Zertifikat signiert haben, das zum Rahmen gehört. Die App selbst
-baut und signiert rahmen; du brauchst nur das Zertifikat.
+Samsung only runs apps signed with a certificate that belongs to your frame. rahmen builds and signs
+the app itself; it only needs that certificate, which you get with your Samsung account.
 
-1. Am Rahmen den **Entwicklermodus** einschalten und als IP-Adresse des Entwicklungsrechners die
-   Adresse des Pi eintragen.
-2. Am Computer (Windows, Mac oder Linux) in der Web-App **Einstellungen › Rahmen-App** öffnen, den Rahmen
-   kurz wecken und **Vom Rahmen holen** tippen: der Server liest die Geräte-ID (DUID) selbst aus.
-3. **Weiter**. Windows: die angebotene Datei `rahmen-samsung.cmd` laden und doppelklicken; Mac und Linux:
-   die angezeigte Zeile im Terminal einfügen. Der Browser
-   öffnet die Anmeldung bei Samsung (kostenloses Konto). Danach holt der Server das Zertifikat bei
-   Samsung, baut die App mit seiner eigenen Adresse und signiert sie, auch nach jedem Update neu.
-   Ein vorhandenes Zertifikat aus Tizen Studio (author.p12, distributor.p12) lässt sich dort auch
-   hochladen.
-4. Am Rahmen in der E-Paper-App als Inhaltsquelle **Benutzerdefiniert** wählen und
-   `http://<pi-adresse>:8765/install` eintragen.
-5. Der Rahmen startet neu, installiert die App und meldet sich. In der Web-App erscheint
-   „Ein Rahmen meldet sich“ → **Verbinden**.
-6. Unter **Einstellungen › Rahmen** das **Testbild** einschalten und prüfen, ob der Pfeil an der Wand
-   nach oben zeigt. Sonst die Ausrichtung umstellen.
+1. On the frame, switch on **developer mode** and enter the Pi's IP address as the developer
+   computer's address.
+2. On a computer, open the web app, go to **Settings › Frame app**, wake the frame (short press on
+   the power button) and tap **Get from the frame**: the server reads the frame's device ID (DUID).
+3. Tap **Continue**. Windows: download the offered file `rahmen-samsung.cmd` and double-click it.
+   macOS and Linux: paste the line shown into a terminal. Your browser opens Samsung's sign-in.
+   After you sign in, the server gets the certificate from Samsung, builds the app with its own
+   address and signs it (and again after every update). Samsung only accepts this sign-in on the
+   computer you start it from, which is why this small helper is needed; it ends by itself.
+   A certificate you already have from Tizen Studio (author.p12, distributor.p12) can be uploaded
+   on the same page instead.
+4. On the frame, in the e-paper app, choose **Custom** as the content source and enter
+   `http://<pi-address>:8765/install`.
+5. The frame restarts, installs the app and reports. The web app shows “A frame is calling in” →
+   **Connect**.
+6. Under **Settings › Frame**, switch on the **test pattern** and check that the arrow on the wall
+   points up. If not, change the orientation.
 
-## Selbst bauen
+## 3. Information beside the picture
+
+All of it is optional and set up in the web app under **Info**:
+
+- **Weather** from [Open-Meteo](https://open-meteo.com) (choose the model, e.g. DWD ICON), with
+  a second place if you like.
+- **Calendars**: any iCal address, e.g. the secret iCal address of a Google calendar. Multi-day
+  entries (business trips, class trips) can be listed for the coming days.
+- **Rubbish collection**: many councils offer an iCal subscription per address; it becomes one line in
+  the weather tile. For the AWB Landkreis Karlsruhe the web app finds it by address.
+- **Ski resorts**: search by name (snow reports from bergfex for Austria, Germany, Switzerland,
+  South Tyrol, Italy and France).
+- **Holidays**: name, dates, destination and resorts; the countdown shows up beside the weather,
+  the weather and snow at the destination from two weeks before.
+- **School (WebUntis)**: one login per child. Timetables, changes and homework. Schools decide what
+  students may see; some only release the next school day.
+
+Public holidays come per German federal state; other countries are not built in yet.
+
+The picture is prepared in the morning, in the afternoon (homework, tomorrow's timetable and
+appointments) and in the evening from 20:00 (tomorrow), at the wake times you set.
+
+## Signing in
+
+The household password works at home (on the LAN). From outside, only passkeys work: under
+**Settings › Access** get a one-time code at home, open the HTTPS address on the device, enter the
+code and create a passkey. Purely local use without any of this always works.
+
+## Optional: from outside and “Share → rahmen”
+
+Without this everything works at home, just not from outside and not with Android's share menu
+(Android only offers web apps as share targets over HTTPS).
+
+Tailscale runs **only on the Pi**, with Funnel: the web app is reachable at
+`https://<name>.<tailnet>.ts.net`; phones need no app and no account.
 
 ```sh
-cargo build --release                      # für diesen Rechner
-cargo zigbuild --release --target armv7-unknown-linux-musleabihf   # für den Pi (statisch)
-cargo test
-TESSERAE_APP=/pfad/zu/tesserae.em32dx/app node tests/panel_compat.js http://localhost:8765
+sudo tailscale funnel --bg 8765        # once, survives restarts
+sudo tailscale funnel --https=443 off  # to switch it off again
 ```
 
-`tests/panel_compat.js` lässt die echte Logik der Rahmen-App gegen einen laufenden Server laufen
-(Verbinden, Bild holen, 304 beim nächsten Aufwachen, Schlafdauer).
+From outside, only passkeys count, the password does not; the frame's routes (`/install`,
+`/renders`, the device API) stay closed from outside.
 
-## Anmeldung
+On each phone once: at home, under **Settings › Access › Set up a device for when away**, get a code,
+open the link or QR code, **Create passkey**. Then in Chrome: menu › **Add to home screen ›
+Install**. After that the app appears in the share menu of Google Photos and the gallery.
 
-Beim ersten Öffnen legt man im WLAN ein Passwort für den Haushalt fest; damit melden sich alle im WLAN an
-und bleiben angemeldet. Ohne Anmeldung erreichbar bleibt nur, was der Rahmen selbst braucht
-(Geräteschnittstelle, `/install`, `/renders`). Von außen, also über Tailscale, geht das Passwort nicht, nur ein
-Passkey: unter **Einstellungen › Zugang** zu Hause einen Code holen (10 Minuten gültig, mit QR-Code), auf dem
-Gerät die HTTPS-Adresse öffnen, Code eingeben, Passkey anlegen. Passkeys lassen sich dort einzeln entfernen.
-Passwort vergessen oder neu setzen: auf dem Server im Projekt- bzw. Datenordner `rahmen set-password` aufrufen
-(fragt zweimal, beendet alle Passwort-Anmeldungen, Passkeys bleiben; geht auch bei laufendem Server).
+## Building
 
-## Handy: von unterwegs und „Teilen → Bilderrahmen“
-
-Freiwillig: Ohne das hier funktioniert alles im WLAN, nur nicht von unterwegs und nicht „Teilen“ aus Android
-(Android bietet die Web-App als Teilen-Ziel nur über HTTPS an).
-
-Tailscale läuft dafür **nur auf dem Server**, mit Funnel: die Web-App ist unter `https://<name>.<netz>.ts.net`
-im Internet erreichbar, die Handys brauchen keine App und kein Konto.
-
-```powershell
-& "C:\Program Files\Tailscale\tailscale.exe" funnel --bg 8765
+```sh
+cargo build --release                                             # for this computer
+cargo zigbuild --release --target armv7-unknown-linux-musleabihf   # for the Pi (static)
+cargo test --release
+TESSERAE_APP=/path/to/tesserae.em32dx/app node tests/panel_compat.js http://localhost:8765
 ```
 
-(einmalig, bleibt über Neustarts bestehen; abschalten mit `tailscale funnel --https=443 off`). Von außen gilt
-nur ein Passkey, das Passwort nicht; die Rahmen-Routen (`/install`, `/renders`, Geräteschnittstelle) sind von
-außen gesperrt.
+`tests/panel_compat.js` runs the frame app's real logic against a running server (connect, fetch
+a picture, 304 on the next wake, sleep time). Releases: a tag `vX.Y.Z` (the version in Cargo.toml)
+builds all Pi variants on GitHub Actions.
 
-Je Handy einmal: zu Hause unter **Einstellungen › Zugang › Gerät für unterwegs einrichten** einen Code holen,
-den Link bzw. QR-Code öffnen, **Passkey anlegen**. Dann in Chrome im Menü **Zum Startbildschirm hinzufügen ›
-Installieren**. Danach steht „Bilderrahmen“ im Teilen-Menü von Google Fotos und der Galerie. Der Rahmen selbst
-bleibt bei http im LAN.
+## Credits and licence
 
-## Noch nicht drin
+rahmen is MIT licensed (see `LICENSE`). It includes:
 
-- Akkustand und Textzeile der Anlässe auf dem Bild
-- Collagen aus mehreren Ausschnitten
-- Gelöschtes landet 30 Tage im Papierkorb.
-- Google-Fotos-Auswahl
+- the frame app from [tesserae.em32dx](https://github.com/partridgeworks/tesserae.em32dx) by Carl
+  Partridge (MIT), in `frame-app/`;
+- Fira Sans (SIL Open Font License, `fonts/FiraSans-License.txt`);
+- the SeetaFace frontal face detection model (BSD 2-Clause) via
+  [rustface](https://github.com/atomashpolskiy/rustface).
+
+---
+
+## Deutsch: Kurzanleitung
+
+rahmen läuft auf einem Raspberry Pi im Heimnetz und versorgt den Samsung EM32DX mit Bildern, auf
+Wunsch mit einer Spalte für Wetter, Termine, Stundenplan (WebUntis), Abfuhr, Skigebiete und Urlaub.
+Web-App und Bild gibt es auf Deutsch; die Web-App richtet sich nach der Sprache des Browsers, das Bild
+nach der Einstellung **Einstellungen › Language / Sprache**.
+
+1. **Auf dem Pi installieren:**
+   `curl -fsSL https://github.com/ultraschuppi/rahmen/releases/latest/download/install.sh | sudo sh`,
+   dann die angezeigte Adresse im Browser öffnen und das Passwort festlegen. Dem Pi im Router eine
+   feste IP-Adresse geben.
+2. **Rahmen einrichten:** am Rahmen den Entwicklermodus einschalten (IP des Pi eintragen). In der
+   Web-App **Einstellungen › Rahmen-App**: Rahmen kurz wecken, **Vom Rahmen holen**, **Weiter**.
+   Windows: `rahmen-samsung.cmd` laden und doppelklicken; Mac und Linux: die angezeigte Zeile im
+   Terminal einfügen. Bei Samsung anmelden (kostenloses Konto); der Server holt das Zertifikat und
+   baut die App selbst.
+3. Am Rahmen in der E-Paper-App als Inhaltsquelle **Benutzerdefiniert** wählen und
+   `http://<pi-adresse>:8765/install` eintragen. Der Rahmen installiert die App und meldet sich;
+   in der Web-App **Verbinden** tippen.
+4. Unter **Einstellungen › Rahmen** mit dem Testbild die Ausrichtung prüfen.
+
+Updates: **Einstellungen › Version und Updates** oder `sudo rahmen update`. Passwort vergessen:
+`sudo rahmen set-password`.

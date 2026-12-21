@@ -1,8 +1,12 @@
 # rahmen – Notizen für die Arbeit am Projekt
 
 Rust/axum-Server für den Samsung EM32DX (Spectra-6-E-Paper, 2560×1440) mit der Tizen-App
-tesserae.em32dx (github.com/partridgeworks/tesserae.em32dx). Sprache in Code-Kommentaren Englisch,
-in Web-App, Logs, README und Commits Deutsch. Das Repo soll öffentlich werden: keine persönlichen Daten in getrackte Dateien. Echte Adressen,
+tesserae.em32dx (github.com/partridgeworks/tesserae.em32dx). Code-Kommentare Englisch, Commits Deutsch.
+Zweisprachig (Englisch Standard, Deutsch): Texte stehen als Paar im Code, `tr!("Saved", "Gespeichert")` in Rust
+(Sprache der Anfrage: `x-lang` der Web-App, sonst Accept-Language), `trh!(…)` für Bild und Protokoll
+(Haushaltssprache `settings.language`, vom ersten Browser vorbelegt), in web/app.js `t('Save', 'Speichern')`
+(Browsersprache oder eigene Wahl in localStorage). Siehe `src/i18n.rs`. Neue Texte immer in beiden Sprachen;
+Logik nie an Anzeigetexten festmachen. README Englisch mit deutscher Kurzanleitung. Das Repo ist öffentlich: keine persönlichen Daten in getrackte Dateien. Echte Adressen,
 MAC, DUID und Tailnet-Namen stehen in `CLAUDE.local.md` (nicht in Git); hier nur Platzhalter.
 
 ## Bauen und testen (Windows-PC von Tim)
