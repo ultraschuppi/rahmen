@@ -27,7 +27,7 @@ static REGULAR: &[u8] = include_bytes!("../fonts/FiraSans-Regular.ttf");
 static BOLD: &[u8] = include_bytes!("../fonts/FiraSans-Bold.ttf");
 
 /// Bump when the placeholder data or the drawing changes, so cached renders are redone.
-pub const VERSION: u32 = 16;
+pub const VERSION: u32 = 17;
 
 /// Where the information goes: a 640 px column of tiles beside a 4:3 photo. The one layout
 /// there is; whether a picture gets it at all is `layout_for`'s answer.
@@ -678,12 +678,14 @@ impl<'a> Pen<'a> {
 // -- pieces -------------------------------------------------------------------------
 
 /// The periods as blocks: green normal, red cancelled, yellow substitution or change.
-fn lesson_row(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, lessons: &[Lesson], h: f32) {
+/// `slots`: how many blocks the width is divided into (at least six), the same for every row
+/// of a tile so the periods stand in columns.
+fn lesson_row(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, lessons: &[Lesson], h: f32, slots: usize) {
     if lessons.is_empty() {
         return;
     }
     let gap = h * 0.12;
-    let bw = ((w + gap) / lessons.len().max(6) as f32 - gap).min(h * 1.9);
+    let bw = ((w + gap) / lessons.len().max(slots).max(6) as f32 - gap).min(h * 1.9);
     let size = (h * 0.5).min(bw * 0.55);
     for (i, l) in lessons.iter().enumerate() {
         let bx = x + i as f32 * (bw + gap);
@@ -978,6 +980,8 @@ fn timetable_tile(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, title: Opti
     let bh = 52.0 * dn.block;
     let school = d.kids.iter().any(|k| !k.lessons.is_empty());
     let rows: Vec<&Kid> = if school { d.kids.iter().collect() } else { vec![] };
+    // one grid for all children: period 3 stands under period 3
+    let slots = rows.iter().map(|k| k.lessons.len()).max().unwrap_or(0);
     // notes wrap instead of running into the edge
     let notes: Vec<Option<(Status, Vec<String>)>> = rows
         .iter()
@@ -1010,7 +1014,7 @@ fn timetable_tile(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, title: Opti
         }
         pen.text_fit(true, 26.0, ix, ty + 25.0, iw, ink.black, &k.name);
         ty += NAME_H;
-        lesson_row(pen, ink, ix, ty + 4.0, iw, &k.lessons, bh);
+        lesson_row(pen, ink, ix, ty + 4.0, iw, &k.lessons, bh, slots);
         ty += bh + 18.0;
         if let Some((st, lines)) = &notes[i] {
             ty += pen.note(ix, ty, ink.status(*st), ink.black, lines);
@@ -1111,6 +1115,8 @@ fn timetable_two(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, today: &DayD
     let note = |k: &Kid| k.note.as_ref().filter(|(s, _)| *s != Status::Normal).cloned();
     // pair the children by name: both days come from the same list
     let rows: Vec<(&Kid, Option<&Kid>)> = today.kids.iter().map(|k| (k, next.kids.iter().find(|n| n.name == k.name))).collect();
+    // one grid for both days and all children: period 3 today stands over period 3 tomorrow
+    let slots = rows.iter().flat_map(|(t, n)| [t.lessons.len(), n.map_or(0, |n| n.lessons.len())]).max().unwrap_or(0);
     let lw = pen.width(false, 24.0, "morgen").max(pen.width(false, 24.0, &next_label)) + 12.0;
     // notes wrap (up to two lines) instead of running into the edge
     let notes: Vec<Option<(Status, Vec<String>)>> =
@@ -1144,7 +1150,7 @@ fn timetable_two(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, today: &DayD
             if lessons.is_empty() {
                 pen.text(false, 26.0, lx + lw, ry + bh - 4.0, ink.black, "frei");
             } else {
-                lesson_row(pen, ink, lx + lw, ry + 2.0, iw - lw, lessons, bh);
+                lesson_row(pen, ink, lx + lw, ry + 2.0, iw - lw, lessons, bh, slots);
             }
         }
         ty += 2.0 * rs + 8.0;
