@@ -87,6 +87,10 @@ fn battery_estimate(s: &Settings) -> Value {
     json!({ "wakes_per_week": per_week, "pct_per_day": per_day, "weeks": 90.0 / per_day / 7.0 })
 }
 
+pub(crate) fn server_url(port: u16) -> Option<String> {
+    local_ip().map(|ip| format!("http://{ip}:{port}"))
+}
+
 fn local_ip() -> Option<String> {
     let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
     s.connect("192.0.2.1:9").ok()?; // no packet is sent; this only picks the outgoing interface
@@ -1141,4 +1145,44 @@ pub async fn update_apply(State(st): State<Shared>, Json(r): Json<UpdateReq>) ->
         std::process::exit(0);
     });
     Ok(Json(json!({ "restarting": true })).into_response())
+}
+
+// -- frame app built and signed here -----------------------------------------------------------
+
+pub async fn frame_app(State(st): State<Shared>) -> R {
+    let v = blocking(move || crate::tizen::status(&st.db, &st.paths, server_url(st.port).as_deref())).await?;
+    Ok(Json(v).into_response())
+}
+
+/// author.p12 + distributor.p12 from Tizen Studio's certificate manager and their password(s).
+pub async fn frame_cert_upload(State(st): State<Shared>, mut mp: Multipart) -> R {
+    let (mut author, mut dist, mut pw, mut pw2) = (None, None, String::new(), String::new());
+    while let Some(field) = mp.next_field().await.map_err(|e| bad(&e.to_string()))? {
+        let name = field.name().unwrap_or_default().to_string();
+        let bytes = field.bytes().await.map_err(|e| bad(&e.to_string()))?;
+        match name.as_str() {
+            "author" => author = Some(bytes.to_vec()),
+            "distributor" => dist = Some(bytes.to_vec()),
+            "password" => pw = String::from_utf8_lossy(&bytes).into_owned(),
+            "password2" => pw2 = String::from_utf8_lossy(&bytes).into_owned(),
+            _ => {}
+        }
+    }
+    let (Some(author), Some(dist)) = (author, dist) else {
+        return Err(bad("Bitte beide Dateien wählen: author.p12 und distributor.p12."));
+    };
+    if pw2.is_empty() {
+        pw2 = pw.clone();
+    }
+    let a = crate::tizen::Signer::from_p12(&author, &pw).map_err(|e| bad(&format!("author.p12: {e}")))?;
+    let d = crate::tizen::Signer::from_p12(&dist, &pw2).map_err(|e| bad(&format!("distributor.p12: {e}")))?;
+    let v = blocking(move || crate::tizen::set_certificates(&st.db, &st.paths, server_url(st.port).as_deref(), a, d))
+        .await?
+        .map_err(|e| bad(&format!("{e:#}")))?;
+    Ok(Json(v).into_response())
+}
+
+pub async fn frame_cert_delete(State(st): State<Shared>) -> R {
+    blocking(move || crate::tizen::clear_certificates(&st.db)).await??;
+    Ok(Json(json!({"ok": true})).into_response())
 }

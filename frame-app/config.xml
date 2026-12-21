@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<widget xmlns="http://www.w3.org/ns/widgets" xmlns:tizen="http://tizen.org/ns/widgets"
+        id="http://partridge.works/tesserae/em32dx" version="0.1.7" viewmodes="maximized">
+  <tizen:application id="TessEM32dx.Tesserae" package="TessEM32dx" required_version="8.0"/>
+  <name>Tesserae</name>
+  <description>Tesserae dashboard client for the Samsung EM32DX colour e-paper display.</description>
+  <author href="https://github.com/partridgeworks">partridgeworks</author>
+  <content src="index.html"/>
+  <icon src="icon.png"/>
+  <feature name="http://tizen.org/feature/screen.size.all"/>
+
+  <!-- Without this the E-Paper "Custom" source refuses to install the app. -->
+  <tizen:metadata key="http://samsung.com/tv/metadata/application/epaper.support" value="true"/>
+  <!-- A real 2560x1440 page so frames show 1:1 (without it the page is 1920x1080). -->
+  <tizen:metadata key="http://tizen.org/metadata/app_ui_type/base_screen_resolution" value="always"/>
+  <!-- Samsung VXT Player's metadata, as Frame's package 2.0.11 declared it
+       (artRybka/Frame dada9406). Without it the launcher does not start the app
+       after a cold boot (power button or scheduled wake): it checks
+       sssp_config.xml and stops when the version is unchanged (0.1.2, 08:22).
+       With it (0.1.3, 2026-12-12) the launcher started the app 5-20 s after
+       boot on 2/2 button presses and 2/2 scheduled wakes; the Tizen alarm that
+       follows finds the app running and does nothing (no double start). -->
+  <tizen:metadata key="http://samsung.com/tv/metadata/prelaunch.support" value="true"/>
+  <tizen:metadata key="http://tizen.org/metadata/settings/background.rendering.support" value="5000"/>
+  <tizen:metadata key="http://samsung.com/tv/metadata/disable.bgtimer.throttle" value="true"/>
+  <tizen:metadata key="http://samsung.com/tv/metadata/use.network" value="false"/>
+  <tizen:metadata key="http://samsung.com/tv/metadata/screen/orientation" value="all"/>
+  <tizen:metadata key="http://samsung.com/tv/metadata/discardable.memory.limit" value="128"/>
+
+  <!-- Partner level: webapis.epaper (sleep / scheduled wake / refresh) and systemcontrol. -->
+  <tizen:privilege name="http://developer.samsung.com/privilege/systemcontrol"/>
+  <!-- Public level -->
+  <tizen:privilege name="http://developer.samsung.com/privilege/network.public"/>
+  <tizen:privilege name="http://developer.samsung.com/privilege/productinfo"/>
+  <tizen:privilege name="http://tizen.org/privilege/internet"/>
+  <tizen:privilege name="http://tizen.org/privilege/tv.inputdevice"/>
+  <tizen:privilege name="http://tizen.org/privilege/application.launch"/>
+  <!-- webapis.timer.setCurrentTime: the panel clock can start at 2024-01-01 and alarms use it. -->
+  <tizen:privilege name="http://developer.samsung.com/privilege/devicetimer"/>
+  <!-- tizen.alarm with our app id: a backup that starts the app after a cold boot, should the launcher not. -->
+  <tizen:privilege name="http://tizen.org/privilege/alarm"/>
+
+  <access origin="*" subdomains="true"/>
+  <tizen:allow-navigation>*</tizen:allow-navigation>
+  <tizen:content-security-policy>default-src * 'unsafe-inline' data: blob:</tizen:content-security-policy>
+  <tizen:setting screen-orientation="landscape" context-menu="disable" background-support="enable" encryption="disable" install-location="auto" hwkey-event="enable"/>
+  <tizen:profile name="tv-samsung"/>
+</widget>

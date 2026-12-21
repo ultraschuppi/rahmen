@@ -1,6 +1,6 @@
 [package]
 name = "rahmen"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2021"
 description = "Home server for a Samsung EM32DX colour e-paper photo frame"
 license = "MIT"
@@ -33,6 +33,9 @@ base64 = "0.22"
 p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
 rsa = { version = "0.9", features = ["sha2"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+p12 = "0.6"
+pkcs8 = { version = "0.10", features = ["encryption", "pkcs5"] }
+pkcs5 = { version = "0.7", features = ["pbes2", "alloc", "sha1-insecure", "3des"] }
 
 [profile.release]
 opt-level = 3

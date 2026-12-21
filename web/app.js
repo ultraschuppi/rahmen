@@ -681,19 +681,61 @@ routes.farben = () => settingsPage({
 
 // -- Rahmen-App ---------------------------------------------------------------------
 routes.app = async () => {
-  const st = await api('/api/state');
+  const [st, fa] = await Promise.all([api('/api/state'), api('/api/frame-app')]);
+  const c = fa.certificate;
+  const url = fa.server_url || st.server_url;
+  const certCard = c ? `
+    <section class="card">
+      <h2>Samsung-Zertifikat</h2>
+      <p>${esc(c.author.subject || 'ohne Namen')}, gültig bis ${esc(c.distributor.not_after || '?')}<br>
+      <span class="small muted">Für Rahmen mit der Geräte-ID ${c.distributor.duids.map(esc).join(', ')}</span></p>
+      ${c.distributor.partner ? '' : '<div class="warn">Das Zertifikat hat nur die Stufe „Public“. Die App braucht „Partner“, sonst kann sie den Rahmen nicht schlafen legen und wecken.</div>'}
+      ${c.distributor.samsung ? '' : '<div class="warn">Das ist kein Samsung-Zertifikat. Ein Tizen-Zertifikat reicht für den Rahmen nicht.</div>'}
+      <p class="small muted">Der Server baut und signiert die App selbst, auch nach jedem Update von rahmen.</p>
+      <button id="cert-del">Zertifikat entfernen</button>
+    </section>` : `
+    <section class="card">
+      <h2>Samsung-Zertifikat hochladen</h2>
+      <p class="small">Damit baut der Server die Rahmen-App selbst. Du brauchst die beiden Dateien <b>author.p12</b> und <b>distributor.p12</b> deines Samsung-Zertifikats (Stufe Partner, mit der Geräte-ID des Rahmens) und das Passwort dazu.</p>
+      <form id="cert-form">
+        <label class="field">author.p12<input type="file" name="author" accept=".p12" required></label>
+        <label class="field">distributor.p12<input type="file" name="distributor" accept=".p12" required></label>
+        <label class="field">Passwort<input type="password" name="password" autocomplete="off"></label>
+        <label class="field">Passwort für distributor.p12, falls anders<input type="password" name="password2" autocomplete="off"></label>
+        <button class="primary" type="submit">Hochladen und App bauen</button>
+      </form>
+      <p class="small muted">Das Passwort wird nicht gespeichert, nur der Schlüssel. Er bleibt auf diesem Server.</p>
+    </section>`;
   view.innerHTML = `<div class="spread"><a href="#/einstellungen" class="btn">‹ Einstellungen</a></div><h1>Rahmen-App</h1>
     <section class="card">
-      ${st.package ? `<p>Bereit: <b>${esc(st.package.package_id)}</b> Version ${esc(st.package.version)}</p>` : '<p class="muted">Noch keine App hochgeladen.</p>'}
-      ${st.server_url ? `<p class="small">Im Rahmen unter <i>Inhaltsquelle › Benutzerdefiniert</i> eintragen:<br><code>${esc(st.server_url)}/install</code></p>` : ''}
+      ${fa.package ? `<p>Bereit: Version <b>${esc(fa.package.version)}</b>. Der Rahmen holt sie beim nächsten Aufwachen.</p>` : '<p class="muted">Noch keine App bereit.</p>'}
+      ${url ? `<p class="small">Im Rahmen unter <i>Inhaltsquelle › Benutzerdefiniert</i> eintragen:<br><code>${esc(url)}/install</code></p>` : ''}
       <p class="small muted">Diese Adresse darf sich später nicht mehr ändern, sonst verliert der Rahmen seine Verbindung. Am besten bekommt der Server im Router eine feste IP.</p>
-      <label class="btn">.wgt hochladen<input type="file" id="wgt" accept=".wgt" hidden></label>
     </section>
-    ${st.server_url ? `<p class="small muted">Diese Web-App: <code>${esc(st.server_url)}</code></p>` : ''}`;
+    ${certCard}
+    <details class="card"><summary>Fertige App (.wgt) hochladen</summary>
+      <p class="small muted">Nur, wenn du die App selbst gebaut hast. Mit Zertifikat baut der Server sie bei der nächsten Änderung wieder selbst.</p>
+      <label class="btn">.wgt hochladen<input type="file" id="wgt" accept=".wgt" hidden></label>
+    </details>`;
   $('#wgt').onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
     const fd = new FormData(); fd.append('wgt', f, f.name);
     try { const r = await api('/api/package', { method: 'POST', body: fd }); toast(`App ${r.version} bereit. Der Rahmen holt sie beim nächsten Aufwachen.`); routes.app(); } catch (err) { fail(err); }
+  };
+  const form = $('#cert-form');
+  if (form) form.onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = $('button[type=submit]', form); btn.disabled = true; btn.textContent = 'Baue die App …';
+    try {
+      const r = await api('/api/frame-app/certificate', { method: 'POST', body: new FormData(form) });
+      toast(r.package ? `App ${r.package.version} gebaut und signiert.` : 'Zertifikat gespeichert.');
+      routes.app();
+    } catch (err) { fail(err); btn.disabled = false; btn.textContent = 'Hochladen und App bauen'; }
+  };
+  const del = $('#cert-del');
+  if (del) del.onclick = async () => {
+    if (!confirm('Zertifikat vom Server löschen? Die fertige App bleibt, wird aber nicht mehr neu gebaut.')) return;
+    try { await api('/api/frame-app/certificate', { method: 'DELETE' }); routes.app(); } catch (err) { fail(err); }
   };
 };
 

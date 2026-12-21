@@ -58,24 +58,20 @@ seine App installiert hat. Ändert sie sich, verliert er seine Verbindung.
 
 ## Den Rahmen einrichten (einmalig)
 
-Das ist der aufwendige Teil, weil Samsung die App signiert haben will. Die Schritte im Detail
-stehen im Repository von tesserae.em32dx. Kurz gefasst:
+Samsung will die App mit einem Zertifikat signiert haben, das zum Rahmen gehört. Die App selbst
+baut und signiert rahmen; du brauchst nur das Zertifikat.
 
-1. Auf dem PC **Tizen Studio** mit *Samsung Certificate Extension* (2.0.73 oder neuer) und
-   *TV Extensions* installieren. Ein kostenloses Samsung-Konto genügt.
-2. Am Rahmen den **Entwicklermodus** einschalten, mit der IP des PCs. Dann
-   `sdb connect <rahmen-ip>:26101` und `sdb shell 0 getduid` für die DUID des Rahmens.
-3. Im **Certificate Manager** ein Samsung-TV-Zertifikat auf **Partner**-Stufe für diese DUID
-   anlegen (braucht beim Fertigstellen Internet; den Assistenten nicht abbrechen).
-4. tesserae.em32dx klonen, in `app/config.json` eintragen:
-   `"serverUrl": "http://<pi-adresse>:8765"` und `"installUrl": "http://<pi-adresse>:8765/install"`.
-   Dann das Paket mit deinem Zertifikat bauen (`.wgt`).
-5. In der Web-App unter **Einstellungen › Rahmen-App › .wgt hochladen** das Paket hochladen.
-6. Am Rahmen in der E-Paper-App als Inhaltsquelle **Benutzerdefiniert** wählen und
+1. Am Rahmen den **Entwicklermodus** einschalten und die **DUID** des Rahmens ablesen.
+2. Ein **Samsung-TV-Zertifikat** auf **Partner**-Stufe für diese DUID anlegen. Bisher geht das nur mit
+   dem *Certificate Manager* aus Tizen Studio (mit *Samsung Certificate Extension*, kostenloses
+   Samsung-Konto). Du bekommst einen Ordner mit `author.p12` und `distributor.p12`.
+3. In der Web-App unter **Einstellungen › Rahmen-App** beide Dateien und das Passwort hochladen.
+   Der Server baut daraus die App, mit seiner eigenen Adresse, und baut sie nach jedem Update neu.
+4. Am Rahmen in der E-Paper-App als Inhaltsquelle **Benutzerdefiniert** wählen und
    `http://<pi-adresse>:8765/install` eintragen.
-7. Der Rahmen startet neu, installiert die App und meldet sich. In der Web-App erscheint
+5. Der Rahmen startet neu, installiert die App und meldet sich. In der Web-App erscheint
    „Ein Rahmen meldet sich“ → **Verbinden**.
-8. Unter **Einstellungen › Rahmen** das **Testbild** einschalten und prüfen, ob der Pfeil an der Wand
+6. Unter **Einstellungen › Rahmen** das **Testbild** einschalten und prüfen, ob der Pfeil an der Wand
    nach oben zeigt. Sonst die Ausrichtung umstellen.
 
 ## Selbst bauen

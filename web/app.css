@@ -154,3 +154,6 @@ body.locked .tabs { display: none; }
 .qr { display: flex; justify-content: center; }
 .qr svg { width: 220px; height: 220px; }
 .code { font-size: 32px; font-weight: 700; letter-spacing: .12em; text-align: center; font-variant-numeric: tabular-nums; }
+
+details.card summary { cursor: pointer; font-weight: 600; }
+details.card[open] summary { margin-bottom: 8px; }

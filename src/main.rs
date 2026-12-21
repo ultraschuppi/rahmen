@@ -15,6 +15,7 @@ mod render;
 mod sched;
 mod settings;
 mod sources;
+mod tizen;
 mod update;
 
 use axum::extract::{DefaultBodyLimit, Request};
@@ -122,6 +123,8 @@ pub fn app(state: Shared) -> Router {
         .route("/api/panels/{id}/{action}", post(api::panel_action))
         .route("/api/pairing-code", post(api::pairing_code))
         .route("/api/package", post(api::package_upload))
+        .route("/api/frame-app", get(api::frame_app))
+        .route("/api/frame-app/certificate", post(api::frame_cert_upload).delete(api::frame_cert_delete))
         .route("/api/log", get(api::log))
         .route("/api/update", get(api::update_check).post(api::update_apply))
         .route("/api/battery", get(api::battery_history))
@@ -208,6 +211,11 @@ fn worker(st: Shared) {
                 sources::refresh(&st2.db, &sc.s, sc.tz, false);
                 sc.prepare_ahead(&st2.paths);
                 watch_wakes(&st2, sc.tz, &mut missed2.lock().unwrap());
+                if n % 10 == 0 {
+                    if let Err(e) = tizen::ensure_package(&st2.db, &st2.paths, api::server_url(st2.port).as_deref()) {
+                        tracing::warn!("Rahmen-App nicht gebaut: {e:#}");
+                    }
+                }
                 if n % 60 == 0 {
                     library::purge_trash(&st2.db, &st2.paths);
                     sc.prune_renders(&st2.paths);

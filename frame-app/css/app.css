@@ -1,0 +1,19 @@
+html, body { margin: 0; padding: 0; background: #fff; overflow: hidden; width: 100%; height: 100%; cursor: none; }
+#panel { position: absolute; top: 0; left: 0; width: 100vw; height: 100vh; background: #fff; }
+img.frame { display: block; width: 100%; height: 100%; object-fit: contain; image-rendering: pixelated; }
+img.frame.scaled { image-rendering: auto; }
+.page { position: absolute; top: 0; left: 0; width: 100vw; height: 100vh; box-sizing: border-box; padding: 8% 7%; font-family: "SamsungOne", "Helvetica Neue", Arial, sans-serif; color: #000; }
+.page h1 { font-size: 96px; line-height: 1.1; margin: 0 0 64px; font-weight: 700; }
+.page p { font-size: 52px; line-height: 1.35; margin: 0 0 28px; word-break: break-word; }
+.page .foot { position: absolute; bottom: 5%; font-size: 36px; }
+#status { position: fixed; left: 0; bottom: 0; right: 0; font: 14px monospace; background: rgba(255,255,0,.85); color: #000; padding: 4px 8px; }
+#status:empty { display: none; }
+#settings { position: fixed; inset: 10% 10% auto 10%; background: #fff; border: 6px solid #000; padding: 48px; font: 40px Arial, sans-serif; display: none; z-index: 10; }
+#settings.open { display: block; }
+#settings input { font-size: 40px; width: 100%; box-sizing: border-box; margin: 12px 0 28px; padding: 8px; }
+#settings button { font-size: 40px; margin-right: 24px; padding: 8px 28px; }
+/* Portrait pages on the landscape page: box is viewport-height wide, turned clockwise (rot90) or counter-clockwise (rot270). */
+.page.rot90, .page.rot270 { width: 100vh; height: 100vw; transform-origin: top left; }
+.page.rot90 { transform: translateX(100vw) rotate(90deg); }
+.page.rot270 { transform: translateY(100vh) rotate(-90deg); }
+.page.rot180 { transform: rotate(180deg); }

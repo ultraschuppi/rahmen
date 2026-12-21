@@ -38,8 +38,12 @@ cargo test --release           # 34 Tests + 3 ignorierte (echte bergfex-Seite, L
   `target/armv7-…/release/build/rahmen/<hash>/out/`. Für einen Test des Update-Knopfs mit `RAHMEN_ASSET=rahmen-linux-armv7` bauen.
 - Releases: Tag `vX.Y.Z` (= Version in Cargo.toml) → `.github/workflows/release.yml` baut armv6/armv7/arm64/x86_64
   (musl, zigbuild) und legt Release mit SHA256SUMS und install.sh an. Update-Knopf: `src/update.rs`, `#/version`.
-- Rahmen-App (`tesserae.em32dx`, lokal 0.1.8) zeigt auf 192.168.1.30; ein neues .wgt reicht, es nach
-  `/var/lib/rahmen/install/` zu legen (alte .wgt dort löschen), der Server liest das Paket aus dem Ordner.
+- Rahmen-App: der Server baut und signiert sie selbst (`src/tizen.rs`, App-Dateien in `frame-app/` aus
+  tesserae.em32dx eingebettet), sobald in der Web-App (Einstellungen › Rahmen-App) author.p12 + distributor.p12
+  + Passwort hochgeladen sind (Schlüssel in kv `tizen.signing`). Neu gebaut wird, wenn sich App-Dateien oder
+  Server-Adresse ändern; Version `0.1.N` mit Zähler `tizen.build`. Signatur-XML ist byteweise wie Tizen Studios
+  (Test `tizen_studio_package` mit RAHMEN_TEST_WGT). Samsung-Login für neue Zertifikate geht nur an
+  `http://localhost:4794/signin/callback` (andere redirect_uri lehnt Samsung ab), daher kein reiner Web-Weg.
 - Der PC-Server (`rahmen.exe`, `rahmen-data`) ist abgeschaltet und nur noch zum Entwickeln/Testen da.
 
 ## Daten: nur über die Web-App ändern

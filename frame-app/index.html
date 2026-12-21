@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tesserae</title>
+  <link rel="stylesheet" href="css/app.css">
+  <!-- Samsung Product APIs (webapis.epaper etc.): only present on the device; a harmless 404 elsewhere. -->
+  <script src="$WEBAPIS/webapis/webapis.js"></script>
+</head>
+<body>
+  <div id="panel"></div>
+  <div id="status"></div>
+  <div id="settings">
+    <div>Tesserae server URL</div>
+    <input id="server-url" type="url" placeholder="http://192.168.1.4:8765">
+    <div>Pairing code (optional, from Settings → Devices → Pair new device)</div>
+    <input id="code" inputmode="numeric" maxlength="6" placeholder="123456">
+    <div id="settings-info"></div>
+    <p>
+      <button id="save">Save</button><button id="pair-code">Pair with code</button>
+      <button id="forget">Forget pairing</button><button id="cancel">Close</button>
+    </p>
+  </div>
+  <script>
+  /*
+   * Loader. With "codeBase" in config.json (e.g. "http://192.168.1.139:8790/")
+   * the app's JS comes from that host at every start, so changes need no
+   * re-signed package; the bundled copy runs if the host does not answer.
+   * Leave codeBase out for normal use: whoever serves it runs code with the
+   * app's Partner privileges.
+   */
+  (function () {
+    var FILES = ['js/tesserae-client.js', 'js/cycle.js', 'js/store.js', 'js/ui.js',
+                 'js/platform/sim.js', 'js/platform/tizen.js', 'js/main.js'];
+    function load(base, i, ok, fail) {
+      if (i >= FILES.length) return ok();
+      var s = document.createElement('script');
+      s.src = base + FILES[i] + (base ? '?t=' + Date.now() : '');
+      s.onload = function () { load(base, i + 1, ok, fail); };
+      s.onerror = function () { fail(base + FILES[i]); };
+      document.body.appendChild(s);
+    }
+    function local() { window.TESSERAE_CODE = 'bundled'; load('', 0, function () {}, function (f) { console.error('missing ' + f); }); }
+    fetch('config.json').then(function (r) { return r.json(); }).catch(function () { return {}; }).then(function (cfg) {
+      var base = cfg.codeBase ? String(cfg.codeBase).replace(/\/?$/, '/') : '';
+      if (!base) return local();
+      // Probe first so a half-loaded mix of remote and bundled files cannot happen.
+      var ctl = window.AbortController ? new AbortController() : null;
+      var t = setTimeout(function () { if (ctl) ctl.abort(); }, 8000);
+      fetch(base + 'js/main.js', { cache: 'no-store', signal: ctl && ctl.signal }).then(function (r) {
+        clearTimeout(t);
+        if (!r.ok) throw new Error(r.status);
+        window.TESSERAE_CODE = base;
+        load(base, 0, function () {}, function () { location.reload(); });
+      }).catch(function () { clearTimeout(t); local(); });
+    });
+  })();
+  </script>
+</body>
+</html>
