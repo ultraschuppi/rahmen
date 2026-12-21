@@ -8,4 +8,5 @@ Related issue, if any: #
 
 - [ ] `cargo test --release` passes.
 - [ ] New texts exist in English and German.
-- [ ] I have read and understood every line of this change.
+- [ ] I have read and understood every line of this change, and I take responsibility for it.
+- [ ] AI tools helped with this change: no / yes, namely: …

@@ -22,9 +22,24 @@ explanation. That says nothing about your work; your fork keeps it alive either 
 - It does one thing, and it already runs on a real frame (or says what was tested and how).
 - It is complete: tests pass (`cargo test --release`, CI runs it), new texts exist in English and
   German, the README says how to use it if users need to know.
-- It is code you understand line by line, whether you wrote it or a tool helped you. Generated
-  changes nobody read, mass reformatting and drive-by refactorings will be closed.
+- It is code you understand line by line. Mass reformatting and drive-by refactorings will be
+  closed.
 - It keeps what works: local use without any cloud account, sign-in rules, no personal data.
+
+### Using AI tools
+
+Using AI tools to write code, tests or texts is fine; rahmen itself is largely written that way.
+But a pull request is yours, whoever or whatever typed it:
+
+- You have read every line, run it on your own setup, and can explain why it is the way it is.
+- You answer review questions yourself, not by pasting them into a tool and its reply back.
+- You are responsible for it like for code you typed: correctness, security, licences (no code
+  copied from projects with incompatible licences), and keeping private data out.
+- Say in the pull request that AI tools helped, and how much. That is not held against anyone; it
+  just helps reading.
+
+Pull requests that look generated and unchecked (invented APIs, changes the description does not
+explain, many unrelated edits, no sign of a real test) get closed without discussion.
 
 Bug reports and questions are welcome as issues at any time. For a bug, please give the rahmen
 version (Settings › Version and updates), what you did, what happened, and the relevant lines from

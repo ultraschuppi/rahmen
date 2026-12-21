@@ -33,8 +33,9 @@ follows your browser, the picture follows the household setting.
 ## What you need
 
 - A Samsung EM32DX.
-- A Raspberry Pi (any model, 32 or 64 bit) or another Linux computer with systemd that stays on,
-  in the same network as the frame.
+- A computer that is on whenever the frame wakes up and sits in the same home network. A Raspberry
+  Pi (any model, 32 or 64 bit) is the easy way and what the steps below describe, but it does not
+  have to be one: see [Other ways to run it](#other-ways-to-run-it).
 - A computer (Windows, macOS or Linux) for the one-time setup of the frame, and a free Samsung account.
 
 ## 1. Install on the Raspberry Pi
@@ -63,6 +64,34 @@ fixed one in your router.
 - Pictures and settings live in `/var/lib/rahmen`, the program in `/opt/rahmen`. To keep the data on
   an attached disk, put `RAHMEN_DATA=/mnt/disk/rahmen` into `/etc/default/rahmen`.
 - Built yourself: `sudo sh deploy/install.sh ./rahmen` installs your own binary.
+
+### Other ways to run it
+
+rahmen is a single program file without dependencies (it even brings its own certificate store).
+Ready-made builds exist for Linux on x86_64, arm64, armv7 and armv6; anything else builds from
+source with `cargo build --release`. What the computer has to do:
+
+- be on at the frame's wake times (the frame fetches its picture then; in between, nothing happens);
+- be in the same network as the frame, so the frame reaches it on port 8765, and keep its address
+  (a name the router resolves, or a fixed IP);
+- give rahmen a folder for its data (`RAHMEN_DATA`, a few hundred MB with many photos).
+
+Ways that work:
+
+- **Any Linux computer with systemd** (mini PC, old laptop, home server, a VM): the install script
+  above works as on a Pi.
+- **A NAS** (Synology, QNAP, TrueNAS, Unraid, …): with a container manager, run the matching program
+  file in a minimal container with **host networking**, the data folder on a share, and the
+  container set to restart always. Host networking matters: in a bridged network rahmen sees only
+  the container's address, so it cannot find the frame or suggest its own address, and every
+  visitor looks like one from the home network. Without containers, start the program at boot with the
+  NAS's task scheduler, e.g. `RAHMEN_DATA=/volume1/rahmen /volume1/rahmen/rahmen-linux-x86_64`.
+- **Windows or a Mac that stays on:** works for trying it out (`rahmen.exe` built with cargo listens
+  on port 8765, allow it in the firewall). For everyday use, something that does not sleep is better.
+
+Without systemd, **Update now** in the web app replaces the program file and exits; whatever started
+rahmen (container restart policy, task scheduler) has to start it again. Settings › Frame app shows
+the address the frame should use; check it once after moving to another computer.
 
 ## 2. Set up the frame (once)
 
@@ -180,7 +209,7 @@ rahmen is MIT licensed (see `LICENSE`). It includes:
 
 ## Deutsch: Kurzanleitung
 
-rahmen läuft auf einem Raspberry Pi im Heimnetz und versorgt den Samsung EM32DX mit Bildern, auf
+rahmen läuft auf einem Raspberry Pi im Heimnetz (oder jedem anderen Rechner, der läuft, wenn der Rahmen aufwacht, etwa einem NAS; siehe „Other ways to run it“) und versorgt den Samsung EM32DX mit Bildern, auf
 Wunsch mit einer Spalte für Wetter, Termine, Stundenplan (WebUntis), Abfuhr, Skigebiete und Urlaub.
 Web-App und Bild gibt es auf Deutsch; die Web-App richtet sich nach der Sprache des Browsers, das Bild
 nach der Einstellung **Einstellungen › Language / Sprache**.
