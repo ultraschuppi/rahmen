@@ -586,9 +586,8 @@ pub async fn passkey_login(State(st): State<Shared>, ConnectInfo(addr): ConnectI
 /// The tailnet name of this machine: learnt from the first request over Tailscale, else
 /// asked from the tailscale command line tool.
 fn remote_host(st: &Shared) -> Option<String> {
-    if let Some(h) = st.db.get_kv(KV_REMOTE).filter(|h| !h.is_empty()) {
-        return Some(h);
-    }
+    // Tailscale's own answer first: the saved name may belong to the machine the data came
+    // from (moved from a PC to a Pi). The saved one only when Tailscale can't be asked.
     let exes = ["tailscale", r"C:\Program Files\Tailscale\tailscale.exe"];
     for exe in exes {
         let Ok(out) = std::process::Command::new(exe).args(["status", "--json"]).output() else { continue };
@@ -598,11 +597,13 @@ fn remote_host(st: &Shared) -> Option<String> {
             return None;
         }
         if let Some(name) = v["Self"]["DNSName"].as_str().map(|s| s.trim_end_matches('.').to_string()).filter(|s| !s.is_empty()) {
-            let _ = st.db.set_kv(KV_REMOTE, &name);
+            if st.db.get_kv(KV_REMOTE).as_deref() != Some(name.as_str()) {
+                let _ = st.db.set_kv(KV_REMOTE, &name);
+            }
             return Some(name);
         }
     }
-    None
+    st.db.get_kv(KV_REMOTE).filter(|h| !h.is_empty())
 }
 
 /// One-time code for setting up a passkey; only from the LAN.
