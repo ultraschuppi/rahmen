@@ -83,7 +83,7 @@ fn slot_json(sc: &Sched, st: &Shared, slot: &SlotAt, photo: Option<&Photo>) -> V
 /// Rough battery life: each wake costs ~1.15 %, plus ~0.5 %/day asleep (measured by tesserae.em32dx).
 fn battery_estimate(s: &Settings) -> Value {
     let per_week = s.schedule.weekday.len() * 5 + s.schedule.weekend.len() * 2;
-    let per_day = per_week as f64 / 7.0 * 1.15 + 0.5;
+    let per_day = sources::battery_pct_per_day(s);
     json!({ "wakes_per_week": per_week, "pct_per_day": per_day, "weeks": 90.0 / per_day / 7.0 })
 }
 

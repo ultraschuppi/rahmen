@@ -27,7 +27,7 @@ static REGULAR: &[u8] = include_bytes!("../fonts/FiraSans-Regular.ttf");
 static BOLD: &[u8] = include_bytes!("../fonts/FiraSans-Bold.ttf");
 
 /// Bump when the placeholder data or the drawing changes, so cached renders are redone.
-pub const VERSION: u32 = 11;
+pub const VERSION: u32 = 12;
 
 /// Where the information goes: a 640 px column of tiles beside a 4:3 photo. The one layout
 /// there is; whether a picture gets it at all is `layout_for`'s answer.
@@ -136,8 +136,31 @@ pub struct Weather {
     pub ski: Vec<(String, String)>,
     /// The holiday under way or next to come.
     pub trip: Option<TripView>,
-    /// The frame's battery as last reported, in steps of 5 %.
-    pub battery: Option<u8>,
+    /// The frame's battery as last reported, with the days it should still last.
+    pub battery: Option<Battery>,
+}
+
+/// The battery as the picture shows it: the icon filled to `pct` (steps of 5 %), beside it the
+/// days left at the current schedule.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct Battery {
+    pub pct: u8,
+    pub days: u32,
+    pub charging: bool,
+}
+
+impl Battery {
+    fn label(&self) -> String {
+        match self.days {
+            _ if self.charging => "lädt".into(),
+            1 => "noch ~1 Tag".into(),
+            0 => "fast leer".into(),
+            d => format!("noch ~{d} Tage"),
+        }
+    }
+    fn low(&self) -> bool {
+        !self.charging && self.days <= 5
+    }
 }
 
 /// The next holiday as the tile shows it.
@@ -543,7 +566,7 @@ impl<'a> Pen<'a> {
         }
     }
 
-    /// A suitcase with handle and two straps, `s` px wide from (x, y), the case in red.
+    /// A suitcase with handle and two straps, `s` px wide from (x, y), black outline like the other icons.
     fn suitcase(&mut self, x: i32, y: i32, s: i32, ink: &Inks) {
         let st = (s / 12).max(2);
         let h = s * 3 / 4;
@@ -552,7 +575,7 @@ impl<'a> Pen<'a> {
         self.round_rect(x + s / 3, y, s / 3, s / 4, st, ink.black);
         self.rect(x + s / 3 + st, y + st, s / 3 - 2 * st, s / 4, ink.white);
         self.round_rect(x, top, s, h, s / 8, ink.black);
-        self.round_rect(x + st, top + st, s - 2 * st, h - 2 * st, s / 10, ink.red);
+        self.round_rect(x + st, top + st, s - 2 * st, h - 2 * st, s / 10, ink.white);
         for k in [s / 4, s * 3 / 4 - st] {
             self.rect(x + k, top + st, st, h - 2 * st, ink.black);
         }
@@ -692,7 +715,7 @@ pub fn render_overlay(w: &Weather, path: &Path, crop: Option<Crop>, fit: &str, d
         if let Some(p) = w.battery {
             // bottom right of the photo, on a small white plate
             let th = canvas_h - 36.0 - 44.0;
-            let need = pen.width(false, 24.0, &format!("{p} %")) + 15.0 + 46.0 + 32.0;
+            let need = pen.width(false, 24.0, &p.label()) + 15.0 + 46.0 + 32.0;
             pen.round_rect((tw - 36.0 - need) as i32, th as i32, need as i32, 44, 12, ink.white);
             battery(&mut pen, &ink, tw - 36.0 - 16.0, th + 10.0, p);
         }
@@ -701,13 +724,15 @@ pub fn render_overlay(w: &Weather, path: &Path, crop: Option<Crop>, fit: &str, d
     render::finish(&idx, disp, t)
 }
 
-/// A small battery: "65 %" and an icon, right-aligned at `right`, 24 px high from `top`.
-/// Red from 20 % down. Returns its width.
-fn battery(pen: &mut Pen, ink: &Inks, right: f32, top: f32, pct: u8) -> f32 {
+/// A small battery: "noch ~23 Tage" and an icon, right-aligned at `right`, 24 px high from `top`.
+/// Red from five days down. Returns its width.
+fn battery(pen: &mut Pen, ink: &Inks, right: f32, top: f32, b: Battery) -> f32 {
+    let pct = b.pct;
     let (bw, bh) = (46, 24);
     let x = right as i32 - bw - 5;
     let y = top as i32;
-    let fill = if pct <= 20 { ink.red } else { ink.black };
+    let color = if b.low() { ink.red } else { ink.black };
+    let fill = color;
     pen.round_rect(x, y, bw, bh, 5, ink.black);
     pen.round_rect(x + 3, y + 3, bw - 6, bh - 6, 3, ink.white);
     pen.rect(x + bw, y + 7, 5, bh - 14, ink.black);
@@ -716,9 +741,9 @@ fn battery(pen: &mut Pen, ink: &Inks, right: f32, top: f32, pct: u8) -> f32 {
     if w > 0 {
         pen.rect(x + 6, y + 6, w, bh - 12, fill);
     }
-    let label = format!("{pct} %");
+    let label = b.label();
     let tw = pen.width(false, 24.0, &label);
-    pen.text(false, 24.0, x as f32 - 10.0 - tw, top + 20.0, if pct <= 20 { ink.red } else { ink.black }, &label);
+    pen.text(false, 24.0, x as f32 - 10.0 - tw, top + 20.0, color, &label);
     bw as f32 + 15.0 + tw
 }
 
@@ -1123,7 +1148,7 @@ mod preview {
         let date = NaiveDate::from_ymd_opt(2027, 1, 12).unwrap(); // a Tuesday
         for (afternoon, evening) in [(false, false), (true, false), (true, true)] {
             let mut d = placeholder(date, afternoon, true).evening(evening);
-            d.weather.battery = Some(if evening { 15 } else { 70 });
+            d.weather.battery = Some(if evening { Battery { pct: 15, days: 2, charging: false } } else { Battery { pct: 70, days: 15, charging: false } });
             let r = render(Layout::Quarter, &d, &PhotoIn { path: &photo, crop: None }, &disp, &Tone::default()).unwrap();
             let out = dir.join(format!("rahmen-preview-{}.jpg", if evening { "evening" } else if afternoon { "afternoon" } else { "morning" }));
             std::fs::write(&out, r.sim_jpeg).unwrap();
@@ -1131,7 +1156,7 @@ mod preview {
         }
         // the photo alone with the weather box
         let mut w = placeholder(date, false, true).weather;
-        w.battery = Some(45);
+        w.battery = Some(Battery { pct: 45, days: 9, charging: false });
         let r = render_overlay(&w, &photo, None, "crop", &disp, &Tone::default()).unwrap();
         let out = dir.join("rahmen-preview-overlay.jpg");
         std::fs::write(&out, r.sim_jpeg).unwrap();

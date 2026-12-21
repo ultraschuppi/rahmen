@@ -661,7 +661,7 @@ pub fn day_data(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool, evening
     // the bins: in the afternoon today's pickup is done, so from tomorrow on
     let from = if afternoon { date + Duration::days(1) } else { date };
     d.weather.waste = waste_line(&waste_next(db, s, from), date);
-    d.weather.battery = last_battery(db);
+    d.weather.battery = last_battery(db, s);
     Some(d)
 }
 
@@ -874,11 +874,20 @@ mod migrate_tests {
     }
 }
 
-/// The battery the frame reported last, rounded to 5 % (so a small change makes no new picture).
-pub fn last_battery(db: &Db) -> Option<u8> {
-    let pct: f64 = db
+/// Rough battery use per day at this schedule: each wake costs ~1.15 %, plus ~0.5 %/day asleep
+/// (measured by tesserae.em32dx).
+pub fn battery_pct_per_day(s: &Settings) -> f64 {
+    let per_week = s.schedule.weekday.len() * 5 + s.schedule.weekend.len() * 2;
+    per_week as f64 / 7.0 * 1.15 + 0.5
+}
+
+/// The battery the frame reported last: the icon in steps of 5 % (so a small change makes no new
+/// picture) and the days left, counting down to the 10 % the frame keeps for itself.
+pub fn last_battery(db: &Db, s: &Settings) -> Option<info::Battery> {
+    let (pct, charging): (f64, Option<i64>) = db
         .conn()
-        .query_row("SELECT battery_pct FROM telemetry WHERE battery_pct IS NOT NULL ORDER BY at DESC LIMIT 1", [], |r| r.get(0))
+        .query_row("SELECT battery_pct, charging FROM telemetry WHERE battery_pct IS NOT NULL ORDER BY at DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?)))
         .ok()?;
-    Some(((pct / 5.0).round() * 5.0).clamp(0.0, 100.0) as u8)
+    let days = ((pct - 10.0).max(0.0) / battery_pct_per_day(s)).floor() as u32;
+    Some(info::Battery { pct: ((pct / 5.0).round() * 5.0).clamp(0.0, 100.0) as u8, days, charging: charging.unwrap_or(0) != 0 })
 }
