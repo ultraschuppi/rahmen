@@ -339,6 +339,7 @@ while (-not $done -and (Get-Date) -lt $until) {{
 }}
 foreach ($l in $ls) {{ $l.Stop() }}
 if ($done) {{ Write-Host 'Angemeldet. Den Rest macht der Server, schau in den Browser. Dieses Fenster kann zu.' }} else {{ Write-Host 'Keine Anmeldung angekommen. Bitte in der Web-App nochmal starten.' }}
+Start-Sleep -Seconds 8
 "#
     ))
 }

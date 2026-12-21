@@ -758,9 +758,10 @@ routes.app = async () => {
       const r = await api('/api/frame-app/samsung', { method: 'POST', json: { duids: [duid], origin: location.origin } });
       const win = /Win/.test(navigator.platform || navigator.userAgent);
       const cmdRow = (label, how, cmd) => `<p class="small"><b>${label}:</b> ${how}</p><input type="text" class="cmd" readonly value="${esc(cmd)}">`;
-      const rows = [cmdRow('Windows', '<kbd>Windows</kbd>+<kbd>R</kbd> drücken, diese Zeile einfügen, Enter', r.windows), cmdRow('Mac', 'Programm „Terminal“ öffnen, diese Zeile einfügen, Enter', r.unix)];
+      const winRow = `<p class="small"><b>Windows:</b> <a class="btn" href="${esc(r.windows)}" download="rahmen-samsung.ps1">rahmen-samsung.ps1 laden</a><br>Dann im Download-Ordner Rechtsklick auf die Datei › <i>Mit PowerShell ausführen</i> (unter Windows 11 eventuell erst <i>Weitere Optionen anzeigen</i>).</p>`;
+      const rows = [winRow, cmdRow('Mac', 'Programm „Terminal“ öffnen, diese Zeile einfügen, Enter', r.unix)];
       $('#sam-steps').innerHTML = `${(win ? rows : rows.reverse()).join('')}
-        <p class="small">Der Browser öffnet die Anmeldung bei Samsung. Danach holt der Server das Zertifikat und baut die App; du landest wieder hier. Die Zeile gilt 30 Minuten.</p>`;
+        <p class="small">Der Browser öffnet die Anmeldung bei Samsung. Danach holt der Server das Zertifikat und baut die App; du landest wieder hier. Datei und Zeile gelten 30 Minuten.</p>`;
       document.querySelectorAll('#sam-steps .cmd').forEach((i) => { i.onfocus = () => { i.select(); try { navigator.clipboard.writeText(i.value); toast('Kopiert.'); } catch (_) {} }; });
     } catch (err) { fail(err); }
   };
@@ -1326,7 +1327,9 @@ routes.anmelden = async (_, params) => {
     };
     if (code) $('#reg').classList.add('primary');
   } else {
-    view.innerHTML = `${head}<div class="warn">Von hier aus geht keine Anmeldung. Öffne den Bilderrahmen zu Hause im WLAN (oder, falls eingerichtet, über die HTTPS-Adresse von Tailscale).</div></div>`;
+    view.innerHTML = a.lan_url
+      ? `${head}<div class="warn">Du bist über Tailscale hier, nicht über das WLAN (auf diesem Gerät läuft Tailscale und leitet den Namen dorthin). Über Tailscale geht nur ein Passkey.</div><a class="btn big primary" href="${esc(a.lan_url)}/">Im WLAN öffnen: ${esc(a.lan_url.replace(/^http:\/\//, ''))}</a></div>`
+      : `${head}<div class="warn">Von hier aus geht keine Anmeldung. Öffne den Bilderrahmen zu Hause im WLAN (oder, falls eingerichtet, über die HTTPS-Adresse von Tailscale).</div></div>`;
   }
 };
 
