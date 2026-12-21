@@ -39,6 +39,8 @@ if [ -f /etc/default/rahmen ]; then . /etc/default/rahmen; fi
 DATA=${RAHMEN_DATA:-/var/lib/rahmen}
 mkdir -p "$DATA" /opt/rahmen
 chown rahmen:rahmen "$DATA" /opt/rahmen
+# photos, passwords and calendar links: for the service user only
+chmod 750 "$DATA"
 install -o rahmen -g rahmen -m 755 "$TMP/rahmen" /opt/rahmen/rahmen
 # older installs had the program here; now a link, so "sudo rahmen set-password" still works
 ln -sf /opt/rahmen/rahmen /usr/local/bin/rahmen
