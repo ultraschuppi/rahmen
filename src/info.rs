@@ -27,7 +27,7 @@ static REGULAR: &[u8] = include_bytes!("../fonts/FiraSans-Regular.ttf");
 static BOLD: &[u8] = include_bytes!("../fonts/FiraSans-Bold.ttf");
 
 /// Bump when the placeholder data or the drawing changes, so cached renders are redone.
-pub const VERSION: u32 = 13;
+pub const VERSION: u32 = 14;
 
 /// Where the information goes: a 640 px column of tiles beside a 4:3 photo. The one layout
 /// there is; whether a picture gets it at all is `layout_for`'s answer.
@@ -925,22 +925,24 @@ fn trip_extra(t: &TripView) -> f32 {
 /// red cancelled, yellow substitution or other change) and, when something is different,
 /// the one line that says what. `weather` adds the day's weather under the title (tomorrow).
 /// Returns the y below the tile.
+/// Each child's name stands as a small heading above its rows, so the lesson blocks get the
+/// whole width (seven or eight periods, long names). Height of that heading line.
+const NAME_H: f32 = 32.0;
+
 fn timetable_tile(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, title: &str, d: &DayData, weather: bool) -> f32 {
     let school = d.kids.iter().any(|k| !k.lessons.is_empty());
     let rows: Vec<&Kid> = if school { d.kids.iter().collect() } else { vec![] };
-    // the blocks start in one column, after the longest name
-    let nw = rows.iter().map(|k| pen.width(true, 32.0, &k.name)).fold(0.0_f32, f32::max).max(72.0) + 16.0;
-    // notes wrap (up to three lines) instead of running into the edge
+    // notes wrap (up to two lines) instead of running into the edge
     let notes: Vec<Option<(Status, Vec<String>)>> = rows
         .iter()
-        .map(|k| k.note.as_ref().filter(|(s, _)| *s != Status::Normal).map(|(s, n)| (*s, pen.wrap(false, 26.0, n, w - 48.0 - nw - 20.0, 3))))
+        .map(|k| k.note.as_ref().filter(|(s, _)| *s != Status::Normal).map(|(s, n)| (*s, pen.wrap(false, 26.0, n, w - 48.0 - 20.0, 2))))
         .collect();
     let note_h = |n: &Option<(Status, Vec<String>)>| n.as_ref().map_or(0.0, |(_, l)| 6.0 + 30.0 * l.len() as f32);
     let row_h = |i: usize, k: &Kid| -> f32 {
         if k.lessons.is_empty() {
             44.0
         } else {
-            70.0 + note_h(&notes[i])
+            NAME_H + 70.0 + note_h(&notes[i])
         }
     };
     let extra = if weather { 44.0 } else { 0.0 };
@@ -966,11 +968,12 @@ fn timetable_tile(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, title: &str
             ty += 44.0;
             continue;
         }
-        pen.text(true, 32.0, ix, ty + 40.0, ink.black, &k.name);
-        lesson_row(pen, ink, ix + nw, ty + 4.0, iw - nw, &k.lessons, 52.0);
+        pen.text_fit(true, 26.0, ix, ty + 25.0, iw, ink.black, &k.name);
+        ty += NAME_H;
+        lesson_row(pen, ink, ix, ty + 4.0, iw, &k.lessons, 52.0);
         ty += 70.0;
         if let Some((st, lines)) = &notes[i] {
-            ty += pen.note(ix + nw, ty, ink.status(*st), ink.black, lines);
+            ty += pen.note(ix, ty, ink.status(*st), ink.black, lines);
         }
     }
     y + h
@@ -1028,6 +1031,10 @@ fn sections_tile(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, title: &str,
     }
     let rows = if sections.is_empty() { 1.0 } else { take.iter().sum::<usize>() as f32 };
     let h = TILE_FRAME + heads * HEAD_H + rows * LINE_H;
+    // not even one line fits: leave the tile out rather than run over the edge
+    if h > max_h {
+        return y;
+    }
     let (ix, iy, iw) = tile(pen, ink, x, y, w, h);
     let mut ty = tile_title(pen, ink, ix, iy, title);
     if sections.is_empty() {
@@ -1057,17 +1064,16 @@ fn timetable_two(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, today: &DayD
     let note = |k: &Kid| k.note.as_ref().filter(|(s, _)| *s != Status::Normal).cloned();
     // pair the children by name: both days come from the same list
     let rows: Vec<(&Kid, Option<&Kid>)> = today.kids.iter().map(|k| (k, next.kids.iter().find(|n| n.name == k.name))).collect();
-    let nw = rows.iter().map(|(k, _)| pen.width(true, 32.0, &k.name)).fold(0.0_f32, f32::max).max(72.0) + 16.0;
     let lw = pen.width(false, 24.0, "morgen").max(pen.width(false, 24.0, &next_label)) + 12.0;
-    // notes wrap (up to three lines) instead of running into the edge
+    // notes wrap (up to two lines) instead of running into the edge
     let notes: Vec<Option<(Status, Vec<String>)>> =
-        rows.iter().map(|(_, n)| n.and_then(note).map(|(s, t)| (s, pen.wrap(false, 26.0, &t, w - 48.0 - nw - lw - 20.0, 3)))).collect();
+        rows.iter().map(|(_, n)| n.and_then(note).map(|(s, t)| (s, pen.wrap(false, 26.0, &t, w - 48.0 - lw - 20.0, 2)))).collect();
     let row_h = |i: usize, (t, n): &(&Kid, Option<&Kid>)| -> f32 {
         let nl = n.map(|n| !n.lessons.is_empty()).unwrap_or(false);
         if t.lessons.is_empty() && !nl {
             44.0
         } else {
-            92.0 + 10.0 + notes[i].as_ref().map_or(0.0, |(_, l)| 6.0 + 30.0 * l.len() as f32)
+            NAME_H + 88.0 + 8.0 + notes[i].as_ref().map_or(0.0, |(_, l)| 6.0 + 30.0 * l.len() as f32)
         }
     };
     let weather_line = tomorrow;
@@ -1088,18 +1094,19 @@ fn timetable_two(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, today: &DayD
             ty += 44.0;
             continue;
         }
-        pen.text(true, 32.0, ix, ty + 56.0, ink.black, &t.name);
-        let lx = ix + nw;
+        pen.text_fit(true, 26.0, ix, ty + 25.0, iw, ink.black, &t.name);
+        ty += NAME_H;
+        let lx = ix;
         for (i, (label, lessons)) in [("heute", &t.lessons), (next_label.as_str(), &n.map(|n| n.lessons.clone()).unwrap_or_default())].into_iter().enumerate() {
-            let ry = ty + i as f32 * 46.0;
+            let ry = ty + i as f32 * 44.0;
             pen.text(false, 24.0, lx, ry + 30.0, ink.black, label);
             if lessons.is_empty() {
                 pen.text(false, 26.0, lx + lw, ry + 30.0, ink.black, "frei");
             } else {
-                lesson_row(pen, ink, lx + lw, ry + 2.0, iw - nw - lw, lessons, 36.0);
+                lesson_row(pen, ink, lx + lw, ry + 2.0, iw - lw, lessons, 36.0);
             }
         }
-        ty += 92.0 + 10.0;
+        ty += 88.0 + 8.0;
         if let Some((st, lines)) = &notes[i] {
             ty += pen.note(lx + lw, ty - 4.0, ink.status(*st), ink.black, lines);
         }
@@ -1231,6 +1238,11 @@ mod preview {
         for afternoon in [false, true] {
             let mut d = placeholder(date, afternoon, true);
             long(&mut d.kids[0]);
+            for k in d.kids.iter_mut().chain(d.next_school.iter_mut().flat_map(|n| n.kids.iter_mut())).chain(d.tomorrow.iter_mut().flat_map(|n| n.kids.iter_mut())) {
+                if k.name == "Ben" {
+                    k.name = "Maximilian".into();
+                }
+            }
             if let Some(n) = d.next_school.as_mut() {
                 long(&mut n.kids[0]);
             }
