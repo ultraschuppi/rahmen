@@ -125,6 +125,44 @@ pub fn sky_at(code: i32, day: bool) -> Sky {
     }
 }
 
+/// The sea's surface temperature per day from Open-Meteo's marine forecast (no key). Inland
+/// it answers with nulls, so a place away from the sea gets an empty list.
+pub fn sea_url(lat: f64, lon: f64, tz: &str, days: u32) -> String {
+    format!(
+        "https://marine-api.open-meteo.com/v1/marine?latitude={lat:.4}&longitude={lon:.4}\
+         &daily=sea_surface_temperature_max&forecast_days={days}&timezone={}",
+        tz.replace('/', "%2F")
+    )
+}
+
+pub fn fetch_sea(lat: f64, lon: f64, tz: &str, days: u32) -> Result<Vec<(NaiveDate, f32)>> {
+    parse_sea(&super::get(&sea_url(lat, lon, tz, days))?)
+}
+
+pub fn parse_sea(json: &str) -> Result<Vec<(NaiveDate, f32)>> {
+    #[derive(Deserialize)]
+    struct R {
+        daily: D,
+    }
+    #[derive(Deserialize)]
+    struct D {
+        time: Vec<String>,
+        sea_surface_temperature_max: Vec<Option<f32>>,
+    }
+    let r: R = serde_json::from_str(json).map_err(|e| anyhow!(tr!("Open-Meteo sent an answer that could not be read: {e}", "Antwort von Open-Meteo unverständlich: {e}")))?;
+    Ok(r.daily
+        .time
+        .iter()
+        .zip(r.daily.sea_surface_temperature_max)
+        .filter_map(|(t, v)| Some((NaiveDate::parse_from_str(t, "%Y-%m-%d").ok()?, v?)))
+        .collect())
+}
+
+/// The water on `target`, else on the last day the forecast reaches (the sea changes slowly).
+pub fn sea_on(sea: &[(NaiveDate, f32)], target: NaiveDate) -> Option<i32> {
+    sea.iter().find(|(d, _)| *d == target).or_else(|| sea.iter().filter(|(d, _)| *d <= target).last()).map(|(_, t)| t.round() as i32)
+}
+
 pub fn parse(json: &str) -> Result<Vec<Day>> {
     let r: Resp = serde_json::from_str(json).map_err(|e| anyhow!(tr!("Open-Meteo sent an answer that could not be read: {e}", "Antwort von Open-Meteo unverständlich: {e}")))?;
     let mut days = vec![];
@@ -271,6 +309,20 @@ mod tests {
             .map(|h| Hour { time: format!("{h:02}:00"), code: if (wet_from..wet_to).contains(&h) { 61 } else { 3 }, temp: 5.0, precip_prob: if (wet_from..wet_to).contains(&h) { 80 } else { 0 }, day: None })
             .collect();
         Day { date: NaiveDate::from_ymd_opt(2027, 1, 12).unwrap(), code, tmax: 6.0, tmin: 2.0, precip_prob: 80, precip_sum: 3.0, hours, sunrise: None, sunset: None }
+    }
+
+    #[test]
+    fn sea_temperature() {
+        let d = |s: &str| NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+        let sea = parse_sea(r#"{"latitude":39.4,"daily":{"time":["2026-12-21","2026-12-22","2026-12-23"],"sea_surface_temperature_max":[16.2,15.6,null]}}"#).unwrap();
+        assert_eq!(sea, vec![(d("2026-12-21"), 16.2), (d("2026-12-22"), 15.6)]);
+        assert_eq!(sea_on(&sea, d("2026-12-21")), Some(16));
+        // past the forecast: its last day
+        assert_eq!(sea_on(&sea, d("2027-01-04")), Some(16));
+        assert_eq!(sea_on(&sea, d("2026-12-20")), None);
+        // inland: all null
+        let inland = parse_sea(r#"{"daily":{"time":["2026-12-21"],"sea_surface_temperature_max":[null]}}"#).unwrap();
+        assert!(inland.is_empty());
     }
 
     #[test]

@@ -28,7 +28,7 @@ static REGULAR: &[u8] = include_bytes!("../fonts/FiraSans-Regular.ttf");
 static BOLD: &[u8] = include_bytes!("../fonts/FiraSans-Bold.ttf");
 
 /// Bump when the placeholder data or the drawing changes, so cached renders are redone.
-pub const VERSION: u32 = 18;
+pub const VERSION: u32 = 19;
 
 /// Where the information goes: a 640 px column of tiles beside a 4:3 photo. The one layout
 /// there is; whether a picture gets it at all is `layout_for`'s answer.
@@ -194,6 +194,8 @@ pub struct TripView {
     pub weather: Option<(Sky, String)>,
     /// Its ski resorts, as in `Weather::ski`.
     pub ski: Vec<(String, String)>,
+    /// Reminders due now: "Skipässe kaufen".
+    pub todo: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -392,6 +394,7 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
             when: trh!("in 13 days", "noch 13 Tage"),
             weather: Some((Sky::Snow, trh!("Sat 2 Jan: -8 to -2° snow", "Sa 2.1.: -8 bis -2° Schnee"))),
             ski: vec![("Sölden".to_string(), trh!("130 cm top · 20 cm base · 15 cm fresh · lifts 28/31", "130 cm Berg · 20 cm Tal · neu 15 cm · Lifte 28/31"))],
+            todo: vec![trh!("Buy ski passes online", "Skipässe online kaufen")],
         };
         let waste = WasteLine { soon: trh!("Today: General waste", "Heute: Restmüll"), rest: trh!("Paper Wed 7 Jan", "Papier Mi 7.1.") };
         Weather { sky: Sky::Rain, temp: 3, line: trh!("Rain from 14:00 · umbrella", "Regen ab 14 Uhr · Schirm"), hours, away: None, sun: Some(("8:12".into(), "16:30".into())), waste: Some(waste), ski: vec![], trip: Some(trip), battery: None }
@@ -824,7 +827,8 @@ pub fn render_overlay(w: &Weather, path: &Path, crop: Option<Crop>, fit: &str, d
             .map(|t| {
                 let head = pen.width(true, 28.0, &t.title) + pen.width(true, 28.0, &t.when) + 120.0;
                 let line = t.weather.as_ref().map(|(_, l)| pen.width(false, 26.0, l) + 100.0).unwrap_or(0.0);
-                head.max(line)
+                let todo = t.todo.iter().map(|l| pen.width(true, 26.0, l) + 100.0).fold(0.0_f32, f32::max);
+                head.max(line).max(todo)
             })
             .unwrap_or(0.0);
         let lw = (pen.width(false, 28.0, &w.line) + 48.0).max(ww).max(sw).max(trw);
@@ -979,6 +983,13 @@ fn weather_body(pen: &mut Pen, ink: &Inks, w: &Weather, ix: f32, iy: f32, iw: f3
         pen.text(true, 28.0, ix + iw - cw, y + 40.0, ink.blue, &t.when);
         pen.text_fit(true, 28.0, ix + 52.0, y + 40.0, iw - 52.0 - cw - 16.0, ink.black, &t.title);
         y += 52.0;
+        // due reminders: an empty red box, the text beside it
+        for line in &t.todo {
+            pen.rect((ix + 8.0) as i32, (y + 2.0) as i32, 26, 26, ink.red);
+            pen.rect((ix + 12.0) as i32, (y + 6.0) as i32, 18, 18, ink.white);
+            pen.text_fit(true, 26.0, ix + 52.0, y + 26.0, iw - 52.0, ink.black, line);
+            y += 40.0;
+        }
         if let Some((sky, line)) = &t.weather {
             pen.sky(*sky, (ix + 4.0) as i32, (y - 4.0) as i32, 34, ink);
             pen.text_fit(false, 26.0, ix + 52.0, y + 26.0, iw - 52.0, ink.black, line);
@@ -1001,7 +1012,7 @@ fn ski_row(pen: &mut Pen, ink: &Inks, ix: f32, y: f32, iw: f32, name: &str, line
 
 /// The height the holiday adds to the weather.
 fn trip_extra(t: &TripView) -> f32 {
-    52.0 + (if t.weather.is_some() { 40.0 } else { 0.0 }) + 80.0 * t.ski.len() as f32
+    52.0 + (if t.weather.is_some() { 40.0 } else { 0.0 }) + 40.0 * t.todo.len() as f32 + 80.0 * t.ski.len() as f32
 }
 
 /// The timetable tile: per child the name, the periods as coloured blocks (green as always,
@@ -1026,7 +1037,8 @@ struct Dense {
     homework: usize,
     /// The next hours under the weather.
     hours: bool,
-    /// The holiday in the weather tile: 2 with weather and snow there, 1 the countdown alone, 0 none.
+    /// The holiday in the weather tile: 2 with weather and snow there, 1 the countdown and the
+    /// due reminders, 0 none.
     trip: u8,
 }
 

@@ -75,6 +75,11 @@ pub fn trip_key(t: &Trip) -> String {
     format!("trip-{}", short_hash(&format!("{:.3},{:.3}", t.lat, t.lon)))
 }
 
+/// The sea temperature at a trip's place (empty inland).
+pub fn sea_key(t: &Trip) -> String {
+    format!("trip-sea-{}", short_hash(&format!("{:.3},{:.3}", t.lat, t.lon)))
+}
+
 pub fn kid_key(k: &UntisKid) -> String {
     short_hash(&format!("{}|{}|{}", k.server.trim(), k.school.trim(), k.user.trim()))
 }
@@ -161,6 +166,12 @@ pub fn refresh(db: &Db, s: &Settings, tz: Tz, force: bool) {
             let r = weather::fetch(t.lat, t.lon, &s.schedule.timezone, "", TRIP_DAYS);
             let place = t.title();
             note(db, WEATHER, &trip_key(t), &trh!("Weather {place}", "Wetter {place}"), r.and_then(|d| Ok(serde_json::to_string(&d)?)));
+        }
+        // the water there, for a holiday by the sea (inland the answer is empty)
+        if t.located() && stale(db, WEATHER, &sea_key(t), TRIP_TTL, force) {
+            let r = weather::fetch_sea(t.lat, t.lon, &s.schedule.timezone, TRIP_DAYS);
+            let place = t.title();
+            note(db, WEATHER, &sea_key(t), &trh!("Water temperature {place}", "Wassertemperatur {place}"), r.and_then(|d| Ok(serde_json::to_string(&d)?)));
         }
         for r in t.ski.iter().filter(|r| !r.url.trim().is_empty()) {
             if stale(db, WEATHER, &ski_key(&r.url), WEATHER_TTL, force) {
@@ -278,6 +289,13 @@ pub fn status(db: &Db, s: &Settings, tz: Tz) -> Vec<SourceStatus> {
             let sum = v.as_ref().map(|v| format!("{} · {}", v.when, v.weather.as_ref().map(|w| w.1.as_str()).unwrap_or(""))).unwrap_or_default();
             let title = t.title();
             out.push(row(WEATHER, trip_key(t), tr_in!(l, "Holiday · {title}", "Urlaub · {title}"), sum));
+            // the water only by the sea, or when its fetch failed
+            let sea: Vec<(NaiveDate, f32)> = parsed(db, WEATHER, &sea_key(t)).unwrap_or_default();
+            let failed = db.cache_get(WEATHER, &sea_key(t)).is_some_and(|r| r.error.is_some());
+            if !sea.is_empty() || failed {
+                let sum = weather::sea_on(&sea, today).map(|w| tr_in!(l, "water today {w}°", "Wasser heute {w}°")).unwrap_or_default();
+                out.push(row(WEATHER, sea_key(t), tr_in!(l, "Water temperature · {title}", "Wassertemperatur · {title}"), sum));
+            }
         }
         for r in t.ski.iter().filter(|r| !r.url.trim().is_empty() && !s.info.ski.iter().any(|g| g.url == r.url)) {
             let snow: Option<ski::Snow> = parsed(db, WEATHER, &ski_key(&r.url));
@@ -348,7 +366,19 @@ pub fn trip_view_in(db: &Db, s: &Settings, date: NaiveDate, l: Lang) -> Option<i
         .filter(|r| !r.url.trim().is_empty())
         .filter_map(|r| parsed::<ski::Snow>(db, WEATHER, &ski_key(&r.url)).and_then(|x| x.line(l)).map(|line| (r.short(), line)))
         .collect();
-    Some(trip_view_of(&t.title(), from, to, date, &days, ski, l))
+    let mut v = trip_view_of(&t.title(), from, to, date, &days, ski, l);
+    // by the sea the water goes with the weather there: "Sa 2.1.: 18 bis 24° sonnig · Wasser 22°"
+    // (for the day the line is about: the first day, or today when the forecast falls short)
+    let target = if from <= date { date } else { from };
+    let target = if days.iter().any(|d| d.date == target) { target } else { date };
+    if let Some((_, line)) = v.weather.as_mut() {
+        let sea: Vec<(NaiveDate, f32)> = if t.located() { parsed(db, WEATHER, &sea_key(t)).unwrap_or_default() } else { vec![] };
+        if let Some(w) = weather::sea_on(&sea, target) {
+            line.push_str(&tr_in!(l, " · water {w}°", " · Wasser {w}°"));
+        }
+    }
+    v.todo = t.due_reminders(date);
+    Some(v)
 }
 
 /// From this many days before a trip its weather and snow show; before that the countdown alone.
@@ -397,9 +427,9 @@ pub fn trip_view_of(title: &str, from: NaiveDate, to: NaiveDate, date: NaiveDate
     // far ahead only the countdown: weather and snow there say nothing yet, and the snow line
     // looked like a resort of its own
     if !under_way && ahead > TRIP_DETAIL_DAYS {
-        return info::TripView { title: title.to_string(), when, weather: None, ski: vec![] };
+        return info::TripView { title: title.to_string(), when, weather: None, ski: vec![], todo: vec![] };
     }
-    info::TripView { title: title.to_string(), when, weather, ski }
+    info::TripView { title: title.to_string(), when, weather, ski, todo: vec![] }
 }
 
 /// The second place's day in one line, when one is set and its forecast is there.
@@ -929,6 +959,27 @@ mod trip_tests {
         // seven weeks ahead: the countdown alone, no weather, no snow
         let v = trip_view_of("Ski", d("2027-02-06"), d("2027-02-13"), d("2026-12-21"), &[day("2026-12-21", 71, -3.0, 0.0)], vec![("Bellecombe".into(), "120 cm Berg".into())], Lang::De);
         assert_eq!((v.when.as_str(), v.weather.is_none(), v.ski.is_empty()), ("noch 47 Tage", true, true));
+    }
+
+    #[test]
+    fn reminders_show_from_their_day_until_the_first_day() {
+        use crate::settings::Reminder;
+        let r = |text: &str, days: i64, done: bool| Reminder { text: text.into(), days, done };
+        let mut t = trip("Ski", "2027-01-09", "2027-01-16");
+        t.reminders = vec![r("Skipässe kaufen", 7, false), r("Vignette", 30, false), r("Winterreifen", 30, true), r("  ", 3, false), r("Packen", 0, false)];
+        assert_eq!(t.due_reminders(d("2026-12-09")), Vec::<String>::new());
+        assert_eq!(t.due_reminders(d("2026-12-10")), vec!["Vignette"]);
+        assert_eq!(t.due_reminders(d("2027-01-02")), vec!["Skipässe kaufen", "Vignette"]);
+        assert_eq!(t.due_reminders(d("2027-01-09")), vec!["Skipässe kaufen", "Vignette", "Packen"]);
+        assert!(t.due_reminders(d("2027-01-10")).is_empty());
+        // absurd numbers do not overflow: a year at most
+        t.reminders = vec![r("x", i64::MAX, false), r("y", -5, false)];
+        assert_eq!(t.due_reminders(d("2026-01-09")), vec!["x"]);
+        assert!(t.due_reminders(d("2026-01-08")).is_empty());
+        assert_eq!(t.due_reminders(d("2027-01-09")), vec!["x", "y"]);
+        // stored before reminders existed
+        let old: Trip = serde_json::from_str(r#"{"name":"x","from":"2027-01-02","to":"2027-01-09"}"#).unwrap();
+        assert!(old.reminders.is_empty());
     }
 }
 
