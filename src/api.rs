@@ -1186,3 +1186,83 @@ pub async fn frame_cert_delete(State(st): State<Shared>) -> R {
     blocking(move || crate::tizen::clear_certificates(&st.db)).await??;
     Ok(Json(json!({"ok": true})).into_response())
 }
+
+// -- Samsung certificate without Tizen Studio (see samsung.rs) ---------------------------------
+
+/// The frame's DUID over sdb: first at the frames we know, then anywhere in our /24.
+pub async fn frame_duid(State(st): State<Shared>) -> R {
+    let v = blocking(move || {
+        let known: Vec<std::net::IpAddr> = st.db.devices().iter().filter_map(|d| d.ip.as_deref()?.parse().ok()).collect();
+        let own = local_ip().and_then(|i| i.parse().ok());
+        crate::samsung::find_duid(&known, own)
+    })
+    .await?
+    .map_err(|e| bad(&format!("{e:#}")))?;
+    Ok(Json(json!({"ip": v.0.to_string(), "duid": v.1})).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct SamsungStart {
+    duids: Vec<String>,
+    origin: String,
+}
+
+pub async fn samsung_start(Json(b): Json<SamsungStart>) -> R {
+    let duids: Vec<String> = b.duids.iter().map(|d| d.trim().to_string()).filter(|d| !d.is_empty()).collect();
+    if duids.is_empty() || duids.iter().any(|d| d.len() < 8 || d.len() > 64 || !d.chars().all(|c| c.is_ascii_alphanumeric())) {
+        return Err(bad("Die Geräte-ID (DUID) besteht aus 8 bis 64 Buchstaben und Ziffern."));
+    }
+    crate::samsung::helper_ps1(&b.origin, "x").map_err(|_| bad("Ungültige Adresse der Web-App"))?;
+    let code = crate::samsung::start(duids, b.origin.clone());
+    let o = &b.origin;
+    Ok(Json(json!({
+        "windows": format!("powershell -NoProfile -Command \"irm '{o}/frame-cert/helper.ps1?c={code}' | iex\""),
+        "unix": format!("curl -fsS '{o}/frame-cert/helper.pl?c={code}' | perl"),
+        "login_url": crate::samsung::LOGIN_URL,
+    }))
+    .into_response())
+}
+
+#[derive(Deserialize)]
+pub struct CodeQuery {
+    c: String,
+}
+
+pub async fn samsung_helper(Path(file): Path<String>, Query(q): Query<CodeQuery>) -> R {
+    let origin = crate::samsung::origin_for(&q.c).ok_or_else(not_found)?;
+    let text = match file.as_str() {
+        "helper.ps1" => crate::samsung::helper_ps1(&origin, &q.c),
+        "helper.pl" => crate::samsung::helper_pl(&origin, &q.c),
+        _ => return Err(not_found()),
+    }
+    .map_err(|e| bad(&e.to_string()))?;
+    Ok(([("content-type", "text/plain; charset=utf-8"), ("cache-control", "no-store")], text).into_response())
+}
+
+fn cert_page(ok: bool, msg: &str) -> Response {
+    let (title, back) = if ok { ("Zertifikat da", "<script>setTimeout(()=>location.href='/#/app',2500)</script>") } else { ("Das hat nicht geklappt", "") };
+    let html = format!(
+        "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>rahmen</title><body style='font-family:system-ui,sans-serif;max-width:36em;margin:3em auto;padding:0 1em'><h1>{title}</h1><p>{}</p><p><a href='/#/app'>Zurück zur Rahmen-App</a></p>{back}",
+        msg.replace('&', "&amp;").replace('<', "&lt;")
+    );
+    ([("content-type", "text/html; charset=utf-8")], html).into_response()
+}
+
+/// The browser posts Samsung's sign-in answer here (via the helper's page).
+pub async fn samsung_finish(State(st): State<Shared>, axum::Form(f): axum::Form<std::collections::HashMap<String, String>>) -> Response {
+    let code = f.get("c").cloned().unwrap_or_default();
+    let raw = f.get("raw").cloned().unwrap_or_default();
+    let r = blocking(move || -> anyhow::Result<Value> {
+        let (a, d) = crate::samsung::finish(&code, &raw)?;
+        crate::tizen::set_certificates(&st.db, &st.paths, server_url(st.port).as_deref(), a, d)
+    })
+    .await;
+    match r {
+        Ok(Ok(v)) => {
+            let ver = v["package"]["version"].as_str().unwrap_or("?").to_string();
+            cert_page(true, &format!("Samsung hat das Zertifikat ausgestellt. Die Rahmen-App {ver} ist gebaut und signiert; der Rahmen holt sie beim nächsten Aufwachen."))
+        }
+        Ok(Err(e)) => cert_page(false, &format!("{e:#}")),
+        Err(e) => cert_page(false, &e.1),
+    }
+}

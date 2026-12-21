@@ -684,6 +684,25 @@ routes.app = async () => {
   const [st, fa] = await Promise.all([api('/api/state'), api('/api/frame-app')]);
   const c = fa.certificate;
   const url = fa.server_url || st.server_url;
+  const serverIp = (url || '').replace(/^https?:\/\//, '').replace(/:\d+$/, '');
+  const samsungBody = `
+      <p class="small">Samsung stellt das Zertifikat für deinen Rahmen aus; du brauchst nur ein kostenloses Samsung-Konto. Mach das am Computer (Windows oder Mac), nicht am Handy.</p>
+      <h3 class="small">1. Geräte-ID des Rahmens</h3>
+      <p class="small muted">Am Rahmen den Entwicklermodus einschalten und als IP-Adresse des Entwicklungsrechners <code>${esc(serverIp || 'die Adresse dieses Servers')}</code> eintragen. Dann den Rahmen kurz wecken und hier tippen:</p>
+      <div class="spread"><input type="text" id="duid" placeholder="z. B. ABCDEF1234567" autocomplete="off" spellcheck="false"><button id="duid-get">Vom Rahmen holen</button></div>
+      <h3 class="small">2. Bei Samsung anmelden</h3>
+      <button class="primary" id="sam-start">Weiter</button>
+      <div id="sam-steps"></div>`;
+  const uploadBody = `
+      <p class="small">Hast du schon ein Samsung-Zertifikat aus Tizen Studio: die Dateien <b>author.p12</b> und <b>distributor.p12</b> (Stufe Partner, mit der Geräte-ID des Rahmens) und das Passwort dazu.</p>
+      <form id="cert-form">
+        <label class="field">author.p12<input type="file" name="author" accept=".p12" required></label>
+        <label class="field">distributor.p12<input type="file" name="distributor" accept=".p12" required></label>
+        <label class="field">Passwort<input type="password" name="password" autocomplete="off"></label>
+        <label class="field">Passwort für distributor.p12, falls anders<input type="password" name="password2" autocomplete="off"></label>
+        <button class="primary" type="submit">Hochladen und App bauen</button>
+      </form>
+      <p class="small muted">Das Passwort wird nicht gespeichert, nur der Schlüssel. Er bleibt auf diesem Server.</p>`;
   const certCard = c ? `
     <section class="card">
       <h2>Samsung-Zertifikat</h2>
@@ -693,19 +712,13 @@ routes.app = async () => {
       ${c.distributor.samsung ? '' : '<div class="warn">Das ist kein Samsung-Zertifikat. Ein Tizen-Zertifikat reicht für den Rahmen nicht.</div>'}
       <p class="small muted">Der Server baut und signiert die App selbst, auch nach jedem Update von rahmen.</p>
       <button id="cert-del">Zertifikat entfernen</button>
-    </section>` : `
+    </section>
+    <details class="card"><summary>Neues Zertifikat von Samsung holen</summary>${samsungBody}</details>
+    <details class="card"><summary>Anderes Zertifikat hochladen</summary>${uploadBody}</details>` : `
     <section class="card">
-      <h2>Samsung-Zertifikat hochladen</h2>
-      <p class="small">Damit baut der Server die Rahmen-App selbst. Du brauchst die beiden Dateien <b>author.p12</b> und <b>distributor.p12</b> deines Samsung-Zertifikats (Stufe Partner, mit der Geräte-ID des Rahmens) und das Passwort dazu.</p>
-      <form id="cert-form">
-        <label class="field">author.p12<input type="file" name="author" accept=".p12" required></label>
-        <label class="field">distributor.p12<input type="file" name="distributor" accept=".p12" required></label>
-        <label class="field">Passwort<input type="password" name="password" autocomplete="off"></label>
-        <label class="field">Passwort für distributor.p12, falls anders<input type="password" name="password2" autocomplete="off"></label>
-        <button class="primary" type="submit">Hochladen und App bauen</button>
-      </form>
-      <p class="small muted">Das Passwort wird nicht gespeichert, nur der Schlüssel. Er bleibt auf diesem Server.</p>
-    </section>`;
+      <h2>Zertifikat von Samsung holen</h2>${samsungBody}
+    </section>
+    <details class="card"><summary>Vorhandenes Zertifikat hochladen</summary>${uploadBody}</details>`;
   view.innerHTML = `<div class="spread"><a href="#/einstellungen" class="btn">‹ Einstellungen</a></div><h1>Rahmen-App</h1>
     <section class="card">
       ${fa.package ? `<p>Bereit: Version <b>${esc(fa.package.version)}</b>. Der Rahmen holt sie beim nächsten Aufwachen.</p>` : '<p class="muted">Noch keine App bereit.</p>'}
@@ -731,6 +744,25 @@ routes.app = async () => {
       toast(r.package ? `App ${r.package.version} gebaut und signiert.` : 'Zertifikat gespeichert.');
       routes.app();
     } catch (err) { fail(err); btn.disabled = false; btn.textContent = 'Hochladen und App bauen'; }
+  };
+  $('#duid-get').onclick = async (e) => {
+    const b = e.target; b.disabled = true; b.textContent = 'Suche den Rahmen …';
+    try { const r = await api('/api/frame-app/duid', { method: 'POST' }); $('#duid').value = r.duid; toast(`Geräte-ID vom Rahmen ${r.ip} geholt.`); }
+    catch (err) { fail(new Error(`${err.message}. Ist der Entwicklermodus mit ${serverIp} an und der Rahmen wach?`)); }
+    b.disabled = false; b.textContent = 'Vom Rahmen holen';
+  };
+  $('#sam-start').onclick = async () => {
+    const duid = $('#duid').value.trim();
+    if (!duid) { fail(new Error('Erst die Geräte-ID eintragen oder vom Rahmen holen.')); return; }
+    try {
+      const r = await api('/api/frame-app/samsung', { method: 'POST', json: { duids: [duid], origin: location.origin } });
+      const win = /Win/.test(navigator.platform || navigator.userAgent);
+      const cmdRow = (label, how, cmd) => `<p class="small"><b>${label}:</b> ${how}</p><input type="text" class="cmd" readonly value="${esc(cmd)}">`;
+      const rows = [cmdRow('Windows', '<kbd>Windows</kbd>+<kbd>R</kbd> drücken, diese Zeile einfügen, Enter', r.windows), cmdRow('Mac', 'Programm „Terminal“ öffnen, diese Zeile einfügen, Enter', r.unix)];
+      $('#sam-steps').innerHTML = `${(win ? rows : rows.reverse()).join('')}
+        <p class="small">Der Browser öffnet die Anmeldung bei Samsung. Danach holt der Server das Zertifikat und baut die App; du landest wieder hier. Die Zeile gilt 30 Minuten.</p>`;
+      document.querySelectorAll('#sam-steps .cmd').forEach((i) => { i.onfocus = () => { i.select(); try { navigator.clipboard.writeText(i.value); toast('Kopiert.'); } catch (_) {} }; });
+    } catch (err) { fail(err); }
   };
   const del = $('#cert-del');
   if (del) del.onclick = async () => {

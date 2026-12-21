@@ -68,6 +68,16 @@ impl Signer {
         self.certs_der().into_iter().next().unwrap_or_default()
     }
 
+    /// From a PKCS#8 key and its chain (leaf first, DER).
+    pub fn from_parts(key_pkcs8: &[u8], certs: Vec<Vec<u8>>) -> Result<Signer> {
+        let key = RsaPrivateKey::from_pkcs8_der(key_pkcs8).map_err(|e| anyhow!("Schlüssel unlesbar: {e}"))?;
+        let pubkey = key.to_public_key().to_pkcs1_der().map_err(|e| anyhow!("{e}"))?;
+        if !certs.first().is_some_and(|c| contains(c, pubkey.as_bytes())) {
+            bail!("Das Zertifikat passt nicht zum Schlüssel");
+        }
+        Ok(Signer { key: B64.encode(key_pkcs8), certs: certs.iter().map(|c| B64.encode(c)).collect() })
+    }
+
     /// Reads a .p12 from Tizen Studio's certificate manager (legacy PKCS#12 or PBES2/AES).
     pub fn from_p12(der: &[u8], password: &str) -> Result<Signer> {
         let (keys, certs) = p12_contents(der, password)?;

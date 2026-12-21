@@ -157,3 +157,5 @@ body.locked .tabs { display: none; }
 
 details.card summary { cursor: pointer; font-weight: 600; }
 details.card[open] summary { margin-bottom: 8px; }
+.cmd { width: 100%; font-family: ui-monospace, monospace; font-size: 12px; }
+h3.small { margin: 12px 0 4px; }

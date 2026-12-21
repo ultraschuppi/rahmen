@@ -61,12 +61,15 @@ seine App installiert hat. Ändert sie sich, verliert er seine Verbindung.
 Samsung will die App mit einem Zertifikat signiert haben, das zum Rahmen gehört. Die App selbst
 baut und signiert rahmen; du brauchst nur das Zertifikat.
 
-1. Am Rahmen den **Entwicklermodus** einschalten und die **DUID** des Rahmens ablesen.
-2. Ein **Samsung-TV-Zertifikat** auf **Partner**-Stufe für diese DUID anlegen. Bisher geht das nur mit
-   dem *Certificate Manager* aus Tizen Studio (mit *Samsung Certificate Extension*, kostenloses
-   Samsung-Konto). Du bekommst einen Ordner mit `author.p12` und `distributor.p12`.
-3. In der Web-App unter **Einstellungen › Rahmen-App** beide Dateien und das Passwort hochladen.
-   Der Server baut daraus die App, mit seiner eigenen Adresse, und baut sie nach jedem Update neu.
+1. Am Rahmen den **Entwicklermodus** einschalten und als IP-Adresse des Entwicklungsrechners die
+   Adresse des Pi eintragen.
+2. Am Computer (Windows oder Mac) in der Web-App **Einstellungen › Rahmen-App** öffnen, den Rahmen
+   kurz wecken und **Vom Rahmen holen** tippen: der Server liest die Geräte-ID (DUID) selbst aus.
+3. **Weiter** und die angezeigte Zeile einfügen (Windows: Windows+R; Mac: Terminal). Der Browser
+   öffnet die Anmeldung bei Samsung (kostenloses Konto). Danach holt der Server das Zertifikat bei
+   Samsung, baut die App mit seiner eigenen Adresse und signiert sie, auch nach jedem Update neu.
+   Ein vorhandenes Zertifikat aus Tizen Studio (author.p12, distributor.p12) lässt sich dort auch
+   hochladen.
 4. Am Rahmen in der E-Paper-App als Inhaltsquelle **Benutzerdefiniert** wählen und
    `http://<pi-adresse>:8765/install` eintragen.
 5. Der Rahmen startet neu, installiert die App und meldet sich. In der Web-App erscheint

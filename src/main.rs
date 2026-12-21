@@ -15,6 +15,7 @@ mod render;
 mod sched;
 mod settings;
 mod sources;
+mod samsung;
 mod tizen;
 mod update;
 
@@ -124,6 +125,8 @@ pub fn app(state: Shared) -> Router {
         .route("/api/pairing-code", post(api::pairing_code))
         .route("/api/package", post(api::package_upload))
         .route("/api/frame-app", get(api::frame_app))
+        .route("/api/frame-app/duid", post(api::frame_duid))
+        .route("/api/frame-app/samsung", post(api::samsung_start))
         .route("/api/frame-app/certificate", post(api::frame_cert_upload).delete(api::frame_cert_delete))
         .route("/api/log", get(api::log))
         .route("/api/update", get(api::update_check).post(api::update_apply))
@@ -144,6 +147,8 @@ pub fn app(state: Shared) -> Router {
 
     // open to everyone: the page itself and signing in
     let public = Router::new()
+        .route("/frame-cert/samsung", post(api::samsung_finish))
+        .route("/frame-cert/{file}", get(api::samsung_helper))
         .route("/api/auth", get(auth::status))
         .route("/api/auth/setup", post(auth::setup))
         .route("/api/auth/login", post(auth::login))
