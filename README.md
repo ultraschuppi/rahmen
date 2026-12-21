@@ -80,17 +80,42 @@ Ways that work:
 
 - **Any Linux computer with systemd** (mini PC, old laptop, home server, a VM): the install script
   above works as on a Pi.
-- **A NAS** (Synology, QNAP, TrueNAS, Unraid, …): with a container manager, run the matching program
-  file in a minimal container with **host networking**, the data folder on a share, and the
-  container set to restart always. Host networking matters: in a bridged network rahmen sees only
+- **A NAS or a Linux computer with Docker** (Synology Container Manager, QNAP Container Station,
+  TrueNAS, Unraid, …): use the image `ghcr.io/ultraschuppi/rahmen` (amd64, arm64, armv7, armv6),
+  with **host networking**, the data folder on a share, and restart set to always:
+
+  ```sh
+  docker run -d --name rahmen --network host --restart unless-stopped \
+    -v /volume1/docker/rahmen:/data ghcr.io/ultraschuppi/rahmen:latest
+  ```
+
+  or in a `compose.yaml`:
+
+  ```yaml
+  services:
+    rahmen:
+      image: ghcr.io/ultraschuppi/rahmen:latest
+      network_mode: host
+      restart: unless-stopped
+      volumes:
+        - /volume1/docker/rahmen:/data
+  ```
+
+  The container runs as user 1000: make the data folder writable for it
+  (`sudo chown 1000:1000 /volume1/docker/rahmen`), or add `--user` with the folder's owner
+  (`user: "1026:100"` in compose). Host networking matters: in a bridged network rahmen sees only
   the container's address, so it cannot find the frame or suggest its own address, and every
-  visitor looks like one from the home network. Without containers, start the program at boot with the
-  NAS's task scheduler, e.g. `RAHMEN_DATA=/volume1/rahmen /volume1/rahmen/rahmen-linux-x86_64`.
+  visitor looks like one from the home network. Updates: pull the new image and recreate the
+  container (`docker compose pull && docker compose up -d`); the update button in the web app says
+  so instead of updating. (Docker Desktop on Windows and Mac has no real host networking; use it
+  there only to try things out.)
+- **A NAS without containers:** start the program file at boot with the NAS's task scheduler, e.g.
+  `RAHMEN_DATA=/volume1/rahmen /volume1/rahmen/rahmen-linux-x86_64`.
 - **Windows or a Mac that stays on:** works for trying it out (`rahmen.exe` built with cargo listens
   on port 8765, allow it in the firewall). For everyday use, something that does not sleep is better.
 
-Without systemd, **Update now** in the web app replaces the program file and exits; whatever started
-rahmen (container restart policy, task scheduler) has to start it again. Settings › Frame app shows
+Without systemd and outside a container, **Update now** in the web app replaces the program file
+and exits; whatever started rahmen (e.g. the task scheduler) has to start it again. Settings › Frame app shows
 the address the frame should use; check it once after moving to another computer.
 
 ## 2. Set up the frame (once)

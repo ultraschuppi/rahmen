@@ -68,6 +68,13 @@ fn download(url: &str, limit: u64) -> Result<Vec<u8>> {
 
 /// Why this program can't replace itself, if it can't.
 pub fn cannot_apply() -> Option<String> {
+    // the container image sets this: there the image is updated, not the program inside it
+    if std::env::var_os("RAHMEN_CONTAINER").is_some() {
+        return Some(tr!(
+            "rahmen runs in a container: pull the new image (ghcr.io/ultraschuppi/rahmen:latest) and recreate the container.",
+            "rahmen läuft in einem Container: das neue Image laden (ghcr.io/ultraschuppi/rahmen:latest) und den Container neu erstellen."
+        ));
+    }
     if ASSET.is_none() {
         return Some(tr!("This program was built by hand; update it by hand, too.", "Dieses Programm ist selbst gebaut; Updates dann von Hand."));
     }
