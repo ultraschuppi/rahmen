@@ -352,9 +352,15 @@ function occasionSheet(o, isNew = !o) {
 // -- Bilder -----------------------------------------------------------------------
 routes.bilder = async (_arg, params) => {
   const v = params.get('view') || 'all';
+  // back from sharing on the phone: say what happened, and keep saying it (a toast is easy to miss)
+  let shareNote = '';
   if (params.get('added')) {
     const n = Number(params.get('added')), x = Number(params.get('existing') || 0), e = Number(params.get('errors') || 0);
-    toast(uploadSummary(n, x, e));
+    const text = !n && x && !e
+      ? t(`Already there: ${x === 1 ? 'this picture is' : 'these pictures are'} in the library already.`, `Schon da: ${x === 1 ? 'dieses Bild ist' : 'diese Bilder sind'} bereits in der Sammlung.`)
+      : !n && !x && !e ? t('Nothing arrived: the share contained no picture.', 'Nichts angekommen: im Teilen war kein Bild.')
+      : uploadSummary(n, x, e);
+    shareNote = `<p class="${e || (!n && !x) ? 'warn' : 'hint'}">${text}</p>`;
     history.replaceState(null, '', '#/bilder');
   }
   const { photos } = await api('/api/photos?view=' + v);
@@ -369,6 +375,7 @@ routes.bilder = async (_arg, params) => {
   view.innerHTML = `
     <div class="spread"><h1>${t('Pictures', 'Bilder')}</h1><button class="primary" id="add">${t('＋ Add', '＋ Hinzufügen')}</button></div>
     <p class="small muted drop-hint">${t('Or just drag pictures onto this page, as many as you like.', 'Oder Bilder einfach auf diese Seite ziehen, gern viele auf einmal.')}</p>
+    ${shareNote}
     <div class="chips">${chips}</div>
     ${waiting ? `<a class="hint spread" href="#/ausschnitte"><span>${t(`${nPics(waiting)} waiting for cutouts`, `${waiting} ${waiting === 1 ? 'Bild wartet' : 'Bilder warten'} auf Ausschnitte`)}</span><b>${t('Choose ›', 'Auswählen ›')}</b></a>` : ''}
     ${photos.length ? `<p class="small muted">${nPics(photos.length)}</p>` : `<p class="hint">${empty}</p>`}

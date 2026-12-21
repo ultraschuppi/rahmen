@@ -257,17 +257,18 @@ pub async fn photo(State(st): State<Shared>, Path(id): Path<i64>) -> R {
     Ok(Json(v).into_response())
 }
 
-pub async fn upload(State(st): State<Shared>, mut mp: Multipart) -> R {
-    let (added, existing, errors) = receive(&st, &mut mp).await?;
+pub async fn upload(State(st): State<Shared>, who: Option<axum::Extension<crate::auth::Who>>, mut mp: Multipart) -> R {
+    let (added, existing, errors) = receive(&st, &mut mp, who.map(|w| w.0 .0)).await?;
     Ok(Json(json!({ "added": added, "existing": existing, "errors": errors })).into_response())
 }
 
 /// Reads every file from a multipart form and adds it. Returns (ids added, ids already there, error messages).
-async fn receive(st: &Shared, mp: &mut Multipart) -> Result<(Vec<i64>, Vec<i64>, Vec<String>), ApiError> {
+/// `who` (the passkey's name) stands in when the form names nobody, as with Android sharing.
+async fn receive(st: &Shared, mp: &mut Multipart, who: Option<String>) -> Result<(Vec<i64>, Vec<i64>, Vec<String>), ApiError> {
     let mut added = vec![];
     let mut existing = vec![];
     let mut errors = vec![];
-    let mut by: Option<String> = None;
+    let mut by: Option<String> = who;
     while let Some(field) = mp.next_field().await.map_err(|e| bad(&e.to_string()))? {
         if field.name() == Some("by") {
             by = field.text().await.ok().filter(|s| !s.is_empty());
@@ -306,8 +307,8 @@ async fn receive(st: &Shared, mp: &mut Multipart) -> Result<(Vec<i64>, Vec<i64>,
 }
 
 /// Android share target: "Teilen → Bilderrahmen" in Google Fotos posts here.
-pub async fn share(State(st): State<Shared>, mut mp: Multipart) -> Result<Redirect, ApiError> {
-    let (added, existing, errors) = receive(&st, &mut mp).await?;
+pub async fn share(State(st): State<Shared>, who: Option<axum::Extension<crate::auth::Who>>, mut mp: Multipart) -> Result<Redirect, ApiError> {
+    let (added, existing, errors) = receive(&st, &mut mp, who.map(|w| w.0 .0)).await?;
     if !added.is_empty() {
         // straight to the cutout suggestions for the new pictures
         let ids: Vec<String> = added.iter().map(|i| i.to_string()).collect();

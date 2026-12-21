@@ -31,6 +31,24 @@ impl std::error::Error for RpcError {}
 const BAD_LOGIN: i64 = -8504;
 
 /// The name of an interface `Session::periods` reports ("JSON-RPC", "app", "web", "REST").
+/// A connection error, with a hint when WebUntis itself turned the connection away (no
+/// connection, TLS handshake cut off, timeout): that is an outage or a block at Untis, the
+/// login is not the problem then.
+fn net(e: &ureq::Error) -> String {
+    let transport = matches!(
+        e,
+        ureq::Error::Io(_) | ureq::Error::Timeout(_) | ureq::Error::HostNotFound | ureq::Error::ConnectionFailed
+    ) || e.to_string().to_lowercase().contains("tls");
+    if transport {
+        tr!(
+            "{e}. WebUntis is not reachable from this server right now (outage or block at Untis, see status.untis.com); your login is not the problem. Try again later.",
+            "{e}. WebUntis ist von diesem Server aus gerade nicht erreichbar (Störung oder Sperre bei Untis, siehe status.untis.com); an den Zugangsdaten liegt es nicht. Später noch einmal versuchen."
+        )
+    } else {
+        e.to_string()
+    }
+}
+
 fn via_name(via: &str) -> String {
     match via {
         "app" => tr!("app interface", "App-Schnittstelle"),
@@ -86,7 +104,7 @@ pub fn search_schools(name: &str) -> Result<Vec<School>> {
         .post("https://mobile.webuntis.com/ms/schoolquery2")
         .header("Content-Type", "application/json")
         .send_json(&body)
-        .map_err(|e| anyhow!(tr!("School search unreachable: {e}", "Schulsuche nicht erreichbar: {e}")))?;
+        .map_err(|e| { let e = net(&e); anyhow!(tr!("School search unreachable: {e}", "Schulsuche nicht erreichbar: {e}")) })?;
     let v: Value = resp.into_body().read_json().map_err(|e| anyhow!(tr!("School search: answer could not be read: {e}", "Schulsuche: Antwort unverständlich: {e}")))?;
     if let Some(err) = v.get("error") {
         let code = err.get("code").and_then(|c| c.as_i64()).unwrap_or(0);
@@ -243,7 +261,7 @@ fn web_login(host: &str, school: &str, user: &str, password: &str) -> Result<Str
         .post(&url)
         .header("Accept", "application/json")
         .send_form([("school", school), ("j_username", user), ("j_password", password), ("token", "")])
-        .map_err(|e| anyhow!(tr!("Web login: {e}", "Web-Login: {e}")))?;
+        .map_err(|e| { let e = net(&e); anyhow!(tr!("Web login: {e}", "Web-Login: {e}")) })?;
     let status = resp.status().as_u16();
     let cookie = cookie_header(&resp);
     let body = resp.into_body().read_to_string().unwrap_or_default();
@@ -292,7 +310,7 @@ fn rpc(host: &str, school: &str, cookie: &str, method: &str, params: Value) -> R
     if !cookie.is_empty() {
         req = req.header("Cookie", cookie);
     }
-    let resp = req.send_json(&body).map_err(|e| anyhow!(tr!("{host} unreachable: {e}", "{host} nicht erreichbar: {e}")))?;
+    let resp = req.send_json(&body).map_err(|e| { let e = net(&e); anyhow!(tr!("{host} unreachable: {e}", "{host} nicht erreichbar: {e}")) })?;
     let v: Value = resp.into_body().read_json().map_err(|e| anyhow!(tr!("Could not read the answer from {host}: {e}", "Antwort von {host} unverständlich: {e}")))?;
     if let Some(err) = v.get("error") {
         let code = err.get("code").and_then(|c| c.as_i64()).unwrap_or(0);
@@ -410,7 +428,7 @@ impl Session {
         if let Some(t) = &self.tenant {
             req = req.header("Tenant-Id", t);
         }
-        let resp = req.call().map_err(|e| anyhow!("{e}"))?;
+        let resp = req.call().map_err(|e| anyhow!("{}", net(&e)))?;
         let status = resp.status().as_u16();
         if !(200..300).contains(&status) {
             // WebUntis says why in a small JSON body
@@ -918,7 +936,7 @@ pub struct Mobile {
 fn rpc_intern(host: &str, school: &str, method: &str, params: Value) -> Result<Value> {
     let url = rpc_url(host, school).replace("jsonrpc.do", "jsonrpc_intern.do");
     let body = json!({ "id": "rahmen", "method": method, "params": [params], "jsonrpc": "2.0" });
-    let resp = super::agent().post(&url).header("Content-Type", "application/json").send_json(&body).map_err(|e| anyhow!(tr!("{host} unreachable: {e}", "{host} nicht erreichbar: {e}")))?;
+    let resp = super::agent().post(&url).header("Content-Type", "application/json").send_json(&body).map_err(|e| { let e = net(&e); anyhow!(tr!("{host} unreachable: {e}", "{host} nicht erreichbar: {e}")) })?;
     let v: Value = resp.into_body().read_json().map_err(|e| anyhow!(tr!("Could not read the answer from {host}: {e}", "Antwort von {host} unverständlich: {e}")))?;
     if let Some(err) = v.get("error") {
         let code = err.get("code").and_then(|c| c.as_i64()).unwrap_or(0);

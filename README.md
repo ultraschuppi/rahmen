@@ -41,14 +41,17 @@ The script downloads the right build, checks it, sets up the service and prints 
 in a browser, for example `http://raspberrypi.local:8765`. The first time you open it, you set the
 household password.
 
-**Give the Pi a fixed IP address in your router.** The frame remembers the address it installed its
-app from; if it changes, the frame loses its connection.
+The frame keeps using the address you install its app from (step 2). A name such as
+`raspberrypi.fritz.box` survives a new IP address; if you use the IP address instead, give the Pi a
+fixed one in your router.
 
 - **Updates:** in the web app under **Settings › Version and updates** tap **Update now**, or run
   `sudo rahmen update` on the Pi. The database is backed up first (`/var/lib/rahmen/backup`).
   Running the install script again works too.
 - **Forgot the password:** `sudo rahmen set-password` on the Pi.
-- **Many pictures at once** (e.g. from a USB stick): `sudo -u rahmen rahmen import /media/usb/Fotos` on the Pi; folders are read with their subfolders, duplicates skipped.
+- **Many pictures at once** (e.g. from a USB stick): `sudo -u rahmen rahmen import /media/usb/Fotos`
+  on the Pi. Folders are read with their subfolders, duplicates are skipped, and every picture gets
+  crop suggestions as after an upload.
 - Pictures and settings live in `/var/lib/rahmen`, the program in `/opt/rahmen`. To keep the data on
   an attached disk, put `RAHMEN_DATA=/mnt/disk/rahmen` into `/etc/default/rahmen`.
 - Built yourself: `sudo sh deploy/install.sh ./rahmen` installs your own binary.
@@ -56,7 +59,8 @@ app from; if it changes, the frame loses its connection.
 ## 2. Set up the frame (once)
 
 Samsung only runs apps signed with a certificate that belongs to your frame. rahmen builds and signs
-the app itself; it only needs that certificate, which you get with your Samsung account.
+the app itself; it only needs that certificate, which you get with your Samsung account. You do not
+need Tizen Studio or any developer tools.
 
 1. On the frame, switch on **developer mode** and enter the Pi's IP address as the developer
    computer's address.
@@ -69,8 +73,10 @@ the app itself; it only needs that certificate, which you get with your Samsung 
    computer you start it from, which is why this small helper is needed; it ends by itself.
    A certificate you already have from Tizen Studio (author.p12, distributor.p12) can be uploaded
    on the same page instead.
-4. On the frame, in the e-paper app, choose **Custom** as the content source and enter
-   `http://<pi-address>:8765/install`.
+4. On the frame, in the e-paper app, choose **Custom** as the content source and enter the
+   address the **Frame app** page suggests, e.g. `http://raspberrypi.fritz.box:8765/install`. rahmen
+   suggests a name that leads to the Pi on your network; the app then uses exactly the address you
+   typed. If the frame does not get through, enter the IP address the page shows instead.
 5. The frame restarts, installs the app and reports. The web app shows “A frame is calling in” →
    **Connect**.
 6. Under **Settings › Frame**, switch on the **test pattern** and check that the arrow on the wall
@@ -91,7 +97,8 @@ All of it is optional and set up in the web app under **Info**:
 - **Holidays**: name, dates, destination and resorts; the countdown shows up beside the weather,
   the weather and snow at the destination from two weeks before.
 - **School (WebUntis)**: one login per child. Timetables, changes and homework. Schools decide what
-  students may see; some only release the next school day.
+  students may see; some only release the next school day. If WebUntis has an outage or turns
+  connections away (see status.untis.com), the web app says so; your login is fine then, try later.
 
 Public holidays come per German federal state; other countries are not built in yet.
 
@@ -113,16 +120,24 @@ Tailscale runs **only on the Pi**, with Funnel: the web app is reachable at
 `https://<name>.<tailnet>.ts.net`; phones need no app and no account.
 
 ```sh
-sudo tailscale funnel --bg 8765        # once, survives restarts
+curl -fsSL https://tailscale.com/install.sh | sh   # once; then sign in with the link it prints
+sudo tailscale up
+sudo tailscale funnel --bg 8765        # survives restarts; the first time it links to the admin page to allow Funnel
 sudo tailscale funnel --https=443 off  # to switch it off again
 ```
+
+(On older systems such as Raspbian 9 the script gives up; take the static package from
+pkgs.tailscale.com instead.)
 
 From outside, only passkeys count, the password does not; the frame's routes (`/install`,
 `/renders`, the device API) stay closed from outside.
 
-On each phone once: at home, under **Settings › Access › Set up a device for when away**, get a code,
-open the link or QR code, **Create passkey**. Then in Chrome: menu › **Add to home screen ›
-Install**. After that the app appears in the share menu of Google Photos and the gallery.
+On each phone once: at home, on a computer signed in with the password, open **Settings › Access ›
+Set up a device for when away** and get a code. On the phone open the link or QR code (the
+`https://…ts.net` address), enter the code, **Create passkey**. Then in Chrome: menu › **Add to
+home screen › Install**. After that **rahmen** appears in the share menu of Google Photos and the
+gallery; shared pictures land in the library with the passkey's name, and the app says when a
+picture was there already.
 
 ## Building
 
@@ -158,17 +173,21 @@ nach der Einstellung **Einstellungen › Language / Sprache**.
 
 1. **Auf dem Pi installieren:**
    `curl -fsSL https://github.com/ultraschuppi/rahmen/releases/latest/download/install.sh | sudo sh`,
-   dann die angezeigte Adresse im Browser öffnen und das Passwort festlegen. Dem Pi im Router eine
-   feste IP-Adresse geben.
+   dann die angezeigte Adresse im Browser öffnen und das Passwort festlegen.
 2. **Rahmen einrichten:** am Rahmen den Entwicklermodus einschalten (IP des Pi eintragen). In der
    Web-App **Einstellungen › Rahmen-App**: Rahmen kurz wecken, **Vom Rahmen holen**, **Weiter**.
    Windows: `rahmen-samsung.cmd` laden und doppelklicken; Mac und Linux: die angezeigte Zeile im
    Terminal einfügen. Bei Samsung anmelden (kostenloses Konto); der Server holt das Zertifikat und
-   baut die App selbst.
-3. Am Rahmen in der E-Paper-App als Inhaltsquelle **Benutzerdefiniert** wählen und
-   `http://<pi-adresse>:8765/install` eintragen. Der Rahmen installiert die App und meldet sich;
-   in der Web-App **Verbinden** tippen.
+   baut die App selbst. Tizen Studio braucht es nicht.
+3. Am Rahmen in der E-Paper-App als Inhaltsquelle **Benutzerdefiniert** wählen und die Adresse
+   eintragen, die die Seite **Rahmen-App** vorschlägt, etwa `http://raspberrypi.fritz.box:8765/install`
+   (ein Name übersteht eine neue IP; mit der IP dem Pi im Router eine feste geben). Der Rahmen
+   installiert die App und meldet sich; in der Web-App **Verbinden** tippen.
 4. Unter **Einstellungen › Rahmen** mit dem Testbild die Ausrichtung prüfen.
 
+5. Von unterwegs und „Teilen → rahmen“ unter Android: Tailscale Funnel auf dem Pi (siehe oben), zu
+   Hause unter **Einstellungen › Zugang** einen Code holen, am Handy damit einen Passkey anlegen und
+   die Web-App installieren.
+
 Updates: **Einstellungen › Version und Updates** oder `sudo rahmen update`. Passwort vergessen:
-`sudo rahmen set-password`.
+`sudo rahmen set-password`. Viele Bilder auf einmal: `sudo -u rahmen rahmen import <ordner>`.

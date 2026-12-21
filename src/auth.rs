@@ -244,12 +244,23 @@ fn normalize_code(c: &str) -> String {
 // -- middleware ------------------------------------------------------------------------
 
 /// Guards the web app's routes: a valid session, or 401 (the app then shows the sign-in page).
-pub async fn require(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, req: Request, next: Next) -> Response {
+/// The name of the passkey a request is signed in with (handlers read it as an extension, e.g.
+/// to note who shared a picture).
+#[derive(Clone)]
+pub struct Who(pub String);
+
+pub async fn require(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, mut req: Request, next: Next) -> Response {
     let o = origin(addr, req.headers());
     match session(&st, req.headers()) {
         Some(s) if valid(&s, &o) => {
             if db::now() - s.last_seen > 300 {
                 let _ = st.db.conn().execute("UPDATE sessions SET last_seen=? WHERE token_hash=?", params![db::now(), s.hash]);
+            }
+            if let Some(id) = s.passkey_id {
+                let name = st.db.conn().query_row("SELECT name FROM passkeys WHERE id=?", [id], |r| r.get::<_, String>(0)).ok();
+                if let Some(n) = name {
+                    req.extensions_mut().insert(Who(n));
+                }
             }
             next.run(req).await
         }
