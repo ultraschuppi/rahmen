@@ -742,7 +742,8 @@ routes.app = async () => {
   const ad = fa.addresses || {};
   const serverIp = ad.ip || (url || '').replace(/^https?:\/\//, '').replace(/:\d+$/, '');
   const ipHost = (ad.list || []).find((a) => a.kind === 'ip')?.host;
-  const installHost = ad.current || ad.suggested || ipHost;
+  // suggest the name even when the frame still uses the IP: that is what to type on the frame
+  const installHost = ad.suggested || ad.current || ipHost;
   const isName = (h) => h && !/^\d+\.\d+\.\d+\.\d+(:\d+)?$/.test(h);
   const samsungBody = `
       <p class="small">${t('Samsung issues the certificate for your frame; all you need is a free Samsung account. Do this on a computer (Windows, Mac or Linux), not on a phone.', 'Samsung stellt das Zertifikat für deinen Rahmen aus; du brauchst nur ein kostenloses Samsung-Konto. Mach das am Computer (Windows, Mac oder Linux), nicht am Handy.')}</p>
@@ -782,8 +783,8 @@ routes.app = async () => {
     <section class="card">
       ${fa.package ? `<p>${t(`Ready: version <b>${esc(fa.package.version)}</b>. The frame fetches it the next time it wakes up.`, `Bereit: Version <b>${esc(fa.package.version)}</b>. Der Rahmen holt sie beim nächsten Aufwachen.`)}</p>` : `<p class="muted">${t('No app ready yet.', 'Noch keine App bereit.')}</p>`}
       ${installHost ? `<p class="small">${t('Enter on the frame under <i>Content source › Custom</i>:', 'Im Rahmen unter <i>Inhaltsquelle › Benutzerdefiniert</i> eintragen:')}<br><code>http://${esc(installHost)}/install</code></p>` : ''}
-      ${isName(installHost) && ipHost && !ad.current ? `<p class="small muted">${t(`If the frame cannot find this name, use <code>http://${esc(ipHost)}/install</code> instead.`, `Findet der Rahmen diesen Namen nicht, nimm stattdessen <code>http://${esc(ipHost)}/install</code>.`)}</p>` : ''}
-      ${ad.current ? `<p class="small muted">${t(`The frame reaches this server as <code>${esc(ad.current)}</code>; the app uses that address.`, `Der Rahmen erreicht diesen Server als <code>${esc(ad.current)}</code>; die App nimmt diese Adresse.`)}</p>` : ''}
+      ${isName(installHost) && ipHost ? `<p class="small muted">${t(`If the frame cannot find this name, use <code>http://${esc(ipHost)}/install</code> instead.`, `Findet der Rahmen diesen Namen nicht, nimm stattdessen <code>http://${esc(ipHost)}/install</code>.`)}</p>` : ''}
+      ${ad.current ? `<p class="small muted">${t(`Right now the frame reaches this server as <code>${esc(ad.current)}</code>; the app uses that address. It follows whatever you enter on the frame.`, `Im Moment erreicht der Rahmen diesen Server als <code>${esc(ad.current)}</code>; die App nimmt diese Adresse. Sie richtet sich nach dem, was du am Rahmen einträgst.`)}</p>` : ''}
       <p class="small muted">${isName(installHost)
         ? t('With a name, the server may change its IP later; the router finds it by name.', 'Mit einem Namen darf der Server später auch eine andere IP bekommen; der Router findet ihn über den Namen.')
         : t('This address must not change later, or the frame loses its connection. Best give the server a fixed IP in your router.', 'Diese Adresse darf sich später nicht mehr ändern, sonst verliert der Rahmen seine Verbindung. Am besten bekommt der Server im Router eine feste IP.')}</p>
