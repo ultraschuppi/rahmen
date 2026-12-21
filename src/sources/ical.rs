@@ -181,7 +181,7 @@ fn occurrences(start: NaiveDateTime, r: &Rule, end: NaiveDateTime) -> Vec<NaiveD
     let mut out = vec![];
     let time = start.time();
     let max = r.count.unwrap_or(usize::MAX);
-    let mut push = |d: NaiveDate, out: &mut Vec<NaiveDateTime>| -> bool {
+    let push = |d: NaiveDate, out: &mut Vec<NaiveDateTime>| -> bool {
         let dt = d.and_time(time);
         if dt < start {
             return true;

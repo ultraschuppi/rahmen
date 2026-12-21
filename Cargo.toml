@@ -1,6 +1,6 @@
 [package]
 name = "rahmen"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Home server for a Samsung EM32DX colour e-paper photo frame"
 license = "MIT"
@@ -8,7 +8,6 @@ license = "MIT"
 [dependencies]
 axum = { version = "0.8", features = ["multipart"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "signal", "fs"] }
-tower-http = { version = "0.6", features = ["trace"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.37", features = ["bundled"] }
