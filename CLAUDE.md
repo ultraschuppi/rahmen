@@ -2,7 +2,8 @@
 
 Rust/axum-Server für den Samsung EM32DX (Spectra-6-E-Paper, 2560×1440) mit der Tizen-App
 tesserae.em32dx (github.com/partridgeworks/tesserae.em32dx). Sprache in Code-Kommentaren Englisch,
-in Web-App, Logs, README und Commits Deutsch. Das Repo ist privat.
+in Web-App, Logs, README und Commits Deutsch. Das Repo soll öffentlich werden: keine persönlichen Daten in getrackte Dateien. Echte Adressen,
+MAC, DUID und Tailnet-Namen stehen in `CLAUDE.local.md` (nicht in Git); hier nur Platzhalter.
 
 ## Bauen und testen (Windows-PC von Tim)
 
