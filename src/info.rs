@@ -27,7 +27,7 @@ static REGULAR: &[u8] = include_bytes!("../fonts/FiraSans-Regular.ttf");
 static BOLD: &[u8] = include_bytes!("../fonts/FiraSans-Bold.ttf");
 
 /// Bump when the placeholder data or the drawing changes, so cached renders are redone.
-pub const VERSION: u32 = 12;
+pub const VERSION: u32 = 13;
 
 /// Where the information goes: a 640 px column of tiles beside a 4:3 photo. The one layout
 /// there is; whether a picture gets it at all is `layout_for`'s answer.
@@ -474,6 +474,49 @@ impl<'a> Pen<'a> {
         self.text(bold, s, x, y, color, text)
     }
 
+    /// Breaks `text` into at most `max_lines` lines of `max_w` at this size, by words; the last
+    /// line ends in "…" when the rest does not fit.
+    fn wrap(&self, bold: bool, size: f32, text: &str, max_w: f32, max_lines: usize) -> Vec<String> {
+        let mut lines: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let mut rest = false;
+        for (i, word) in words.iter().enumerate() {
+            let try_line = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
+            if cur.is_empty() || self.width(bold, size, &try_line) <= max_w {
+                cur = try_line;
+            } else if lines.len() + 1 < max_lines {
+                lines.push(std::mem::replace(&mut cur, word.to_string()));
+            } else {
+                rest = i < words.len();
+                break;
+            }
+        }
+        if !cur.is_empty() {
+            lines.push(cur);
+        }
+        if let Some(last) = lines.last_mut() {
+            if rest || self.width(bold, size, last) > max_w {
+                while !last.is_empty() && self.width(bold, size, &format!("{last} …")) > max_w {
+                    last.pop();
+                }
+                *last = format!("{} …", last.trim_end());
+            }
+        }
+        lines
+    }
+
+    /// A note beside a coloured bar: wrapped text from `x`; returns the height used
+    /// (36 px for one line, 30 more for each further one).
+    fn note(&mut self, x: f32, y: f32, color: [u8; 3], black: [u8; 3], lines: &[String]) -> f32 {
+        let n = lines.len().max(1) as f32;
+        self.rect(x as i32, (y - 6.0) as i32, 8, (28.0 + 30.0 * (n - 1.0)) as i32, color);
+        for (i, l) in lines.iter().enumerate() {
+            self.text(false, 26.0, x + 20.0, y + 18.0 + 30.0 * i as f32, black, l);
+        }
+        6.0 + 30.0 * n
+    }
+
     fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: [u8; 3]) {
         self.round_rect(x, y, w, h, 0, color);
     }
@@ -647,8 +690,18 @@ fn lesson_row(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, lessons: &[Less
         let c = ink.status(l.status);
         pen.round_rect(bx as i32, y as i32, bw as i32, h as i32, (h * 0.12) as i32, c);
         let fg = if l.status == Status::Normal || l.status == Status::Cancelled { ink.white } else { ink.black };
-        let tw = pen.width(true, size, &l.subject);
-        pen.text(true, size, bx + (bw - tw) / 2.0, y + h * 0.68, fg, &l.subject);
+        // the abbreviation must stay inside its block: smaller, then cut short
+        let room = bw - 4.0;
+        let mut s = size;
+        let mut subj = l.subject.clone();
+        while s > size * 0.65 && pen.width(true, s, &subj) > room {
+            s -= 1.0;
+        }
+        while subj.chars().count() > 2 && pen.width(true, s, &subj) > room {
+            subj.pop();
+        }
+        let tw = pen.width(true, s, &subj);
+        pen.text(true, s, bx + (bw - tw) / 2.0, y + h * 0.68, fg, &subj);
         if l.status == Status::Cancelled {
             pen.rect((bx + bw * 0.15) as i32, (y + h * 0.5 - h * 0.04) as i32, (bw * 0.7) as i32, (h * 0.08) as i32, ink.white);
         }
@@ -875,15 +928,23 @@ fn trip_extra(t: &TripView) -> f32 {
 fn timetable_tile(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, title: &str, d: &DayData, weather: bool) -> f32 {
     let school = d.kids.iter().any(|k| !k.lessons.is_empty());
     let rows: Vec<&Kid> = if school { d.kids.iter().collect() } else { vec![] };
-    let row_h = |k: &Kid| -> f32 {
+    // the blocks start in one column, after the longest name
+    let nw = rows.iter().map(|k| pen.width(true, 32.0, &k.name)).fold(0.0_f32, f32::max).max(72.0) + 16.0;
+    // notes wrap (up to three lines) instead of running into the edge
+    let notes: Vec<Option<(Status, Vec<String>)>> = rows
+        .iter()
+        .map(|k| k.note.as_ref().filter(|(s, _)| *s != Status::Normal).map(|(s, n)| (*s, pen.wrap(false, 26.0, n, w - 48.0 - nw - 20.0, 3))))
+        .collect();
+    let note_h = |n: &Option<(Status, Vec<String>)>| n.as_ref().map_or(0.0, |(_, l)| 6.0 + 30.0 * l.len() as f32);
+    let row_h = |i: usize, k: &Kid| -> f32 {
         if k.lessons.is_empty() {
             44.0
         } else {
-            70.0 + if k.note.as_ref().is_some_and(|(s, _)| *s != Status::Normal) { 36.0 } else { 0.0 }
+            70.0 + note_h(&notes[i])
         }
     };
     let extra = if weather { 44.0 } else { 0.0 };
-    let body: f32 = if rows.is_empty() { 44.0 } else { rows.iter().map(|k| row_h(k)).sum() };
+    let body: f32 = if rows.is_empty() { 44.0 } else { rows.iter().enumerate().map(|(i, k)| row_h(i, k)).sum() };
     let h = 58.0 + extra + body + 48.0;
     let (ix, iy, iw) = tile(pen, ink, x, y, w, h);
     let mut ty = tile_title(pen, ink, ix, iy, title);
@@ -896,9 +957,7 @@ fn timetable_tile(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, title: &str
         pen.text(false, 28.0, ix, ty + 34.0, ink.black, "schulfrei");
         return y + h;
     }
-    // the blocks start in one column, after the longest name
-    let nw = rows.iter().map(|k| pen.width(true, 32.0, &k.name)).fold(0.0_f32, f32::max).max(72.0) + 16.0;
-    for k in rows {
+    for (i, k) in rows.into_iter().enumerate() {
         if k.lessons.is_empty() {
             // this child only: no school, or no data
             let nw2 = pen.text(true, 28.0, ix, ty + 34.0, ink.black, &k.name) + 12.0;
@@ -910,10 +969,8 @@ fn timetable_tile(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, title: &str
         pen.text(true, 32.0, ix, ty + 40.0, ink.black, &k.name);
         lesson_row(pen, ink, ix + nw, ty + 4.0, iw - nw, &k.lessons, 52.0);
         ty += 70.0;
-        if let Some((st, note)) = k.note.as_ref().filter(|(s, _)| *s != Status::Normal) {
-            pen.rect((ix + nw) as i32, (ty - 6.0) as i32, 8, 28, ink.status(*st));
-            pen.text_fit(false, 26.0, ix + nw + 20.0, ty + 18.0, iw - nw - 20.0, ink.black, note);
-            ty += 36.0;
+        if let Some((st, lines)) = &notes[i] {
+            ty += pen.note(ix + nw, ty, ink.status(*st), ink.black, lines);
         }
     }
     y + h
@@ -1000,16 +1057,21 @@ fn timetable_two(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, today: &DayD
     let note = |k: &Kid| k.note.as_ref().filter(|(s, _)| *s != Status::Normal).cloned();
     // pair the children by name: both days come from the same list
     let rows: Vec<(&Kid, Option<&Kid>)> = today.kids.iter().map(|k| (k, next.kids.iter().find(|n| n.name == k.name))).collect();
-    let row_h = |(t, n): &(&Kid, Option<&Kid>)| -> f32 {
+    let nw = rows.iter().map(|(k, _)| pen.width(true, 32.0, &k.name)).fold(0.0_f32, f32::max).max(72.0) + 16.0;
+    let lw = pen.width(false, 24.0, "morgen").max(pen.width(false, 24.0, &next_label)) + 12.0;
+    // notes wrap (up to three lines) instead of running into the edge
+    let notes: Vec<Option<(Status, Vec<String>)>> =
+        rows.iter().map(|(_, n)| n.and_then(note).map(|(s, t)| (s, pen.wrap(false, 26.0, &t, w - 48.0 - nw - lw - 20.0, 3)))).collect();
+    let row_h = |i: usize, (t, n): &(&Kid, Option<&Kid>)| -> f32 {
         let nl = n.map(|n| !n.lessons.is_empty()).unwrap_or(false);
         if t.lessons.is_empty() && !nl {
             44.0
         } else {
-            92.0 + 10.0 + if n.and_then(note).is_some() { 36.0 } else { 0.0 }
+            92.0 + 10.0 + notes[i].as_ref().map_or(0.0, |(_, l)| 6.0 + 30.0 * l.len() as f32)
         }
     };
     let weather_line = tomorrow;
-    let h = 58.0 + if weather_line { 44.0 } else { 0.0 } + rows.iter().map(row_h).sum::<f32>() + 36.0;
+    let h = 58.0 + if weather_line { 44.0 } else { 0.0 } + rows.iter().enumerate().map(|(i, r)| row_h(i, r)).sum::<f32>() + 36.0;
     let (ix, iy, iw) = tile(pen, ink, x, y, w, h);
     let mut ty = tile_title(pen, ink, ix, iy, "Stundenplan");
     if weather_line {
@@ -1017,9 +1079,7 @@ fn timetable_two(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, today: &DayD
         pen.text_fit(false, 28.0, ix, ty + 30.0, iw, ink.black, &t);
         ty += 44.0;
     }
-    let nw = rows.iter().map(|(k, _)| pen.width(true, 32.0, &k.name)).fold(0.0_f32, f32::max).max(72.0) + 16.0;
-    let lw = pen.width(false, 24.0, "morgen").max(pen.width(false, 24.0, &next_label)) + 12.0;
-    for r in &rows {
+    for (i, r) in rows.iter().enumerate() {
         let (t, n) = r;
         let nl = n.map(|n| !n.lessons.is_empty()).unwrap_or(false);
         if t.lessons.is_empty() && !nl {
@@ -1040,10 +1100,8 @@ fn timetable_two(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, today: &DayD
             }
         }
         ty += 92.0 + 10.0;
-        if let Some((st, text)) = n.and_then(note) {
-            pen.rect((lx + lw) as i32, (ty - 10.0) as i32, 8, 28, ink.status(st));
-            pen.text_fit(false, 26.0, lx + lw + 20.0, ty + 14.0, iw - nw - lw - 20.0, ink.black, &text);
-            ty += 36.0;
+        if let Some((st, lines)) = &notes[i] {
+            ty += pen.note(lx + lw, ty - 4.0, ink.status(*st), ink.black, lines);
         }
     }
     y + h
@@ -1161,5 +1219,28 @@ mod preview {
         let out = dir.join("rahmen-preview-overlay.jpg");
         std::fs::write(&out, r.sim_jpeg).unwrap();
         println!("{}", out.display());
+        // a long day: eight periods with long abbreviations and a long note, morning and afternoon
+        let long = |k: &mut Kid| {
+            k.lessons = ["Abiff", "DEUT", "Mathe", "Bio", "Ph", "KIRS", "Sport", "Info"]
+                .iter()
+                .enumerate()
+                .map(|(i, s)| Lesson { subject: s.to_string(), status: if i == 5 { Status::Cancelled } else { Status::Normal } })
+                .collect();
+            k.note = Some((Status::Cancelled, "schon 11:20 Schluss · 1. Std. fakultativer Weihnachtsgottesdienst in der Stadtkirche, danach Zeugnisausgabe im Klassenzimmer".into()));
+        };
+        for afternoon in [false, true] {
+            let mut d = placeholder(date, afternoon, true);
+            long(&mut d.kids[0]);
+            if let Some(n) = d.next_school.as_mut() {
+                long(&mut n.kids[0]);
+            }
+            if let Some(n) = d.tomorrow.as_mut() {
+                long(&mut n.kids[0]);
+            }
+            let r = render(Layout::Quarter, &d, &PhotoIn { path: &photo, crop: None }, &disp, &Tone::default()).unwrap();
+            let out = dir.join(format!("rahmen-preview-long-{}.jpg", if afternoon { "afternoon" } else { "morning" }));
+            std::fs::write(&out, r.sim_jpeg).unwrap();
+            println!("{}", out.display());
+        }
     }
 }
