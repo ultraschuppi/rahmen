@@ -302,9 +302,11 @@ impl Db {
             .flatten();
         let mut s: Settings = v.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
         s.migrate();
+        crate::i18n::set_household(&s.language);
         s
     }
     pub fn save_settings(&self, s: &Settings) -> Result<()> {
+        crate::i18n::set_household(&s.language);
         self.set_kv("settings", &serde_json::to_string(s)?)
     }
     pub fn get_kv(&self, key: &str) -> Option<String> {

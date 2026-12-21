@@ -3,6 +3,8 @@
 //! One binary: serves the panel (Tesserae-compatible device API, so the tesserae.em32dx
 //! panel app works unchanged), prepares the pictures, and serves the web app for the phones.
 
+#[macro_use]
+mod i18n;
 mod api;
 mod auth;
 mod cutout;
@@ -170,7 +172,24 @@ pub fn app(state: Shared) -> Router {
         .merge(ui)
         .merge(public)
         .layer(DefaultBodyLimit::max(200 * 1024 * 1024))
+        .layer(middleware::from_fn_with_state(state.clone(), language))
         .with_state(state)
+}
+
+/// Every request runs in the language its browser asks for (`tr!`). The first browser also
+/// presets the household language (picture and log) while none has been chosen.
+async fn language(axum::extract::State(st): axum::extract::State<Shared>, req: Request, next: Next) -> axum::response::Response {
+    let l = i18n::of_headers(req.headers());
+    if !i18n::household_chosen() && req.uri().path().starts_with("/api/") && (req.headers().contains_key("x-lang") || req.headers().contains_key(axum::http::header::ACCEPT_LANGUAGE)) {
+        let mut s = st.db.settings();
+        if s.language.is_empty() {
+            s.language = l.code().to_string();
+            if st.db.save_settings(&s).is_ok() {
+                st.db.event("info", &trh!("Language set to English", "Sprache auf Deutsch gestellt"), None);
+            }
+        }
+    }
+    i18n::scope(l, next.run(req)).await
 }
 
 /// Logs once when an approved frame stays silent past its planned wake, and once more
@@ -247,6 +266,8 @@ async fn main() -> anyhow::Result<()> {
     }
     let paths = library::Paths::new(&args.data)?;
     let db = db::Db::open(&args.data.join("rahmen.db"))?;
+    // sets the household language as a side effect
+    let _ = db.settings();
     if let Some(Cmd::SetPassword) = args.cmd {
         return auth::set_password_cli(&db);
     }
