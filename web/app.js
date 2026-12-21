@@ -851,7 +851,8 @@ routes.app = async () => {
 // -- Version und Updates ------------------------------------------------------------
 routes.version = async () => {
   view.innerHTML = `<div class="spread"><a href="#/einstellungen" class="btn">${t('‹ Settings', '‹ Einstellungen')}</a></div><h1>${t('Version and updates', 'Version und Updates')}</h1>
-    <section class="card" id="upd"><p class="muted">${t('Asking GitHub for the latest version …', 'Frage GitHub nach der neuesten Version …')}</p></section>`;
+    <section class="card" id="upd"><p class="muted">${t('Asking GitHub for the latest version …', 'Frage GitHub nach der neuesten Version …')}</p></section>
+    <section class="card" id="auto"></section>`;
   const u = await api('/api/update');
   const box = $('#upd');
   const notes = u.latest && u.latest.notes ? `<details><summary>${t(`What’s new in ${esc(u.latest.version)}`, `Was ist neu in ${esc(u.latest.version)}`)}</summary><p class="small" style="white-space:pre-wrap">${esc(u.latest.notes)}</p></details>` : '';
@@ -860,6 +861,17 @@ routes.version = async () => {
     ${u.latest && !u.available ? `<p>${t('This is the latest version.', 'Das ist die neueste Version.')}</p>` : ''}
     ${u.available ? `<p>${t('New', 'Neu')}: <b>${esc(u.latest.version)}</b></p>${notes}
       ${u.cannot_apply ? `<p class="small">${esc(u.cannot_apply)}</p>` : `<button class="primary" id="go">${t('Update now', 'Jetzt aktualisieren')}</button><p class="small muted">${t('Takes about a minute. The database is backed up first; pictures and settings stay.', 'Dauert etwa eine Minute. Vorher wird die Datenbank gesichert; Bilder und Einstellungen bleiben.')}</p>`}` : ''}`;
+  // nightly automatic updates (only where a service manager starts the new version)
+  const auto = $('#auto');
+  auto.innerHTML = `<label class="switch"><span>${t('Install new versions automatically', 'Neue Versionen automatisch einspielen')}<br><span class="small muted">${t('Every night around 03:00, with a backup of the database first.', 'Jede Nacht gegen 3 Uhr, vorher wird die Datenbank gesichert.')}</span></span><input type="checkbox" id="auto-on" ${u.auto ? 'checked' : ''} ${u.auto_blocked && !u.auto ? 'disabled' : ''}></label>
+    ${u.auto_blocked ? `<p class="small muted">${esc(u.auto_blocked)}</p>` : ''}`;
+  $('#auto-on').onchange = async (e) => {
+    const on = e.target.checked;
+    try {
+      await api('/api/update/auto', { method: 'POST', json: { on } });
+      toast(on ? t('New versions come by themselves at night.', 'Neue Versionen kommen nachts von selbst.') : t('Automatic updates are off.', 'Automatische Updates sind aus.'));
+    } catch (err) { fail(err); e.target.checked = !on; }
+  };
   const go = $('#go');
   if (go) go.onclick = async () => {
     go.disabled = true; go.textContent = t('Loading …', 'Lädt …');

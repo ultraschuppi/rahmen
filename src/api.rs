@@ -1130,7 +1130,7 @@ pub fn icon_png(px: u32) -> Vec<u8> {
 }
 
 /// The installed version, the newest on GitHub, and whether this server can update itself.
-pub async fn update_check(State(_st): State<Shared>) -> R {
+pub async fn update_check(State(st): State<Shared>) -> R {
     let latest = blocking(crate::update::latest).await?;
     let current = crate::update::CURRENT;
     let (latest, error) = match latest {
@@ -1144,8 +1144,35 @@ pub async fn update_check(State(_st): State<Shared>) -> R {
         "available": available,
         "error": error,
         "cannot_apply": crate::update::cannot_apply(),
+        "auto": st.db.get_kv(crate::update::KV_AUTO).as_deref() == Some("1"),
+        "auto_blocked": crate::update::auto_blocked(),
     }))
     .into_response())
+}
+
+#[derive(serde::Deserialize)]
+pub struct AutoReq {
+    on: bool,
+}
+
+/// Switches the nightly automatic update on or off.
+pub async fn update_auto(State(st): State<Shared>, Json(r): Json<AutoReq>) -> R {
+    if r.on {
+        if let Some(why) = crate::update::auto_blocked() {
+            return Err(bad(&why));
+        }
+    }
+    st.db.set_kv(crate::update::KV_AUTO, if r.on { "1" } else { "0" })?;
+    st.db.event(
+        "info",
+        &if r.on {
+            trh!("Automatic updates switched on (every night around 03:00)", "Automatische Updates eingeschaltet (jede Nacht gegen 3 Uhr)")
+        } else {
+            trh!("Automatic updates switched off", "Automatische Updates ausgeschaltet")
+        },
+        None,
+    );
+    Ok(Json(json!({ "auto": r.on })).into_response())
 }
 
 #[derive(serde::Deserialize)]

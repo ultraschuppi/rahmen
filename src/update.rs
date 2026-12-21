@@ -137,6 +137,64 @@ pub fn apply(version: &str, data: &Path, db: &crate::db::Db) -> Result<()> {
     Ok(())
 }
 
+/// kv: "1" when new versions are installed by themselves at night.
+pub const KV_AUTO: &str = "update.auto";
+/// kv: the local date of the last nightly look at GitHub, so it happens once a night.
+const KV_TRIED: &str = "update.tried";
+/// The hour (local time) of the nightly look: frames rarely wake then.
+const AUTO_HOUR: u32 = 3;
+
+/// Why updates cannot happen by themselves here, if they cannot. Besides what blocks the button,
+/// that needs the systemd service of the install script: after the update the program exits,
+/// and only a service manager starts it again (systemd sets INVOCATION_ID for its services).
+pub fn auto_blocked() -> Option<String> {
+    if let Some(why) = cannot_apply() {
+        return Some(why);
+    }
+    if std::env::var_os("INVOCATION_ID").is_none() {
+        return Some(tr!(
+            "Automatic updates need rahmen to run as the service the install script sets up; it starts the new version after the update.",
+            "Automatische Updates brauchen rahmen als Dienst, wie ihn das Installationsskript einrichtet; der startet nach dem Update die neue Version."
+        ));
+    }
+    None
+}
+
+/// Called every minute by the server: once a night around 03:00 local time, when switched on,
+/// installs a newer release. Returns true when it did; the caller then exits and systemd starts
+/// the new program.
+pub fn nightly(db: &crate::db::Db, data: &Path, tz: chrono_tz::Tz) -> bool {
+    use chrono::Timelike;
+    if db.get_kv(KV_AUTO).as_deref() != Some("1") || auto_blocked().is_some() {
+        return false;
+    }
+    let local = chrono::Utc::now().with_timezone(&tz);
+    let today = local.date_naive().to_string();
+    if local.hour() != AUTO_HOUR || db.get_kv(KV_TRIED).as_deref() == Some(today.as_str()) {
+        return false;
+    }
+    let _ = db.set_kv(KV_TRIED, &today);
+    let l = match latest() {
+        Ok(l) => l,
+        Err(e) => {
+            db.event("warn", &trh!("Automatic update: could not ask GitHub ({e})", "Automatisches Update: GitHub nicht erreichbar ({e})"), None);
+            return false;
+        }
+    };
+    if !newer(&l.version, CURRENT) {
+        return false;
+    }
+    let v = &l.version;
+    db.event("info", &trh!("Automatic update to {v}", "Automatisches Update auf {v}"), None);
+    match apply(&l.version, data, db) {
+        Ok(()) => true,
+        Err(e) => {
+            db.event("error", &trh!("Automatic update to {v} failed: {e}", "Automatisches Update auf {v} fehlgeschlagen: {e}"), None);
+            false
+        }
+    }
+}
+
 /// rahmen-data/backup/rahmen-<version>.db, the last three kept.
 fn backup(data: &Path, db: &crate::db::Db) -> Result<PathBuf> {
     let dir = data.join("backup");

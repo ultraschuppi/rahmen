@@ -139,6 +139,7 @@ pub fn app(state: Shared) -> Router {
         .route("/api/frame-app/certificate", post(api::frame_cert_upload).delete(api::frame_cert_delete))
         .route("/api/log", get(api::log))
         .route("/api/update", get(api::update_check).post(api::update_apply))
+        .route("/api/update/auto", post(api::update_auto))
         .route("/api/battery", get(api::battery_history))
         .route("/photos/{id}/thumb", get(api::thumb))
         .route("/photos/{id}/image", get(api::photo_image))
@@ -256,6 +257,10 @@ fn worker(st: Shared) {
                 if n % 60 == 0 {
                     library::purge_trash(&st2.db, &st2.paths);
                     sc.prune_renders(&st2.paths);
+                }
+                if update::nightly(&st2.db, &st2.paths.data, sc.tz) {
+                    // systemd starts the new program
+                    std::process::exit(0);
                 }
             })
             .await;

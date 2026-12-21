@@ -54,7 +54,8 @@ The frame keeps using the address you install its app from (step 2). A name such
 `raspberrypi.fritz.box` survives a new IP address; if you use the IP address instead, give the Pi a
 fixed one in your router.
 
-- **Updates:** in the web app under **Settings › Version and updates** tap **Update now**, or run
+- **Updates:** in the web app under **Settings › Version and updates** tap **Update now**, or switch on
+  **Install new versions automatically** (every night around 03:00), or run
   `sudo rahmen update` on the Pi. The database is backed up first (`/var/lib/rahmen/backup`).
   Running the install script again works too.
 - **Forgot the password:** `sudo rahmen set-password` on the Pi.
