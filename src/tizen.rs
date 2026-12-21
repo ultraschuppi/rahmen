@@ -363,6 +363,23 @@ fn base_version() -> (u32, u32, u32) {
     (n.first().copied().unwrap_or(0), n.get(1).copied().unwrap_or(1), n.get(2).copied().unwrap_or(0))
 }
 
+fn parse_version(v: &str) -> Option<(u32, u32, u32)> {
+    let n: Vec<u32> = v.split('.').map(|x| x.parse().ok()).collect::<Option<_>>()?;
+    Some((*n.first()?, n.get(1).copied().unwrap_or(0), n.get(2).copied().unwrap_or(0)))
+}
+
+/// The app's version: the server's (0.4.1), unless the last build or the package there is not
+/// below it; then one above, since the frame only installs a higher version.
+fn next_version(last: Option<&str>, installed: Option<&str>) -> String {
+    let server = parse_version(env!("CARGO_PKG_VERSION")).unwrap_or((0, 1, 0));
+    let (maj, min, _) = base_version();
+    // builds before 0.4.2 stored only the patch of 0.1.x
+    let last = last.and_then(|l| if l.contains('.') { parse_version(l) } else { l.parse().ok().map(|p| (maj, min, p)) });
+    let bump = |v: (u32, u32, u32)| (v.0, v.1, v.2 + 1);
+    let v = [Some(server), last.map(bump), installed.and_then(parse_version).map(bump)].into_iter().flatten().max().unwrap_or(server);
+    format!("{}.{}.{}", v.0, v.1, v.2)
+}
+
 /// The app's files for one build: our address in config.json, the build's version in config.xml.
 pub fn app_files(server_url: &str, version: &str) -> Vec<(String, Vec<u8>)> {
     let mut v: Vec<(String, Vec<u8>)> = APP_FILES
@@ -430,6 +447,8 @@ pub fn ensure_package(db: &Db, paths: &Paths, server_url: Option<&str>) -> Resul
     let url = server_url.context("Die eigene Adresse im Netz ist nicht bekannt")?;
     let mut h = Sha256::new();
     h.update(url.as_bytes());
+    // a new server version builds a new app, numbered like the server
+    h.update(env!("CARGO_PKG_VERSION").as_bytes());
     for (n, d) in APP_FILES {
         h.update(n.as_bytes());
         h.update(d);
@@ -439,17 +458,7 @@ pub fn ensure_package(db: &Db, paths: &Paths, server_url: Option<&str>) -> Resul
     if present && db.get_kv(KV_INPUTS).as_deref() == Some(inputs.as_str()) {
         return Ok(None);
     }
-    // the version must grow so the frame installs it: above the last build and above what is there
-    let (maj, min, base) = base_version();
-    let last: u32 = db.get_kv(KV_BUILD).and_then(|v| v.parse().ok()).unwrap_or(0);
-    let installed = crate::library::package(paths)
-        .and_then(|p| {
-            let n: Vec<u32> = p.version.split('.').filter_map(|x| x.parse().ok()).collect();
-            (n.first() == Some(&maj) && n.get(1) == Some(&min)).then(|| n.get(2).copied().unwrap_or(0))
-        })
-        .unwrap_or(0);
-    let patch = last.max(base).max(installed) + 1;
-    let version = format!("{maj}.{min}.{patch}");
+    let version = next_version(db.get_kv(KV_BUILD).as_deref(), crate::library::package(paths).map(|p| p.version).as_deref());
     let wgt = package(&app_files(url, &version), &s.author, &s.distributor)?;
     std::fs::create_dir_all(&paths.install)?;
     let tmp = paths.install.join("build.part");
@@ -460,7 +469,7 @@ pub fn ensure_package(db: &Db, paths: &Paths, server_url: Option<&str>) -> Resul
         }
     }
     std::fs::rename(&tmp, paths.install.join(format!("{PACKAGE_ID}.wgt")))?;
-    db.set_kv(KV_BUILD, &patch.to_string())?;
+    db.set_kv(KV_BUILD, &version)?;
     db.set_kv(KV_INPUTS, &inputs)?;
     db.event("info", &format!("Rahmen-App {version} gebaut und signiert (Server {url})"), None);
     Ok(Some(version))
@@ -498,6 +507,16 @@ mod tests {
 
     fn rand08() -> argon2::password_hash::rand_core::OsRng {
         argon2::password_hash::rand_core::OsRng
+    }
+
+    #[test]
+    fn app_version_follows_server() {
+        let s = env!("CARGO_PKG_VERSION");
+        assert_eq!(next_version(Some("9"), Some("0.1.9")), s);
+        assert_eq!(next_version(None, None), s);
+        let (a, b, c) = parse_version(s).unwrap();
+        assert_eq!(next_version(Some(s), Some(s)), format!("{a}.{b}.{}", c + 1));
+        assert_eq!(next_version(Some("200.0.0"), None), "200.0.1");
     }
 
     #[test]
