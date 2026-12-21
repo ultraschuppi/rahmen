@@ -124,7 +124,7 @@ async function route() {
   const [name, arg] = pathPart.split('/');
   const params = new URLSearchParams(query || '');
   document.body.classList.toggle('locked', name === 'anmelden');
-  const tab = { bild: 'bilder', ausschnitte: 'bilder', zugang: 'einstellungen', zeitplan: 'einstellungen', rahmen: 'einstellungen', farben: 'einstellungen', app: 'einstellungen', protokoll: 'einstellungen' }[name] || name;
+  const tab = { bild: 'bilder', ausschnitte: 'bilder', zugang: 'einstellungen', zeitplan: 'einstellungen', rahmen: 'einstellungen', farben: 'einstellungen', app: 'einstellungen', version: 'einstellungen', protokoll: 'einstellungen' }[name] || name;
   $$('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
   const fn = routes[name] || routes.jetzt;
   const key = hash;
@@ -567,6 +567,7 @@ routes.einstellungen = async () => {
       ${hubRow('#/farben', 'Bild und Farben', `Rand ${s.display.background === 'black' ? 'schwarz' : 'weiß'} · zuschneiden bis ${Math.round(s.display.auto_crop_limit * 100)} %`)}
       ${hubRow('#/app', 'Rahmen-App', st.package ? `Version ${st.package.version}` : 'noch keine hochgeladen')}
       ${hubRow('#/zugang', 'Zugang', 'Passwort, Passkeys für unterwegs, abmelden')}
+      ${hubRow('#/version', 'Version und Updates', 'installierte Version, neue Version laden')}
       ${hubRow('#/protokoll', 'Protokoll', problems ? `${problems} Fehler in den letzten 24 Stunden` : 'keine Fehler in den letzten 24 Stunden', problems ? 'bad' : '')}
     </section>
     <label class="field">Dein Name (steht bei deinen Bildern)<input type="text" id="who" value="${esc(localStorage.getItem('rahmen.who') || '')}" placeholder="z. B. Anna"></label>`;
@@ -693,6 +694,34 @@ routes.app = async () => {
     const f = e.target.files[0]; if (!f) return;
     const fd = new FormData(); fd.append('wgt', f, f.name);
     try { const r = await api('/api/package', { method: 'POST', body: fd }); toast(`App ${r.version} bereit. Der Rahmen holt sie beim nächsten Aufwachen.`); routes.app(); } catch (err) { fail(err); }
+  };
+};
+
+// -- Version und Updates ------------------------------------------------------------
+routes.version = async () => {
+  view.innerHTML = `<div class="spread"><a href="#/einstellungen" class="btn">‹ Einstellungen</a></div><h1>Version und Updates</h1>
+    <section class="card" id="upd"><p class="muted">Frage GitHub nach der neuesten Version …</p></section>`;
+  const u = await api('/api/update');
+  const box = $('#upd');
+  const notes = u.latest && u.latest.notes ? `<details><summary>Was ist neu in ${esc(u.latest.version)}</summary><p class="small" style="white-space:pre-wrap">${esc(u.latest.notes)}</p></details>` : '';
+  box.innerHTML = `<p>Installiert: <b>${esc(u.current)}</b></p>
+    ${u.error ? `<p class="small muted">Neueste Version nicht abrufbar: ${esc(u.error)}</p>` : ''}
+    ${u.latest && !u.available ? '<p>Das ist die neueste Version.</p>' : ''}
+    ${u.available ? `<p>Neu: <b>${esc(u.latest.version)}</b></p>${notes}
+      ${u.cannot_apply ? `<p class="small">${esc(u.cannot_apply)}</p>` : '<button class="primary" id="go">Jetzt aktualisieren</button><p class="small muted">Dauert etwa eine Minute. Vorher wird die Datenbank gesichert; Bilder und Einstellungen bleiben.</p>'}` : ''}`;
+  const go = $('#go');
+  if (go) go.onclick = async () => {
+    go.disabled = true; go.textContent = 'Lädt …';
+    try {
+      await api('/api/update', { method: 'POST', json: { version: u.latest.version } });
+      box.innerHTML = '<p>Update eingespielt, der Server startet neu …</p>';
+      // wait for the new program to answer, then show the page again
+      for (let i = 0; i < 60; i++) {
+        await new Promise((r) => setTimeout(r, 2000));
+        try { const s = await fetch('/api/auth'); if (s.ok) { location.reload(); return; } } catch (_) { /* still restarting */ }
+      }
+      box.innerHTML = '<p>Der Server meldet sich noch nicht. Seite gleich neu laden.</p>';
+    } catch (err) { fail(err); go.disabled = false; go.textContent = 'Jetzt aktualisieren'; }
   };
 };
 

@@ -1,0 +1,76 @@
+# A tag "v0.2.0" builds rahmen for the Pi and PCs and publishes a GitHub release with the
+# program files, their SHA256SUMS and install.sh (the one-line install loads from there).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Tag passt zur Version in Cargo.toml
+        run: |
+          v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME, Cargo.toml $v"; exit 1; }
+      - run: cargo test --release
+
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { target: arm-unknown-linux-musleabihf, asset: rahmen-linux-armv6 }
+          - { target: armv7-unknown-linux-musleabihf, asset: rahmen-linux-armv7 }
+          - { target: aarch64-unknown-linux-musl, asset: rahmen-linux-arm64 }
+          - { target: x86_64-unknown-linux-musl, asset: rahmen-linux-x86_64 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - run: pip install cargo-zigbuild
+      - name: Bauen
+        env:
+          RAHMEN_ASSET: ${{ matrix.asset }}
+        run: |
+          cargo zigbuild --release --target ${{ matrix.target }}
+          cp target/${{ matrix.target }}/release/rahmen ${{ matrix.asset }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: git fetch --force --tags
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Release anlegen
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp deploy/install.sh dist/
+          cd dist
+          sha256sum rahmen-linux-* > SHA256SUMS
+          notes=$(git -C .. tag -l --format='%(contents)' "$GITHUB_REF_NAME")
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "rahmen ${GITHUB_REF_NAME#v}" \
+            --notes "${notes:-Siehe Commits.}" rahmen-linux-* SHA256SUMS install.sh

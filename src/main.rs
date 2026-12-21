@@ -15,6 +15,7 @@ mod render;
 mod sched;
 mod settings;
 mod sources;
+mod update;
 
 use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::{Method, StatusCode};
@@ -44,6 +45,8 @@ struct Args {
 enum Cmd {
     /// Set a new password for the web app (asks for it twice; ends all password sign-ins).
     SetPassword,
+    /// Load the newest version from GitHub and put it in place (then restarts the service).
+    Update,
 }
 
 pub struct AppState {
@@ -120,6 +123,7 @@ pub fn app(state: Shared) -> Router {
         .route("/api/pairing-code", post(api::pairing_code))
         .route("/api/package", post(api::package_upload))
         .route("/api/log", get(api::log))
+        .route("/api/update", get(api::update_check).post(api::update_apply))
         .route("/api/battery", get(api::battery_history))
         .route("/photos/{id}/thumb", get(api::thumb))
         .route("/photos/{id}/image", get(api::photo_image))
@@ -232,6 +236,9 @@ async fn main() -> anyhow::Result<()> {
     let db = db::Db::open(&args.data.join("rahmen.db"))?;
     if let Some(Cmd::SetPassword) = args.cmd {
         return auth::set_password_cli(&db);
+    }
+    if let Some(Cmd::Update) = args.cmd {
+        return update::cli(&args.data, &db);
     }
     let state = Arc::new(AppState { db, paths, port: args.listen.port(), auth: auth::Auth::default() });
     state.db.event("info", &format!("rahmen {} gestartet auf {}", env!("CARGO_PKG_VERSION"), args.listen), None);

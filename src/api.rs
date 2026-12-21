@@ -1107,3 +1107,38 @@ pub fn icon_png(px: u32) -> Vec<u8> {
     let _ = image::DynamicImage::ImageRgba8(img).write_to(&mut out, image::ImageFormat::Png);
     out.into_inner()
 }
+
+/// The installed version, the newest on GitHub, and whether this server can update itself.
+pub async fn update_check(State(_st): State<Shared>) -> R {
+    let latest = blocking(crate::update::latest).await?;
+    let current = crate::update::CURRENT;
+    let (latest, error) = match latest {
+        Ok(l) => (Some(l), None),
+        Err(e) => (None, Some(e.to_string())),
+    };
+    let available = latest.as_ref().is_some_and(|l| crate::update::newer(&l.version, current));
+    Ok(Json(json!({
+        "current": current,
+        "latest": latest,
+        "available": available,
+        "error": error,
+        "cannot_apply": crate::update::cannot_apply(),
+    }))
+    .into_response())
+}
+
+#[derive(serde::Deserialize)]
+pub struct UpdateReq {
+    version: String,
+}
+
+/// Puts the given version in place and restarts (systemd starts the new program).
+pub async fn update_apply(State(st): State<Shared>, Json(r): Json<UpdateReq>) -> R {
+    let st2 = st.clone();
+    blocking(move || crate::update::apply(&r.version, &st2.paths.data, &st2.db)).await?.map_err(|e| bad(&e.to_string()))?;
+    tokio::spawn(async {
+        tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+        std::process::exit(0);
+    });
+    Ok(Json(json!({ "restarting": true })).into_response())
+}

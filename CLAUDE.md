@@ -28,13 +28,15 @@ cargo test --release           # 34 Tests + 3 ignorierte (echte bergfex-Seite, L
 
 - heimat: Raspberry Pi 3 B, Raspbian 9 (stretch, armv7l), IP 192.168.1.30 (fest in der Fritz!Box), SSH als
   `pi@heimat` mit dem Schlüssel `~/.ssh/id_ed25519` dieses PCs, `sudo` ohne Passwort.
-- Dienst `rahmen` (systemd, Benutzer `rahmen`), Programm `/usr/local/bin/rahmen`, Daten `/var/lib/rahmen`.
+- Dienst `rahmen` (systemd, Benutzer `rahmen`), Programm `/opt/rahmen/rahmen` (Link in /usr/local/bin), Daten `/var/lib/rahmen`.
   Log: `sudo journalctl -u rahmen`. Datenbank lesen: `sudo python3` mit sqlite3 (`mode=ro`), sqlite3-CLI fehlt.
 - Neue Version ausrollen: `cargo zigbuild --release --target armv7-unknown-linux-musleabihf` (statisch, läuft
   auf dem alten glibc; zig per winget, PATH aus der Registry nachladen), dann
-  `scp target/armv7-unknown-linux-musleabihf/release/rahmen deploy/install.sh deploy/rahmen.service pi@heimat:~`
+  `scp target/armv7-unknown-linux-musleabihf/release/rahmen deploy/install.sh pi@heimat:~`
   und `ssh pi@heimat 'sudo sh install.sh ./rahmen'`. Test-Binaries liegen unter
-  `target/armv7-…/release/build/rahmen/<hash>/out/`.
+  `target/armv7-…/release/build/rahmen/<hash>/out/`. Für einen Test des Update-Knopfs mit `RAHMEN_ASSET=rahmen-linux-armv7` bauen.
+- Releases: Tag `vX.Y.Z` (= Version in Cargo.toml) → `.github/workflows/release.yml` baut armv6/armv7/arm64/x86_64
+  (musl, zigbuild) und legt Release mit SHA256SUMS und install.sh an. Update-Knopf: `src/update.rs`, `#/version`.
 - Rahmen-App (`tesserae.em32dx`, lokal 0.1.8) zeigt auf 192.168.1.30; ein neues .wgt reicht, es nach
   `/var/lib/rahmen/install/` zu legen (alte .wgt dort löschen), der Server liest das Paket aus dem Ordner.
 - Der PC-Server (`rahmen.exe`, `rahmen-data`) ist abgeschaltet und nur noch zum Entwickeln/Testen da.

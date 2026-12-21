@@ -36,19 +36,22 @@ also unverändert. Es ist eine einzige Programmdatei ohne Abhängigkeiten.
 
 ## Auf dem Raspberry Pi installieren
 
-Die fertige Datei für den Pi 2 (ARMv7) heißt `rahmen-armv7`. Sie läuft auch auf Pi 3/4/5 mit
-32- oder 64-Bit-System.
+Auf dem Pi (jedes Modell, 32 oder 64 Bit; auch jeder andere Linux-Rechner mit systemd) im Terminal:
 
 ```sh
-scp rahmen-armv7 deploy/install.sh deploy/rahmen.service pi@<pi-adresse>:~
-ssh pi@<pi-adresse>
-mv rahmen-armv7 rahmen && sudo sh install.sh ./rahmen
+curl -fsSL https://github.com/ultraschuppi/rahmen/releases/latest/download/install.sh | sudo sh
 ```
 
-Danach im Browser `http://<pi-adresse>:8765` öffnen. Für ein Update dasselbe noch einmal.
-Passwort vergessen: auf dem Pi `sudo rahmen set-password` (findet die Daten in `/var/lib/rahmen` selbst).
-Bilder und Einstellungen liegen in `/var/lib/rahmen`. Für eine angeschlossene Festplatte
-`RAHMEN_DATA=/mnt/platte/rahmen` in `/etc/default/rahmen` eintragen.
+Das Skript lädt die passende Version, prüft sie, richtet den Dienst ein und nennt am Ende die Adresse
+für den Browser, etwa `http://raspberrypi.local:8765`. Dort legst du beim ersten Öffnen das Passwort fest.
+
+- **Updates:** in der Web-App unter **Einstellungen › Version und Updates** auf „Jetzt aktualisieren“
+  tippen, oder auf dem Pi `sudo rahmen update`. Vorher wird die Datenbank gesichert
+  (`/var/lib/rahmen/backup`). Das Installationsskript noch einmal auszuführen geht auch.
+- **Passwort vergessen:** auf dem Pi `sudo rahmen set-password`.
+- Bilder und Einstellungen liegen in `/var/lib/rahmen`, das Programm in `/opt/rahmen`. Für eine
+  angeschlossene Festplatte `RAHMEN_DATA=/mnt/platte/rahmen` in `/etc/default/rahmen` eintragen.
+- Selbst gebaut: `sudo sh deploy/install.sh ./rahmen` installiert eine eigene Programmdatei.
 
 **Gib dem Pi im Router eine feste IP-Adresse.** Der Rahmen merkt sich die Adresse, unter der er
 seine App installiert hat. Ändert sie sich, verliert er seine Verbindung.
