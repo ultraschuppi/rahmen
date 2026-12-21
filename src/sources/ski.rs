@@ -89,8 +89,23 @@ pub fn fetch(url: &str) -> Result<Snow> {
     if !url.starts_with("https://") || !url.contains("bergfex.") {
         return Err(anyhow!("Bitte den Link zum bergfex-Schneebericht angeben, etwa https://www.bergfex.at/soelden/schneebericht/"));
     }
-    let body = super::get(url)?;
+    let body = get_patient(url)?;
     parse(&body).ok_or_else(|| anyhow!("Auf dieser Seite steht kein Schneebericht. Gemeint ist die Seite „Schneebericht“ des Skigebiets bei bergfex."))
+}
+
+/// bergfex sits behind Cloudflare, which now and then turns a request away (403) – more often
+/// from some machines than others (a Raspberry Pi more than the PC). A second and third try a
+/// few seconds later mostly get through.
+fn get_patient(url: &str) -> Result<String> {
+    let mut last = None;
+    for wait in [0u64, 4, 12] {
+        std::thread::sleep(std::time::Duration::from_secs(wait));
+        match super::get(url) {
+            Ok(b) => return Ok(b),
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap())
 }
 
 /// Reads the report out of the page; None when the page is not a snow report.
@@ -292,7 +307,7 @@ pub const INDEX: &[(&str, &str)] = &[
 pub fn index() -> Vec<Resort> {
     let mut out: Vec<Resort> = vec![];
     for (country, url) in INDEX {
-        if let Ok(body) = super::get(url) {
+        if let Ok(body) = get_patient(url) {
             let base = url.split('/').take(3).collect::<Vec<_>>().join("/");
             for r in index_links(&body, &base, country) {
                 if !out.iter().any(|o| o.url == r.url) {
