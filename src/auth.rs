@@ -84,7 +84,7 @@ pub struct Origin {
 }
 
 /// Tailscale addresses (100.64.0.0/10, fd7a:115c:a1e0::/48).
-fn is_tailnet(ip: IpAddr) -> bool {
+pub(crate) fn is_tailnet(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v) => v.octets()[0] == 100 && (v.octets()[1] & 0xc0) == 64,
         IpAddr::V6(v) => v.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],

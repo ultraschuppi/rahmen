@@ -109,14 +109,21 @@ fn dns_domain() -> Option<String> {
         .find(|d| !d.is_empty() && d != "local" && !d.ends_with(".ts.net") && valid_host(d))
 }
 
-/// What a name resolves to from here: "self" (this server), "other", or "none".
+/// An address of this computer on the home network: one it can bind to, not loopback and
+/// not Tailscale's (the frame reaches neither).
+fn is_own(ip: IpAddr) -> bool {
+    !ip.is_loopback() && !crate::auth::is_tailnet(ip) && UdpSocket::bind((ip, 0)).is_ok()
+}
+
+/// What a name resolves to from here: "self" (this server on the home network), "other", or
+/// "none". Loopback answers (a name in /etc/hosts pointing at 127.0.1.1) do not count.
 fn resolves(name: &str, port: u16, me: Option<IpAddr>) -> &'static str {
     match (name, port).to_socket_addrs() {
         Ok(addrs) => {
-            let addrs: Vec<IpAddr> = addrs.map(|a| a.ip()).collect();
+            let addrs: Vec<IpAddr> = addrs.map(|a| a.ip()).filter(|ip| !ip.is_loopback()).collect();
             if addrs.is_empty() {
                 "none"
-            } else if me.is_some_and(|me| addrs.contains(&me)) {
+            } else if addrs.iter().any(|ip| Some(*ip) == me || is_own(*ip)) {
                 "self"
             } else {
                 "other"
@@ -132,15 +139,24 @@ pub fn addresses(port: u16) -> Value {
     let me = local_ip();
     let mut names: Vec<String> = vec![];
     if let Some(h) = hostname() {
-        if let Some(d) = dns_domain() {
-            names.push(format!("{h}.{d}"));
+        // the router's domain from resolv.conf, else the usual ones (resolv.conf may belong to
+        // a VPN such as Tailscale)
+        let mut domains: Vec<String> = dns_domain().into_iter().collect();
+        for d in ["fritz.box", "home", "lan", "home.arpa", "speedport.ip", "localdomain"] {
+            if !domains.iter().any(|x| x == d) {
+                domains.push(d.to_string());
+            }
         }
+        names.extend(domains.iter().map(|d| format!("{h}.{d}")));
         names.push(h.clone());
         names.push(format!("{h}.local"));
     }
     let mut list: Vec<Value> = names
         .iter()
-        .map(|n| json!({ "host": format!("{n}:{port}"), "kind": "name", "resolves": resolves(n, port, me) }))
+        .map(|n| (n, resolves(n, port, me)))
+        // router domains that do not exist here are noise; the bare name and .local stay
+        .filter(|(n, r)| *r != "none" || !n.contains('.') || n.ends_with(".local"))
+        .map(|(n, r)| json!({ "host": format!("{n}:{port}"), "kind": "name", "resolves": r }))
         .collect();
     if let Some(ip) = me {
         list.push(json!({ "host": format!("{ip}:{port}"), "kind": "ip", "resolves": "self" }));
