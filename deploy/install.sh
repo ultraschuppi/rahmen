@@ -18,4 +18,4 @@ systemctl restart rahmen
 sleep 1
 systemctl --no-pager --lines=3 status rahmen || true
 IP=$(hostname -I 2>/dev/null | cut -d' ' -f1)
-echo "Fertig. Im Browser öffnen: http://${IP:-<pi-adresse>}:8765"
+echo "Fertig. Im Browser öffnen: http://$(hostname).local:8765 oder http://${IP:-<pi-adresse>}:8765"
