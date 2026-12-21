@@ -1,6 +1,6 @@
 ---
 name: Idea or change
-about: Suggest something new; please wait for an answer before writing code
+about: Suggest something new, or sketch an addition you are building in your fork
 labels: enhancement
 ---
 

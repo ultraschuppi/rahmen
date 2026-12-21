@@ -1,28 +1,34 @@
 # Contributing
 
-rahmen is a small project maintained in spare time for one household's frame. Please keep that in
-mind.
+You are very welcome to build on rahmen. Other frames, other data sources, other countries' public
+holidays, new tiles: go for it.
 
-## Issues: welcome
+## The way it works here: fork, build, then share
 
-Bug reports, questions and ideas are welcome as issues. For a bug, please give the rahmen version
-(Settings › Version and updates), what you did, what happened, and the relevant lines from
-Settings › Log. Leave out passwords, calendar links and other private data.
+1. **Fork the repository and build your addition there.** Use it on your own frame for a while.
+   You do not need to ask anyone first, and you never have to wait for me.
+2. **When it works well and you think others would like it, open a pull request.** Mention in the
+   README of your fork what it adds, so others can find it even if it never comes back here.
+3. If you are planning something big, an issue with a short sketch first can save you work: I can
+   say early whether it fits.
 
-## Pull requests: only for an agreed issue
+rahmen is maintained in spare time, for one household's frame. I read pull requests when I find the
+time, and I take the ones that are finished, tested and fit the project. I may decline or leave
+alone what needs a lot of back-and-forth, adds much to maintain, or does not fit, without a long
+explanation. That says nothing about your work; your fork keeps it alive either way.
 
-Please **open an issue first** and wait until the maintainer agrees to a change there. A pull
-request needs to link that issue. Pull requests without an agreed issue, large refactorings,
-reformatting, and changes nobody asked for are closed without review, however good they are.
-Generated code is fine if you have read, run and understood every line of it yourself; mass-produced
-pull requests are not.
+## What a pull request that gets merged looks like
 
-A good pull request
+- It does one thing, and it already runs on a real frame (or says what was tested and how).
+- It is complete: tests pass (`cargo test --release`, CI runs it), new texts exist in English and
+  German, the README says how to use it if users need to know.
+- It is code you understand line by line, whether you wrote it or a tool helped you. Generated
+  changes nobody read, mass reformatting and drive-by refactorings will be closed.
+- It keeps what works: local use without any cloud account, sign-in rules, no personal data.
 
-- does one thing and stays small;
-- passes `cargo test --release` (CI runs it);
-- keeps every user-facing text in English and German (see below);
-- changes no behaviour beyond what the issue says.
+Bug reports and questions are welcome as issues at any time. For a bug, please give the rahmen
+version (Settings › Version and updates), what you did, what happened, and the relevant lines from
+Settings › Log, without passwords, calendar links or other private data.
 
 ## Building and testing
 

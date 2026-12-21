@@ -152,6 +152,12 @@ TESSERAE_APP=/path/to/tesserae.em32dx/app node tests/panel_compat.js http://loca
 a picture, 304 on the next wake, sleep time). Releases: a tag `vX.Y.Z` (the version in Cargo.toml)
 builds all Pi variants on GitHub Actions.
 
+## Building on it
+
+Additions are welcome: fork the repository, build what you need and use it on your frame. When it
+works well, a pull request brings it to everyone; see `CONTRIBUTING.md`. Bugs and questions go into
+the issues.
+
 ## Credits and licence
 
 rahmen is MIT licensed (see `LICENSE`). It includes:

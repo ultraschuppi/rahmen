@@ -15,7 +15,7 @@ which is not in Git.
   log (household language `settings.language`, preset by the first browser), `t(en, de)` in
   `web/app.js`. See `src/i18n.rs`. Never base logic on display texts. README in English with a
   German quick guide.
-- Contributions: pull requests only for issues the maintainer agreed to (`CONTRIBUTING.md`).
+- Contributions: forks welcome, pull requests when finished and tested; the maintainer picks freely (`CONTRIBUTING.md`).
 - Untis passwords and calendar secret links are entered only in the web app, never in code or chat.
 
 ## Data safety

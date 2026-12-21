@@ -1,9 +1,11 @@
-<!-- Pull requests are only reviewed for an issue the maintainer agreed to (see CONTRIBUTING.md). -->
+<!-- Thanks for sharing your work! See CONTRIBUTING.md for what helps a pull request get merged. -->
 
-Closes #<!-- issue number: required -->
+**What it adds or fixes, and why:**
 
-**What changes and why:**
+**How it was tested** (on a real frame? which model of Pi?):
 
-- [ ] The issue was agreed on before this pull request.
+Related issue, if any: #
+
 - [ ] `cargo test --release` passes.
 - [ ] New texts exist in English and German.
+- [ ] I have read and understood every line of this change.
