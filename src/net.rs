@@ -3,7 +3,7 @@
 //! The frame learns it once, from what the user types as the install address on the frame
 //! (`http://<address>:8765/install`). Its requests to /install carry that address in the Host
 //! header; the server keeps it (kv `frame.host`) and builds the frame app with it. So a name
-//! such as `heimat.fritz.box` works when the frame can resolve it, and the IP when not, without
+//! such as `raspberrypi.fritz.box` works when the frame can resolve it, and the IP when not, without
 //! a setting. Until a frame has asked, the server's own LAN IP is used.
 //!
 //! For the setup page the server suggests names that resolve to itself here (the router's DNS,
@@ -172,9 +172,9 @@ mod tests {
 
     #[test]
     fn hosts() {
-        assert!(valid_host("heimat.fritz.box:8765"));
+        assert!(valid_host("raspberrypi.fritz.box:8765"));
         assert!(valid_host("192.168.1.30:8765"));
-        assert!(valid_host("heimat"));
+        assert!(valid_host("raspberrypi"));
         assert!(!valid_host("evil.com/x:80"));
         assert!(!valid_host("[::1]:8765"));
         assert!(!valid_host(":8765"));

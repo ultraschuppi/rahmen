@@ -1260,7 +1260,7 @@ infoPages.schule = () => {
     <section class="card" data-kid="${i}">
       <div class="spread"><h2>${esc(k.name || t('Child', 'Kind'))}</h2><button class="icon" data-kdel="${i}" aria-label="${t('Remove', 'Entfernen')}">✕</button></div>
       <label class="field">${t('Name on the frame', 'Name auf dem Rahmen')}<input type="text" data-k="name" data-i="${i}" value="${esc(k.name)}" placeholder="${t('e.g. Mia', 'z. B. Mia')}"></label>
-      <div class="row"><input type="text" class="grow" data-ksearch="${i}" placeholder="${t('Search a school, e.g. Gymnasium Stutensee', 'Schule suchen, z. B. Gymnasium Stutensee')}"><button data-kfind="${i}">${t('Search', 'Suchen')}</button></div>
+      <div class="row"><input type="text" class="grow" data-ksearch="${i}" placeholder="${t('Search a school, e.g. Goethe-Gymnasium', 'Schule suchen, z. B. Goethe-Gymnasium')}"><button data-kfind="${i}">${t('Search', 'Suchen')}</button></div>
       <div class="list small">${(schools[i] || []).map((sc, j) => `<button class="spread hit" data-kpick="${i}" data-j="${j}"><span>${esc(sc.name)}<span class="muted"> · ${esc(sc.address)}</span></span><span class="muted">${t('choose', 'wählen')}</span></button>`).join('')}</div>
       <div class="row"><label class="field grow">${t('School', 'Schule')}<input type="text" data-k="school" data-i="${i}" value="${esc(k.school)}" placeholder="${t('Name or login name of the school', 'Name oder Anmeldename der Schule')}"></label>
         <label class="field grow">${t('WebUntis server', 'WebUntis-Server')} <span class="muted">${t('(found automatically)', '(wird ermittelt)')}</span><input type="text" data-k="server" data-i="${i}" value="${esc(k.server)}" placeholder="${t('leave empty', 'leer lassen')}"></label></div>

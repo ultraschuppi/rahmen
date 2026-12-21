@@ -395,7 +395,7 @@ pub fn trip_view_of(title: &str, from: NaiveDate, to: NaiveDate, date: NaiveDate
         }),
     };
     // far ahead only the countdown: weather and snow there say nothing yet, and the snow line
-    // looked like a resort of its own (Tim, 21.12.2026)
+    // looked like a resort of its own
     if !under_way && ahead > TRIP_DETAIL_DAYS {
         return info::TripView { title: title.to_string(), when, weather: None, ski: vec![] };
     }
@@ -778,7 +778,7 @@ mod tests {
     #[test]
     fn span_when() {
         let day = |d: &str| NaiveDate::parse_from_str(d, "%Y-%m-%d").unwrap();
-        let s = |f: &str, t: &str| info::Span { who: "Tim".into(), text: "Dienstreise".into(), from: day(f), to: day(t) };
+        let s = |f: &str, t: &str| info::Span { who: "Alex".into(), text: "Dienstreise".into(), from: day(f), to: day(t) };
         let today = day("2026-12-21");
         assert_eq!(s("2026-12-20", "2026-12-23").when_in(today, Lang::De), "bis Mi 23.12.");
         assert_eq!(s("2026-12-20", "2026-12-23").when_in(today, Lang::En), "until Wed 23 Dec");

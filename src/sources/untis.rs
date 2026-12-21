@@ -134,7 +134,7 @@ pub fn resolve(kid: &UntisKid) -> Result<UntisKid> {
         bail!(tr!("School missing: enter the school's name or login name", "Schule fehlt: Name oder Anmeldename der Schule eintragen"));
     }
     if k.school.is_empty() {
-        // a dedicated server such as thomasm-gym.webuntis.com carries the login name
+        // a dedicated server such as example-gym.webuntis.com carries the login name
         k.school = k.server.split('.').next().unwrap_or("").to_string();
         return Ok(k);
     }

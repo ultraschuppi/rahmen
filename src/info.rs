@@ -204,7 +204,7 @@ pub struct Away {
     pub line: String,
 }
 
-/// A multi-day entry in the coming days: "Tim · Dienstreise Berlin · bis Mi 23.12."
+/// A multi-day entry in the coming days: "Alex · Dienstreise Berlin · bis Mi 23.12."
 #[derive(Clone, Debug, Serialize)]
 pub struct Span {
     /// whose calendar
@@ -397,7 +397,7 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
         Weather { sky: Sky::Rain, temp: 3, line: trh!("Rain from 14:00 · umbrella", "Regen ab 14 Uhr · Schirm"), hours, away: None, sun: Some(("8:12".into(), "16:30".into())), waste: Some(waste), ski: vec![], trip: Some(trip), battery: None }
     };
     let events = vec![
-        Event { time: "12:30".into(), text: trh!("Dentist Tim", "Zahnarzt Tim") },
+        Event { time: "12:30".into(), text: trh!("Dentist Alex", "Zahnarzt Alex") },
         Event { time: "18:00".into(), text: trh!("Parents' evening Ben", "Elternabend Ben") },
     ];
     let tomorrow = {
@@ -437,7 +437,7 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
     };
     let d = |n: i64| date + chrono::Duration::days(n);
     let spans = vec![
-        Span { who: "Tim".into(), text: trh!("Business trip Hamburg", "Dienstreise Hamburg"), from: d(-1), to: d(1) },
+        Span { who: "Alex".into(), text: trh!("Business trip Hamburg", "Dienstreise Hamburg"), from: d(-1), to: d(1) },
         Span { who: "Ben".into(), text: trh!("School trip Lake Constance", "Klassenfahrt Bodensee"), from: d(3), to: d(5) },
     ];
     let next_school = tomorrow.kids.iter().any(|k| !k.lessons.is_empty()).then(|| tomorrow.clone());

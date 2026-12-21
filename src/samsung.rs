@@ -548,7 +548,7 @@ mod tests {
         let ps = helper_ps1("http://192.0.2.5:8765", "c0de").unwrap();
         assert!(ps.contains("action=\"http://192.0.2.5:8765/frame-cert/samsung\"") && ps.contains("value=\"c0de\""));
         assert!(helper_pl("http://x'; rm -rf /", "c").is_err());
-        assert!(helper_pl("http://heimat:8765", "c").unwrap().contains("4794"));
+        assert!(helper_pl("http://raspberrypi:8765", "c").unwrap().contains("4794"));
     }
 
     #[tokio::test]
