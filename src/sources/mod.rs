@@ -326,6 +326,9 @@ pub fn trip_view(db: &Db, s: &Settings, date: NaiveDate) -> Option<info::TripVie
     Some(trip_view_of(&t.title(), from, to, date, &days, ski))
 }
 
+/// From this many days before a trip its weather and snow show; before that the countdown alone.
+pub const TRIP_DETAIL_DAYS: i64 = 14;
+
 /// The tile's words for a trip from `from` to `to` (inclusive), seen on `date`.
 pub fn trip_view_of(title: &str, from: NaiveDate, to: NaiveDate, date: NaiveDate, days: &[weather::Day], ski: Vec<(String, String)>) -> info::TripView {
     let under_way = from <= date;
@@ -351,6 +354,11 @@ pub fn trip_view_of(title: &str, from: NaiveDate, to: NaiveDate, date: NaiveDate
         Some(d) => Some((weather::sky(d.code), format!("{}: {} {}", info::short_date(from), temps(d), weather::describe(d.code)))),
         None => days.iter().find(|d| d.date == date).map(|d| (weather::sky(d.code), format!("heute dort {} {}", temps(d), weather::describe(d.code)))),
     };
+    // far ahead only the countdown: weather and snow there say nothing yet, and the snow line
+    // looked like a resort of its own (Tim, 21.12.2026)
+    if !under_way && ahead > TRIP_DETAIL_DAYS {
+        return info::TripView { title: title.to_string(), when, weather: None, ski: vec![] };
+    }
     info::TripView { title: title.to_string(), when, weather, ski }
 }
 
@@ -840,6 +848,9 @@ mod trip_tests {
         let v = trip_view_of("Sölden", from, to, d("2027-01-04"), &[], vec![]);
         assert_eq!((v.when.as_str(), v.weather.is_none()), ("Tag 3 von 8", true));
         assert_eq!(trip_view_of("x", from, to, to, &[], vec![]).when, "letzter Tag");
+        // seven weeks ahead: the countdown alone, no weather, no snow
+        let v = trip_view_of("Ski", d("2027-02-06"), d("2027-02-13"), d("2026-12-21"), &[day("2026-12-21", 71, -3.0, 0.0)], vec![("Bellecombe".into(), "120 cm Berg".into())]);
+        assert_eq!((v.when.as_str(), v.weather.is_none(), v.ski.is_empty()), ("noch 47 Tage", true, true));
     }
 }
 

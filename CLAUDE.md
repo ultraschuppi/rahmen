@@ -62,7 +62,8 @@ cargo test --release           # 34 Tests + 3 ignorierte (echte bergfex-Seite, L
   Freigaben der Schule denken, nicht an Zugangsdaten. Abruf um 06:00 reicht.
 - Urlaube: `info.trips` (Name, von–bis, Ort, Skigebiete, `weekend` = Tage nach Wochenendplan); der laufende
   oder nächste steht mit Countdown,
-  Wetter am Ziel (16 Tage, Cache-Key `trip-…`) und Schnee unten in der Wetterkachel (`TripView`).
+  Wetter am Ziel (16 Tage, Cache-Key `trip-…`) und Schnee unten in der Wetterkachel (`TripView`), beides erst
+  ab 14 Tage vorher (`TRIP_DETAIL_DAYS`), davor nur der Countdown.
 - Skigebiete: `info.ski` ist eine Liste, per Namenssuche (`POST /api/info/ski-search`) aus den
   bergfex-Länderseiten der Schneeberichte (AT, DE, CH, Südtirol, IT, FR; Index einmal täglich im Cache).
   Je Gebiet eine Zeile in der Wetterkachel. bergfex steht hinter Cloudflare: curl und PowerShell bekommen 403,
