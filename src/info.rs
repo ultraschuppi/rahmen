@@ -27,7 +27,7 @@ static REGULAR: &[u8] = include_bytes!("../fonts/FiraSans-Regular.ttf");
 static BOLD: &[u8] = include_bytes!("../fonts/FiraSans-Bold.ttf");
 
 /// Bump when the placeholder data or the drawing changes, so cached renders are redone.
-pub const VERSION: u32 = 14;
+pub const VERSION: u32 = 15;
 
 /// Where the information goes: a 640 px column of tiles beside a 4:3 photo. The one layout
 /// there is; whether a picture gets it at all is `layout_for`'s answer.
@@ -929,20 +929,46 @@ fn trip_extra(t: &TripView) -> f32 {
 /// whole width (seven or eight periods, long names). Height of that heading line.
 const NAME_H: f32 = 32.0;
 
-fn timetable_tile(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, title: &str, d: &DayData, weather: bool) -> f32 {
+/// How tightly the column is packed. `draw_quarter` tries these in order and keeps the first
+/// that leaves the calendar a line for each of its sections; no tile is left out.
+#[derive(Clone, Copy, Debug)]
+struct Dense {
+    /// Space between the tiles.
+    gap: f32,
+    /// Lines a timetable note may wrap to.
+    note_lines: usize,
+    /// Height of the lesson blocks, as a share of the full size.
+    block: f32,
+    /// Homework lines; the rest is counted in the title.
+    homework: usize,
+    /// The next hours under the weather.
+    hours: bool,
+    /// The holiday in the weather tile: 2 with weather and snow there, 1 the countdown alone, 0 none.
+    trip: u8,
+}
+
+const DENSE: [Dense; 4] = [
+    Dense { gap: 24.0, note_lines: 2, block: 1.0, homework: 99, hours: true, trip: 2 },
+    Dense { gap: 16.0, note_lines: 1, block: 1.0, homework: 3, hours: true, trip: 1 },
+    Dense { gap: 12.0, note_lines: 1, block: 0.82, homework: 2, hours: true, trip: 0 },
+    Dense { gap: 12.0, note_lines: 1, block: 0.82, homework: 1, hours: false, trip: 0 },
+];
+
+fn timetable_tile(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, title: &str, d: &DayData, weather: bool, dn: Dense) -> f32 {
+    let bh = 52.0 * dn.block;
     let school = d.kids.iter().any(|k| !k.lessons.is_empty());
     let rows: Vec<&Kid> = if school { d.kids.iter().collect() } else { vec![] };
-    // notes wrap (up to two lines) instead of running into the edge
+    // notes wrap instead of running into the edge
     let notes: Vec<Option<(Status, Vec<String>)>> = rows
         .iter()
-        .map(|k| k.note.as_ref().filter(|(s, _)| *s != Status::Normal).map(|(s, n)| (*s, pen.wrap(false, 26.0, n, w - 48.0 - 20.0, 2))))
+        .map(|k| k.note.as_ref().filter(|(s, _)| *s != Status::Normal).map(|(s, n)| (*s, pen.wrap(false, 26.0, n, w - 48.0 - 20.0, dn.note_lines))))
         .collect();
     let note_h = |n: &Option<(Status, Vec<String>)>| n.as_ref().map_or(0.0, |(_, l)| 6.0 + 30.0 * l.len() as f32);
     let row_h = |i: usize, k: &Kid| -> f32 {
         if k.lessons.is_empty() {
             44.0
         } else {
-            NAME_H + 70.0 + note_h(&notes[i])
+            NAME_H + bh + 18.0 + note_h(&notes[i])
         }
     };
     let extra = if weather { 44.0 } else { 0.0 };
@@ -970,8 +996,8 @@ fn timetable_tile(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, title: &str
         }
         pen.text_fit(true, 26.0, ix, ty + 25.0, iw, ink.black, &k.name);
         ty += NAME_H;
-        lesson_row(pen, ink, ix, ty + 4.0, iw, &k.lessons, 52.0);
-        ty += 70.0;
+        lesson_row(pen, ink, ix, ty + 4.0, iw, &k.lessons, bh);
+        ty += bh + 18.0;
         if let Some((st, lines)) = &notes[i] {
             ty += pen.note(ix, ty, ink.status(*st), ink.black, lines);
         }
@@ -993,10 +1019,16 @@ const TILE_FRAME: f32 = 58.0 + 36.0;
 /// shared out in order (sections named in `drop` go first when not even that fits); a cut
 /// section ends in "… und 2 weitere". Headings only when there is more than one section (the
 /// multi-day one always has its heading).
+/// Height of the calendar with one line in each of `n` sections (`flagged` of them always
+/// carry their heading).
+fn cal_min_h(n: usize, flagged: usize) -> f32 {
+    TILE_FRAME + n.max(1) as f32 * LINE_H + if n > 1 { n as f32 * HEAD_H } else { flagged as f32 * HEAD_H }
+}
+
 fn sections_tile(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, title: &str, sections: Vec<(String, Vec<Line>, bool)>, drop: &[&str], max_h: f32) -> f32 {
     let mut sections: Vec<(String, Vec<Line>, bool)> = sections.into_iter().filter(|s| !s.1.is_empty()).collect();
     // too little room for a line of each: sections go in the order of `drop` (by heading start)
-    let min_h = |v: &[(String, Vec<Line>, bool)]| TILE_FRAME + v.len() as f32 * LINE_H + if v.len() > 1 { v.len() as f32 * HEAD_H } else { v.iter().filter(|s| s.2).count() as f32 * HEAD_H };
+    let min_h = |v: &[(String, Vec<Line>, bool)]| cal_min_h(v.len(), v.iter().filter(|s| s.2).count());
     for name in drop {
         if sections.len() <= 1 || min_h(&sections) <= max_h {
             break;
@@ -1058,7 +1090,9 @@ fn sections_tile(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, title: &str,
     y + h
 }
 
-fn timetable_two(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, today: &DayData, next: &DayData) -> f32 {
+fn timetable_two(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, today: &DayData, next: &DayData, dn: Dense) -> f32 {
+    // block height and line pitch of the two rows
+    let (bh, rs) = (36.0 * dn.block, 44.0 * dn.block);
     let tomorrow = next.date == today.date + chrono::Duration::days(1);
     let next_label = if tomorrow { "morgen".to_string() } else { short_date(next.date)[..2].to_string() };
     let note = |k: &Kid| k.note.as_ref().filter(|(s, _)| *s != Status::Normal).cloned();
@@ -1067,13 +1101,13 @@ fn timetable_two(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, today: &DayD
     let lw = pen.width(false, 24.0, "morgen").max(pen.width(false, 24.0, &next_label)) + 12.0;
     // notes wrap (up to two lines) instead of running into the edge
     let notes: Vec<Option<(Status, Vec<String>)>> =
-        rows.iter().map(|(_, n)| n.and_then(note).map(|(s, t)| (s, pen.wrap(false, 26.0, &t, w - 48.0 - lw - 20.0, 2)))).collect();
+        rows.iter().map(|(_, n)| n.and_then(note).map(|(s, t)| (s, pen.wrap(false, 26.0, &t, w - 48.0 - lw - 20.0, dn.note_lines)))).collect();
     let row_h = |i: usize, (t, n): &(&Kid, Option<&Kid>)| -> f32 {
         let nl = n.map(|n| !n.lessons.is_empty()).unwrap_or(false);
         if t.lessons.is_empty() && !nl {
             44.0
         } else {
-            NAME_H + 88.0 + 8.0 + notes[i].as_ref().map_or(0.0, |(_, l)| 6.0 + 30.0 * l.len() as f32)
+            NAME_H + 2.0 * rs + 8.0 + notes[i].as_ref().map_or(0.0, |(_, l)| 6.0 + 30.0 * l.len() as f32)
         }
     };
     let weather_line = tomorrow;
@@ -1098,15 +1132,15 @@ fn timetable_two(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, today: &DayD
         ty += NAME_H;
         let lx = ix;
         for (i, (label, lessons)) in [("heute", &t.lessons), (next_label.as_str(), &n.map(|n| n.lessons.clone()).unwrap_or_default())].into_iter().enumerate() {
-            let ry = ty + i as f32 * 44.0;
-            pen.text(false, 24.0, lx, ry + 30.0, ink.black, label);
+            let ry = ty + i as f32 * rs;
+            pen.text(false, 24.0, lx, ry + bh - 4.0, ink.black, label);
             if lessons.is_empty() {
-                pen.text(false, 26.0, lx + lw, ry + 30.0, ink.black, "frei");
+                pen.text(false, 26.0, lx + lw, ry + bh - 4.0, ink.black, "frei");
             } else {
-                lesson_row(pen, ink, lx + lw, ry + 2.0, iw - lw, lessons, 36.0);
+                lesson_row(pen, ink, lx + lw, ry + 2.0, iw - lw, lessons, bh);
             }
         }
-        ty += 88.0 + 8.0;
+        ty += 2.0 * rs + 8.0;
         if let Some((st, lines)) = &notes[i] {
             ty += pen.note(lx + lw, ty - 4.0, ink.status(*st), ink.black, lines);
         }
@@ -1115,22 +1149,46 @@ fn timetable_two(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, today: &DayD
 }
 
 fn draw_quarter(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u32)) {
+    // from loose to tight: the first packing that leaves the calendar room wins
+    let clean = pen.img.clone();
+    for (i, dn) in DENSE.iter().enumerate() {
+        if quarter_at(pen, ink, d, rect, *dn) || i + 1 == DENSE.len() {
+            break;
+        }
+        *pen.img = clean.clone();
+    }
+}
+
+/// The column at one packing; false when the calendar did not get a line for each section.
+fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u32), dn: Dense) -> bool {
     let (rx, ry, rw, rh) = (rect.0 as f32, rect.1 as f32, rect.2 as f32, rect.3 as f32);
     let pad = 28.0;
     let (x, w) = (rx + pad + 4.0, rw - 2.0 * pad - 4.0);
-    let gap = 24.0;
+    let gap = dn.gap;
+    let mut weather = d.weather.clone();
+    if !dn.hours {
+        weather.hours.clear();
+    }
+    match (dn.trip, weather.trip.as_mut()) {
+        (0, _) => weather.trip = None,
+        (1, Some(t)) => {
+            t.weather = None;
+            t.ski.clear();
+        }
+        _ => {}
+    }
     let bottom = ry + rh - pad - if d.weather.battery.is_some() { 30.0 } else { 0.0 };
     let mut y = ry + pad;
     let morning = !d.afternoon;
     let school = d.kids.iter().any(|k| !k.lessons.is_empty());
 
     // date and weather, with the next hours underneath
-    let th = 150.0 + weather_extra(&d.weather);
+    let th = 150.0 + weather_extra(&weather);
     let (ix, iy, iw) = tile(pen, ink, x, y, w, th);
     // the evening's weather is tomorrow's
     let head = if d.evening { format!("Morgen {}", short_date(d.date + chrono::Duration::days(1))) } else { short_date(d.date) };
     let dw = pen.text_fit(true, 50.0, ix, iy + 48.0, iw - 150.0, ink.black, &head);
-    weather_body(pen, ink, &d.weather, ix, iy, iw, dw);
+    weather_body(pen, ink, &weather, ix, iy, iw, dw);
     y += th + gap;
 
     // the timetable. Morning: today's on a school day, else the next day's (a free day before
@@ -1139,7 +1197,7 @@ fn draw_quarter(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u3
     let next_school = d.next_school.as_deref();
     // Evening: the next school day's alone.
     if !morning && !d.evening && school && next_school.is_some() {
-        y = timetable_two(pen, ink, x, y, w, d, next_school.unwrap()) + gap;
+        y = timetable_two(pen, ink, x, y, w, d, next_school.unwrap(), dn) + gap;
     } else {
         let (title, src): (String, &DayData) = match (tomorrow, next_school) {
             _ if morning && school => ("Stundenplan".into(), d),
@@ -1150,15 +1208,19 @@ fn draw_quarter(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u3
             }
             _ => ("Heute".into(), d),
         };
-        let weather = !morning && !d.evening && Some(src.date) == tomorrow.map(|t| t.date);
-        y = timetable_tile(pen, ink, x, y, w, &title, src, weather) + gap;
+        let with_weather = !morning && !d.evening && Some(src.date) == tomorrow.map(|t| t.date);
+        y = timetable_tile(pen, ink, x, y, w, &title, src, with_weather, dn) + gap;
     }
 
     if !morning {
         let hw: Vec<(&str, &str)> = d.kids.iter().flat_map(|k| k.homework.iter().map(move |h| (k.name.as_str(), h.as_str()))).collect();
+        // tight: the first few, the rest counted in the title
+        let more = hw.len().saturating_sub(dn.homework);
+        let hw: Vec<(&str, &str)> = hw.into_iter().take(dn.homework).collect();
         let h = 58.0 + hw.len().max(1) as f32 * 44.0 + 36.0;
         let (ix, iy, iw) = tile(pen, ink, x, y, w, h);
-        let mut ty = tile_title(pen, ink, ix, iy, "Hausaufgaben");
+        let head = if more > 0 { format!("Hausaufgaben · {more} weitere") } else { "Hausaufgaben".into() };
+        let mut ty = tile_title(pen, ink, ix, iy, &head);
         if hw.is_empty() {
             pen.text(false, 28.0, ix, ty + 34.0, ink.black, "keine");
         }
@@ -1191,10 +1253,12 @@ fn draw_quarter(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u3
     // short of room: in the afternoon today's go first (mostly over), then the multi-day ones;
     // tomorrow's stay
     let drop: &[&str] = if morning || d.evening { &["Die nächsten Tage"] } else { &["Heute", "Die nächsten Tage"] };
+    let fits = cal_min_h(filled.len(), filled.iter().filter(|s| s.2).count()) <= bottom - y;
     sections_tile(pen, ink, x, y, w, &title, sections, drop, bottom - y);
     if let Some(p) = d.weather.battery {
         battery(pen, ink, x + w - 4.0, bottom + 8.0, p);
     }
+    fits
 }
 
 #[cfg(test)]
