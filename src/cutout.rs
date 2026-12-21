@@ -22,18 +22,28 @@ use crate::render;
 const ANALYSE: u32 = 320;
 const MODEL: &[u8] = include_bytes!("../model/seeta_fd_frontal_v1.0.bin");
 
-/// The formats a cutout can have: key, label, width/height.
+/// The formats a cutout can have: key, width/height (the name comes from `label`).
 pub struct Format {
     pub key: &'static str,
-    pub label: &'static str,
     pub ratio: f32,
 }
 /// Whole panel both ways round, and the 4:3 photo beside the information column.
 pub const FORMATS: [Format; 3] = [
-    Format { key: "full_landscape", label: "Ganzes Panel, quer", ratio: 16.0 / 9.0 },
-    Format { key: "full_portrait", label: "Ganzes Panel, hochkant", ratio: 9.0 / 16.0 },
-    Format { key: "wide", label: "Neben der Info-Spalte", ratio: 4.0 / 3.0 },
+    Format { key: "full_landscape", ratio: 16.0 / 9.0 },
+    Format { key: "full_portrait", ratio: 9.0 / 16.0 },
+    Format { key: "wide", ratio: 4.0 / 3.0 },
 ];
+
+impl Format {
+    /// The name the web app shows, in the request's language.
+    pub fn label(&self) -> String {
+        match self.key {
+            "full_landscape" => tr!("Whole panel, landscape", "Ganzes Panel, quer"),
+            "full_portrait" => tr!("Whole panel, portrait", "Ganzes Panel, hochkant"),
+            _ => tr!("Beside the info column", "Neben der Info-Spalte"),
+        }
+    }
+}
 
 pub fn format(key: &str) -> Option<&'static Format> {
     FORMATS.iter().find(|f| f.key == key)

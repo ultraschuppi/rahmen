@@ -206,7 +206,13 @@ fn watch_wakes(st: &Shared, tz: chrono_tz::Tz, missed: &mut std::collections::Ha
             if d.missed_wake(t) && !missed.contains(&key) {
                 st.db.event(
                     "warn",
-                    &format!("Rahmen {name} hat sich zur geplanten Weckzeit {} nicht gemeldet. WLAN und Stromversorgung von Rahmen und Server prüfen.", clock(w)),
+                    &{
+                        let at = clock(w);
+                        trh!(
+                            "Frame {name} did not report at its planned wake time {at}. Check the Wi-Fi and power of frame and server.",
+                            "Rahmen {name} hat sich zur geplanten Weckzeit {at} nicht gemeldet. WLAN und Stromversorgung von Rahmen und Server prüfen."
+                        )
+                    },
                     Some(&d.device_id),
                 );
                 missed.insert(key);
@@ -214,7 +220,7 @@ fn watch_wakes(st: &Shared, tz: chrono_tz::Tz, missed: &mut std::collections::Ha
         }
         let back: Vec<_> = missed.iter().filter(|(id, w)| *id == d.device_id && d.last_seen.unwrap_or(0) >= *w).cloned().collect();
         if !back.is_empty() {
-            st.db.event("info", &format!("Rahmen {name} meldet sich wieder"), Some(&d.device_id));
+            st.db.event("info", &trh!("Frame {name} is reporting again", "Rahmen {name} meldet sich wieder"), Some(&d.device_id));
             for k in back {
                 missed.remove(&k);
             }
@@ -237,7 +243,7 @@ fn worker(st: Shared) {
                 watch_wakes(&st2, sc.tz, &mut missed2.lock().unwrap());
                 if n % 10 == 0 {
                     if let Err(e) = tizen::ensure_package(&st2.db, &st2.paths, api::server_url(st2.port).as_deref()) {
-                        tracing::warn!("Rahmen-App nicht gebaut: {e:#}");
+                        tracing::warn!("frame app not built: {e:#}");
                     }
                 }
                 if n % 60 == 0 {
@@ -275,7 +281,8 @@ async fn main() -> anyhow::Result<()> {
         return update::cli(&args.data, &db);
     }
     let state = Arc::new(AppState { db, paths, port: args.listen.port(), auth: auth::Auth::default() });
-    state.db.event("info", &format!("rahmen {} gestartet auf {}", env!("CARGO_PKG_VERSION"), args.listen), None);
+    let (ver, listen) = (env!("CARGO_PKG_VERSION"), args.listen);
+    state.db.event("info", &trh!("rahmen {ver} started on {listen}", "rahmen {ver} gestartet auf {listen}"), None);
     worker(state.clone());
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
     tracing::info!("open http://{} in a browser", args.listen);

@@ -59,7 +59,7 @@ pub struct Signer {
 
 impl Signer {
     fn rsa(&self) -> Result<RsaPrivateKey> {
-        RsaPrivateKey::from_pkcs8_der(&B64.decode(&self.key)?).map_err(|e| anyhow!("Schlüssel unlesbar: {e}"))
+        RsaPrivateKey::from_pkcs8_der(&B64.decode(&self.key)?).map_err(|e| anyhow!(tr!("Key unreadable: {e}", "Schlüssel unlesbar: {e}")))
     }
     fn certs_der(&self) -> Vec<Vec<u8>> {
         self.certs.iter().filter_map(|c| B64.decode(c).ok()).collect()
@@ -70,10 +70,10 @@ impl Signer {
 
     /// From a PKCS#8 key and its chain (leaf first, DER).
     pub fn from_parts(key_pkcs8: &[u8], certs: Vec<Vec<u8>>) -> Result<Signer> {
-        let key = RsaPrivateKey::from_pkcs8_der(key_pkcs8).map_err(|e| anyhow!("Schlüssel unlesbar: {e}"))?;
+        let key = RsaPrivateKey::from_pkcs8_der(key_pkcs8).map_err(|e| anyhow!(tr!("Key unreadable: {e}", "Schlüssel unlesbar: {e}")))?;
         let pubkey = key.to_public_key().to_pkcs1_der().map_err(|e| anyhow!("{e}"))?;
         if !certs.first().is_some_and(|c| contains(c, pubkey.as_bytes())) {
-            bail!("Das Zertifikat passt nicht zum Schlüssel");
+            bail!(tr!("The certificate does not match the key", "Das Zertifikat passt nicht zum Schlüssel"));
         }
         Ok(Signer { key: B64.encode(key_pkcs8), certs: certs.iter().map(|c| B64.encode(c)).collect() })
     }
@@ -81,11 +81,11 @@ impl Signer {
     /// Reads a .p12 from Tizen Studio's certificate manager (legacy PKCS#12 or PBES2/AES).
     pub fn from_p12(der: &[u8], password: &str) -> Result<Signer> {
         let (keys, certs) = p12_contents(der, password)?;
-        let key_der = keys.into_iter().next().ok_or_else(|| anyhow!("Kein Schlüssel in der Datei"))?;
-        let key = RsaPrivateKey::from_pkcs8_der(&key_der).map_err(|_| anyhow!("Der Schlüssel ist kein RSA-Schlüssel"))?;
+        let key_der = keys.into_iter().next().ok_or_else(|| anyhow!(tr!("No key in the file", "Kein Schlüssel in der Datei")))?;
+        let key = RsaPrivateKey::from_pkcs8_der(&key_der).map_err(|_| anyhow!(tr!("The key is not an RSA key", "Der Schlüssel ist kein RSA-Schlüssel")))?;
         let pubkey = key.to_public_key().to_pkcs1_der().map_err(|e| anyhow!("{e}"))?;
         let (leaf, rest): (Vec<_>, Vec<_>) = certs.into_iter().partition(|c| contains(c, pubkey.as_bytes()));
-        let leaf = leaf.into_iter().next().ok_or_else(|| anyhow!("Kein Zertifikat zum Schlüssel in der Datei"))?;
+        let leaf = leaf.into_iter().next().ok_or_else(|| anyhow!(tr!("No certificate for the key in the file", "Kein Zertifikat zum Schlüssel in der Datei")))?;
         let mut all = vec![leaf];
         all.extend(rest);
         Ok(Signer { key: B64.encode(&key_der), certs: all.iter().map(|c| B64.encode(c)).collect() })
@@ -223,7 +223,7 @@ fn p12_contents(der: &[u8], password: &str) -> Result<(Vec<Vec<u8>>, Vec<Vec<u8>
 }
 
 fn pbes2_contents(der: &[u8], password: &str) -> Result<(Vec<Vec<u8>>, Vec<Vec<u8>>)> {
-    let bad = || anyhow!("Die Datei ist kein .p12-Zertifikat");
+    let bad = || anyhow!(tr!("The file is not a .p12 certificate", "Die Datei ist kein .p12-Zertifikat"));
     let (_, pfx, _, _) = tlv(der).ok_or_else(bad)?;
     let f = items(pfx);
     let auth = items(f.get(1).ok_or_else(bad)?.1); // ContentInfo
@@ -246,7 +246,7 @@ fn pbes2_contents(der: &[u8], password: &str) -> Result<(Vec<Vec<u8>>, Vec<Vec<u
             let Some(eci) = ed.get(1) else { continue };
             let eci = items(eci.1);
             let (Some(alg), Some(ct)) = (eci.get(1), eci.get(2)) else { continue };
-            let scheme = <pkcs5::EncryptionScheme as pkcs8::der::Decode>::from_der(alg.2).map_err(|_| anyhow!("Unbekannte Verschlüsselung in der .p12-Datei"))?;
+            let scheme = <pkcs5::EncryptionScheme as pkcs8::der::Decode>::from_der(alg.2).map_err(|_| anyhow!(tr!("Unknown encryption in the .p12 file", "Unbekannte Verschlüsselung in der .p12-Datei")))?;
             match scheme.decrypt(password, ct.1) {
                 Ok(p) => p,
                 Err(_) => {
@@ -282,7 +282,11 @@ fn pbes2_contents(der: &[u8], password: &str) -> Result<(Vec<Vec<u8>>, Vec<Vec<u
         }
     }
     if keys.is_empty() {
-        bail!(if wrong_pw { "Das Passwort passt nicht zur Zertifikatsdatei" } else { "Kein Schlüssel in der Datei (Passwort falsch?)" });
+        bail!(if wrong_pw {
+            tr!("The password does not fit the certificate file", "Das Passwort passt nicht zur Zertifikatsdatei")
+        } else {
+            tr!("No key in the file (wrong password?)", "Kein Schlüssel in der Datei (Passwort falsch?)")
+        });
     }
     Ok((keys, certs))
 }
@@ -421,14 +425,18 @@ pub fn set_certificates(db: &Db, paths: &Paths, server_url: Option<&str>, author
     let ai = cert_info(&author);
     let di = cert_info(&distributor);
     if di["duids"].as_array().is_none_or(|a| a.is_empty()) {
-        bail!("Das Verteiler-Zertifikat (distributor.p12) enthält keine Geräte-ID. Ist es vielleicht das Autor-Zertifikat?");
+        bail!(tr!(
+            "The distributor certificate (distributor.p12) holds no device ID. Is it perhaps the author certificate?",
+            "Das Verteiler-Zertifikat (distributor.p12) enthält keine Geräte-ID. Ist es vielleicht das Autor-Zertifikat?"
+        ));
     }
     // a test signature, so a broken key fails here and not on the frame
     signature("AuthorSignature", "author", &[("x".into(), b"x".to_vec())], &author)?;
     signature("DistributorSignature", "distributor", &[("x".into(), b"x".to_vec())], &distributor)?;
     db.set_kv(KV_SIGNING, &serde_json::to_string(&Stored { author, distributor })?)?;
     db.set_kv(KV_INPUTS, "")?;
-    db.event("info", &format!("Samsung-Zertifikat gespeichert ({}, gültig bis {})", ai["subject"].as_str().unwrap_or("?"), di["not_after"].as_str().unwrap_or("?")), None);
+    let (who, until) = (ai["subject"].as_str().unwrap_or("?"), di["not_after"].as_str().unwrap_or("?"));
+    db.event("info", &trh!("Samsung certificate saved ({who}, valid until {until})", "Samsung-Zertifikat gespeichert ({who}, gültig bis {until})"), None);
     ensure_package(db, paths, server_url)?;
     Ok(status(db, paths, server_url))
 }
@@ -436,7 +444,7 @@ pub fn set_certificates(db: &Db, paths: &Paths, server_url: Option<&str>, author
 pub fn clear_certificates(db: &Db) -> Result<()> {
     db.set_kv(KV_SIGNING, "")?;
     db.set_kv(KV_INPUTS, "")?;
-    db.event("info", "Samsung-Zertifikat gelöscht", None);
+    db.event("info", &trh!("Samsung certificate deleted", "Samsung-Zertifikat gelöscht"), None);
     Ok(())
 }
 
@@ -444,7 +452,7 @@ pub fn clear_certificates(db: &Db) -> Result<()> {
 /// Returns the new version, if it built one.
 pub fn ensure_package(db: &Db, paths: &Paths, server_url: Option<&str>) -> Result<Option<String>> {
     let Some(s) = stored(db) else { return Ok(None) };
-    let url = server_url.context("Die eigene Adresse im Netz ist nicht bekannt")?;
+    let url = server_url.context(tr!("The server's own network address is not known", "Die eigene Adresse im Netz ist nicht bekannt"))?;
     let mut h = Sha256::new();
     h.update(url.as_bytes());
     // a new server version builds a new app, numbered like the server
@@ -471,7 +479,7 @@ pub fn ensure_package(db: &Db, paths: &Paths, server_url: Option<&str>) -> Resul
     std::fs::rename(&tmp, paths.install.join(format!("{PACKAGE_ID}.wgt")))?;
     db.set_kv(KV_BUILD, &version)?;
     db.set_kv(KV_INPUTS, &inputs)?;
-    db.event("info", &format!("Rahmen-App {version} gebaut und signiert (Server {url})"), None);
+    db.event("info", &trh!("Frame app {version} built and signed (server {url})", "Rahmen-App {version} gebaut und signiert (Server {url})"), None);
     Ok(Some(version))
 }
 

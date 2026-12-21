@@ -203,31 +203,39 @@ impl Settings {
     }
 }
 
-pub const MOUNTS: [(&str, &str); 4] = [
-    ("portrait_ccw", "Hochkant (nach links gedreht)"),
-    ("portrait_cw", "Hochkant (nach rechts gedreht)"),
-    ("landscape", "Quer"),
-    ("landscape_flipped", "Quer, auf dem Kopf"),
-];
+pub const MOUNTS: [&str; 4] = ["portrait_ccw", "portrait_cw", "landscape", "landscape_flipped"];
 
-pub const STATES: [(&str, &str); 16] = [
-    ("BW", "Baden-Württemberg"),
-    ("BY", "Bayern"),
-    ("BE", "Berlin"),
-    ("BB", "Brandenburg"),
-    ("HB", "Bremen"),
-    ("HH", "Hamburg"),
-    ("HE", "Hessen"),
-    ("MV", "Mecklenburg-Vorpommern"),
-    ("NI", "Niedersachsen"),
-    ("NW", "Nordrhein-Westfalen"),
-    ("RP", "Rheinland-Pfalz"),
-    ("SL", "Saarland"),
-    ("SN", "Sachsen"),
-    ("ST", "Sachsen-Anhalt"),
-    ("SH", "Schleswig-Holstein"),
-    ("TH", "Thüringen"),
-];
+/// The mounts with their names in the request's language, in the order of `MOUNTS`.
+pub fn mounts() -> Vec<(&'static str, String)> {
+    vec![
+        ("portrait_ccw", tr!("Portrait (rotated left)", "Hochkant (nach links gedreht)")),
+        ("portrait_cw", tr!("Portrait (rotated right)", "Hochkant (nach rechts gedreht)")),
+        ("landscape", tr!("Landscape", "Quer")),
+        ("landscape_flipped", tr!("Landscape, upside down", "Quer, auf dem Kopf")),
+    ]
+}
+
+/// The German states (for the public holidays) with their names in the request's language.
+pub fn states() -> Vec<(&'static str, String)> {
+    vec![
+        ("BW", tr!("Baden-Württemberg", "Baden-Württemberg")),
+        ("BY", tr!("Bavaria", "Bayern")),
+        ("BE", tr!("Berlin", "Berlin")),
+        ("BB", tr!("Brandenburg", "Brandenburg")),
+        ("HB", tr!("Bremen", "Bremen")),
+        ("HH", tr!("Hamburg", "Hamburg")),
+        ("HE", tr!("Hesse", "Hessen")),
+        ("MV", tr!("Mecklenburg-Western Pomerania", "Mecklenburg-Vorpommern")),
+        ("NI", tr!("Lower Saxony", "Niedersachsen")),
+        ("NW", tr!("North Rhine-Westphalia", "Nordrhein-Westfalen")),
+        ("RP", tr!("Rhineland-Palatinate", "Rheinland-Pfalz")),
+        ("SL", tr!("Saarland", "Saarland")),
+        ("SN", tr!("Saxony", "Sachsen")),
+        ("ST", tr!("Saxony-Anhalt", "Sachsen-Anhalt")),
+        ("SH", tr!("Schleswig-Holstein", "Schleswig-Holstein")),
+        ("TH", tr!("Thuringia", "Thüringen")),
+    ]
+}
 
 // -- information sources ------------------------------------------------------------
 
@@ -376,7 +384,8 @@ impl Trip {
             return n.to_string();
         }
         let p = self.place.split(',').next().unwrap_or("").trim();
-        if p.is_empty() { "Urlaub".into() } else { p.to_string() }
+        // the picture's word, so in the household's language
+        if p.is_empty() { trh!("Holiday", "Urlaub") } else { p.to_string() }
     }
 }
 

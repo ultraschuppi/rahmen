@@ -41,11 +41,11 @@ fn get(url: &str) -> Result<ureq::http::Response<ureq::Body>> {
         .user_agent(concat!("rahmen/", env!("CARGO_PKG_VERSION")))
         .build()
         .new_agent();
-    let r = agent.get(url).header("accept", "application/vnd.github+json").call().map_err(|e| anyhow!("GitHub nicht erreichbar: {e}"))?;
+    let r = agent.get(url).header("accept", "application/vnd.github+json").call().map_err(|e| anyhow!(tr!("GitHub not reachable: {e}", "GitHub nicht erreichbar: {e}")))?;
     match r.status().as_u16() {
         200..=299 => Ok(r),
-        404 => bail!("keine Version gefunden (ist das Repository öffentlich?)"),
-        s => bail!("GitHub antwortet mit HTTP {s}"),
+        404 => bail!(tr!("no version found (is the repository public?)", "keine Version gefunden (ist das Repository öffentlich?)")),
+        s => bail!(tr!("GitHub answers with HTTP {s}", "GitHub antwortet mit HTTP {s}")),
     }
 }
 
@@ -69,7 +69,7 @@ fn download(url: &str, limit: u64) -> Result<Vec<u8>> {
 /// Why this program can't replace itself, if it can't.
 pub fn cannot_apply() -> Option<String> {
     if ASSET.is_none() {
-        return Some("Dieses Programm ist selbst gebaut; Updates dann von Hand.".into());
+        return Some(tr!("This program was built by hand; update it by hand, too.", "Dieses Programm ist selbst gebaut; Updates dann von Hand."));
     }
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
@@ -79,10 +79,13 @@ pub fn cannot_apply() -> Option<String> {
             let _ = std::fs::remove_file(&probe);
             None
         }
-        Err(_) => Some(format!(
-            "Der Server darf {} nicht ändern. Einmal die Installation neu ausführen (siehe README), danach geht das Update hier.",
-            dir.display()
-        )),
+        Err(_) => {
+            let dir = dir.display();
+            Some(tr!(
+                "The server may not change {dir}. Run the installation once more (see README), then updating works here.",
+                "Der Server darf {dir} nicht ändern. Einmal die Installation neu ausführen (siehe README), danach geht das Update hier."
+            ))
+        }
     }
 }
 
@@ -102,14 +105,14 @@ pub fn apply(version: &str, data: &Path, db: &crate::db::Db) -> Result<()> {
             let (h, n) = (p.next()?, p.next()?);
             (n.trim_start_matches('*') == asset).then(|| h.to_lowercase())
         })
-        .ok_or_else(|| anyhow!("{asset} fehlt in Version {version}"))?;
+        .ok_or_else(|| anyhow!(tr!("{asset} is missing in version {version}", "{asset} fehlt in Version {version}")))?;
     let bin = download(&format!("{base}/{asset}"), 200 * 1024 * 1024)?;
     let got = Sha256::digest(&bin).iter().map(|b| format!("{b:02x}")).collect::<String>();
     if got != want {
-        bail!("Prüfsumme stimmt nicht, Update abgebrochen");
+        bail!(tr!("Checksum does not match, update cancelled", "Prüfsumme stimmt nicht, Update abgebrochen"));
     }
     // a copy of the database first, so a bad version can be undone
-    backup(data, db).context("Sicherung der Datenbank")?;
+    backup(data, db).context(tr!("Backup of the database", "Sicherung der Datenbank"))?;
     let exe = std::env::current_exe()?;
     let new = exe.with_file_name(".rahmen.new");
     std::fs::write(&new, &bin)?;
@@ -123,7 +126,7 @@ pub fn apply(version: &str, data: &Path, db: &crate::db::Db) -> Result<()> {
     let _ = std::fs::remove_file(&old);
     let _ = std::fs::hard_link(&exe, &old);
     std::fs::rename(&new, &exe)?;
-    db.event("info", &format!("Update von {CURRENT} auf {version} eingespielt, starte neu"), None);
+    db.event("info", &trh!("Update from {CURRENT} to {version} installed, restarting", "Update von {CURRENT} auf {version} eingespielt, starte neu"), None);
     Ok(())
 }
 
@@ -144,16 +147,24 @@ fn backup(data: &Path, db: &crate::db::Db) -> Result<PathBuf> {
 
 /// `rahmen update` on the command line: same as the button, then restarts the service.
 pub fn cli(data: &Path, db: &crate::db::Db) -> Result<()> {
-    println!("Installiert: {CURRENT}");
+    println!("{}", trh!("Installed: {CURRENT}", "Installiert: {CURRENT}"));
     let l = latest()?;
     if !newer(&l.version, CURRENT) {
-        println!("Das ist die neueste Version.");
+        println!("{}", trh!("This is the newest version.", "Das ist die neueste Version."));
         return Ok(());
     }
-    println!("Neu: {} – wird geladen …", l.version);
+    let v = &l.version;
+    println!("{}", trh!("New: {v} – loading …", "Neu: {v} – wird geladen …"));
     apply(&l.version, data, db)?;
     let restarted = std::process::Command::new("systemctl").args(["restart", "rahmen"]).status().is_ok_and(|s| s.success());
-    println!("{}", if restarted { "Fertig, der Dienst läuft mit der neuen Version." } else { "Fertig. Jetzt rahmen neu starten." });
+    println!(
+        "{}",
+        if restarted {
+            trh!("Done, the service runs the new version.", "Fertig, der Dienst läuft mit der neuen Version.")
+        } else {
+            trh!("Done. Now restart rahmen.", "Fertig. Jetzt rahmen neu starten.")
+        }
+    );
     Ok(())
 }
 

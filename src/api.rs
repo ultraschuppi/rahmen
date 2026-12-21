@@ -16,7 +16,7 @@ use crate::db::{now, Crop, Occasion, Photo};
 use crate::library::{self, Added};
 use crate::render;
 use crate::sched::{Sched, SlotAt};
-use crate::settings::{Settings, MOUNTS, STATES};
+use crate::settings::{mounts, states, Settings, MOUNTS};
 use crate::sources;
 use crate::Shared;
 
@@ -35,12 +35,17 @@ fn bad(msg: &str) -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, msg.into())
 }
 fn not_found() -> ApiError {
-    ApiError(StatusCode::NOT_FOUND, "nicht gefunden".into())
+    ApiError(StatusCode::NOT_FOUND, tr!("not found", "nicht gefunden"))
 }
 type R = Result<Response, ApiError>;
 
+/// Runs `f` on a blocking thread, in the request's language (texts made there follow the browser).
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, ApiError> {
-    tokio::task::spawn_blocking(f).await.map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
+    let l = crate::i18n::lang();
+    let h = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || h.block_on(crate::i18n::scope(l, async move { f() })))
+        .await
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
 fn photo_json(p: &Photo) -> Value {
@@ -50,15 +55,21 @@ fn photo_json(p: &Photo) -> Value {
 }
 
 const WEEKDAYS: [&str; 7] = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
+const WEEKDAYS_EN: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const MONTHS_EN: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 fn day_label(sc: &Sched, date: &str) -> String {
     let Ok(d) = NaiveDate::parse_from_str(date, "%Y-%m-%d") else { return date.into() };
     let today = sc.date_of(now());
+    let wd = d.weekday().num_days_from_monday() as usize;
     match (d - today).num_days() {
-        0 => "Heute".into(),
-        1 => "Morgen".into(),
-        -1 => "Gestern".into(),
-        _ => format!("{} {}.{}.", WEEKDAYS[d.weekday().num_days_from_monday() as usize], d.day(), d.month()),
+        0 => tr!("Today", "Heute"),
+        1 => tr!("Tomorrow", "Morgen"),
+        -1 => tr!("Yesterday", "Gestern"),
+        _ => match crate::i18n::lang() {
+            crate::i18n::Lang::De => format!("{} {}.{}.", WEEKDAYS[wd], d.day(), d.month()),
+            crate::i18n::Lang::En => format!("{} {} {}", WEEKDAYS_EN[wd], d.day(), MONTHS_EN[d.month0() as usize]),
+        },
     }
 }
 
@@ -191,14 +202,14 @@ pub async fn slot_action(State(st): State<Shared>, Path((key, action)): Path<(St
         let sc = Sched::new(&st2.db);
         let slot = sc.slot_by_key(&key).ok_or_else(not_found)?;
         if st2.db.slot(&key).is_some_and(|r| r.served_at.is_some()) {
-            return Err(bad("Dieses Bild hängt schon am Rahmen."));
+            return Err(bad(&tr!("This picture is already on the frame.", "Dieses Bild hängt schon am Rahmen.")));
         }
         match action.as_str() {
             "reroll" => {
                 sc.reroll(&slot);
             }
             "pin" => {
-                let id = body.photo_id.or_else(|| sc.photo_for(&slot, true).map(|p| p.id)).ok_or_else(|| bad("kein Bild"))?;
+                let id = body.photo_id.or_else(|| sc.photo_for(&slot, true).map(|p| p.id)).ok_or_else(|| bad(&tr!("no picture", "kein Bild")))?;
                 st2.db.photo(id).filter(|p| p.deleted_at.is_none()).ok_or_else(not_found)?;
                 sc.pin(&slot, id);
             }
@@ -267,9 +278,9 @@ async fn receive(st: &Shared, mp: &mut Multipart) -> Result<(Vec<i64>, Vec<i64>,
             by = field.text().await.ok().filter(|s| !s.is_empty());
             continue;
         }
-        let name = field.file_name().unwrap_or("bild").to_string();
+        let name = field.file_name().map(str::to_string).unwrap_or_else(|| tr!("picture", "bild"));
         if field.content_type().is_some_and(|c| !c.starts_with("image/") && c != "application/octet-stream") {
-            errors.push(format!("{name}: kein Bild"));
+            errors.push(tr!("{name}: not a picture", "{name}: kein Bild"));
             continue;
         }
         let bytes = field.bytes().await.map_err(|e| bad(&e.to_string()))?;
@@ -380,7 +391,7 @@ pub async fn photo_next(State(st): State<Shared>, Path(id): Path<i64>) -> R {
     let v = blocking(move || -> Result<Value, ApiError> {
         let sc = Sched::new(&st2.db);
         st2.db.photo(id).filter(|p| p.deleted_at.is_none()).ok_or_else(not_found)?;
-        let slot = sc.next_slot(now()).ok_or_else(|| bad("kein nächster Termin"))?;
+        let slot = sc.next_slot(now()).ok_or_else(|| bad(&tr!("no next slot", "kein nächster Termin")))?;
         sc.pin(&slot, id);
         if let Some(p) = st2.db.photo(id) {
             let _ = sc.ensure_slot_render(&st2.paths, &slot, &p);
@@ -469,8 +480,8 @@ pub async fn test_pattern_preview(State(st): State<Shared>) -> Response {
 
 pub async fn settings_get(State(st): State<Shared>) -> R {
     let s = st.db.settings();
-    let mounts: Vec<Value> = MOUNTS.iter().map(|(k, v)| json!({"id": k, "label": v})).collect();
-    let states: Vec<Value> = STATES.iter().map(|(k, v)| json!({"id": k, "label": v})).collect();
+    let mounts: Vec<Value> = mounts().iter().map(|(k, v)| json!({"id": k, "label": v})).collect();
+    let states: Vec<Value> = states().iter().map(|(k, v)| json!({"id": k, "label": v})).collect();
     // passwords never leave the server
     let shown = Settings { info: s.info.masked(), ..s.clone() };
     Ok(Json(json!({ "settings": shown, "mounts": mounts, "states": states, "battery_estimate": battery_estimate(&s) })).into_response())
@@ -484,7 +495,7 @@ pub async fn settings_put(State(st): State<Shared>, Json(mut s): Json<Settings>)
         k.user = k.user.trim().to_string();
     }
     if s.info.untis.kids.iter().any(|k| k.configured() && k.name.trim().is_empty()) {
-        return Err(bad("Jedes Kind braucht einen Namen."));
+        return Err(bad(&tr!("Every child needs a name.", "Jedes Kind braucht einen Namen.")));
     }
     // server and login name of the school from whatever was typed (needs the network at times)
     let kids = s.info.untis.kids.clone();
@@ -504,7 +515,10 @@ pub async fn settings_put(State(st): State<Shared>, Json(mut s): Json<Settings>)
             .map(|(i, mut c)| {
                 c.url = c.url.trim().to_string();
                 if c.name.trim().is_empty() {
-                    c.name = sources::ical::fetch(&c.url).ok().and_then(|ics| sources::ical::calendar_name(&ics)).unwrap_or_else(|| format!("Kalender {}", i + 1));
+                    c.name = sources::ical::fetch(&c.url).ok().and_then(|ics| sources::ical::calendar_name(&ics)).unwrap_or_else(|| {
+                        let n = i + 1;
+                        tr!("Calendar {n}", "Kalender {n}")
+                    });
                 }
                 c
             })
@@ -521,17 +535,17 @@ pub async fn settings_put(State(st): State<Shared>, Json(mut s): Json<Settings>)
         t.ski.retain(|r| !r.url.trim().is_empty());
     }
     if s.info.trips.iter().any(|t| t.dates().is_none()) {
-        return Err(bad("Jeder Urlaub braucht ein Anfangsdatum."));
+        return Err(bad(&tr!("Every holiday needs a start date.", "Jeder Urlaub braucht ein Anfangsdatum.")));
     }
     s.info.trips.sort_by(|a, b| a.from.cmp(&b.from));
     if s.schedule.timezone.parse::<chrono_tz::Tz>().is_err() {
-        return Err(bad("unbekannte Zeitzone"));
+        return Err(bad(&tr!("unknown time zone", "unbekannte Zeitzone")));
     }
-    if !MOUNTS.iter().any(|(k, _)| *k == s.display.mount) {
-        return Err(bad("unbekannte Ausrichtung"));
+    if !MOUNTS.contains(&s.display.mount.as_str()) {
+        return Err(bad(&tr!("unknown orientation", "unbekannte Ausrichtung")));
     }
     if s.schedule.weekday.is_empty() && s.schedule.weekend.is_empty() {
-        return Err(bad("Mindestens eine Uhrzeit, bitte."));
+        return Err(bad(&tr!("At least one time, please.", "Mindestens eine Uhrzeit, bitte.")));
     }
     // slots closer together than early_minutes would melt into one
     let min_gap = s.schedule.early_minutes.max(0) + 1;
@@ -543,7 +557,7 @@ pub async fn settings_put(State(st): State<Shared>, Json(mut s): Json<Settings>)
             .collect();
         mins.sort_unstable();
         if mins.windows(2).any(|w| w[1] - w[0] < min_gap) {
-            return Err(bad(&format!("Uhrzeiten müssen mindestens {min_gap} Minuten auseinanderliegen.")));
+            return Err(bad(&tr!("Times must be at least {min_gap} minutes apart.", "Uhrzeiten müssen mindestens {min_gap} Minuten auseinanderliegen.")));
         }
     }
     let old = st.db.settings();
@@ -564,10 +578,10 @@ pub async fn settings_put(State(st): State<Shared>, Json(mut s): Json<Settings>)
             // drop chosen-but-not-pinned future slots: their times may not exist any more
             st.db.conn().execute("DELETE FROM slots WHERE served_at IS NULL AND pinned=0 AND slot_ts > ?", [now()])?;
         }
-        st.db.event("info", "Zeitplan geändert", None);
+        st.db.event("info", &trh!("Schedule changed", "Zeitplan geändert"), None);
     }
     if old.display != s.display || old.tone != s.tone {
-        st.db.event("info", "Darstellung geändert, Bilder werden neu vorbereitet", None);
+        st.db.event("info", &trh!("Display changed, pictures are being prepared again", "Darstellung geändert, Bilder werden neu vorbereitet"), None);
     }
     if old.info != s.info {
         if old.info.weather != s.info.weather {
@@ -617,7 +631,7 @@ pub struct NameBody {
 
 pub async fn info_geocode(Json(b): Json<NameBody>) -> R {
     if b.name.trim().len() < 2 {
-        return Err(bad("Ortsname, bitte."));
+        return Err(bad(&tr!("A place name, please.", "Ortsname, bitte.")));
     }
     let places = blocking(move || sources::weather::geocode(&b.name)).await??;
     Ok(Json(json!({ "places": places })).into_response())
@@ -626,7 +640,7 @@ pub async fn info_geocode(Json(b): Json<NameBody>) -> R {
 /// WebUntis school search: name → server and login name for the kid card.
 pub async fn info_untis_schools(Json(b): Json<NameBody>) -> R {
     if b.name.trim().len() < 3 {
-        return Err(bad("Mindestens drei Zeichen, bitte."));
+        return Err(bad(&tr!("At least three characters, please.", "Mindestens drei Zeichen, bitte.")));
     }
     let r = blocking(move || sources::untis::search_schools(&b.name)).await?;
     match r {
@@ -705,7 +719,7 @@ fn forget_occasion_slots(st: &Shared, o: &Occasion) {
 
 pub async fn occasion_save(State(st): State<Shared>, id: Option<Path<i64>>, Json(mut o): Json<Occasion>) -> R {
     if o.name.trim().is_empty() || NaiveDate::from_ymd_opt(o.year.unwrap_or(2024), o.month, o.day).is_none() {
-        return Err(bad("Name und ein gültiges Datum, bitte."));
+        return Err(bad(&tr!("A name and a valid date, please.", "Name und ein gültiges Datum, bitte.")));
     }
     o.text = o.text.chars().take(80).collect();
     {
@@ -751,11 +765,11 @@ pub async fn panel_action(State(st): State<Shared>, Path((id, action)): Path<(St
     match action.as_str() {
         "approve" => {
             st.db.conn().execute("UPDATE devices SET approved=1 WHERE device_id=?", [&id])?;
-            st.db.event("info", &format!("Rahmen {id} freigegeben"), Some(&id));
+            st.db.event("info", &trh!("Frame {id} approved", "Rahmen {id} freigegeben"), Some(&id));
         }
         "forget" => {
             st.db.conn().execute("DELETE FROM devices WHERE device_id=?", [&id])?;
-            st.db.event("info", &format!("Rahmen {id} entfernt"), Some(&id));
+            st.db.event("info", &trh!("Frame {id} removed", "Rahmen {id} entfernt"), Some(&id));
         }
         "rename" => {
             let name: String = body.and_then(|b| b.0.name).unwrap_or_default().chars().take(40).collect();
@@ -790,7 +804,7 @@ pub async fn package_upload(State(st): State<Shared>, mut mp: Multipart) -> R {
         let pk = library::package(&crate::library::Paths { install: probe.clone(), ..st.paths.clone() });
         let Some(pk) = pk else {
             let _ = std::fs::remove_dir_all(&probe);
-            return Err(bad("Das ist kein Tizen-Paket (.wgt mit config.xml)."));
+            return Err(bad(&tr!("This is not a Tizen package (.wgt with config.xml).", "Das ist kein Tizen-Paket (.wgt mit config.xml).")));
         };
         for e in std::fs::read_dir(&st.paths.install)?.flatten() {
             if e.path().extension().is_some_and(|x| x == "wgt") {
@@ -799,10 +813,11 @@ pub async fn package_upload(State(st): State<Shared>, mut mp: Multipart) -> R {
         }
         std::fs::rename(probe.join("p.wgt"), st.paths.install.join(format!("{}.wgt", pk.package_id)))?;
         let _ = std::fs::remove_dir_all(&probe);
-        st.db.event("info", &format!("Rahmen-App {} Version {} bereitgestellt", pk.package_id, pk.version), None);
+        let (id, ver) = (&pk.package_id, &pk.version);
+        st.db.event("info", &trh!("Frame app {id} version {ver} provided", "Rahmen-App {id} Version {ver} bereitgestellt"), None);
         return Ok(Json(json!({"version": pk.version, "package_id": pk.package_id})).into_response());
     }
-    Err(bad("keine Datei"))
+    Err(bad(&tr!("no file", "keine Datei")))
 }
 
 pub async fn log(State(st): State<Shared>) -> R {
@@ -822,7 +837,7 @@ pub async fn battery_history(State(st): State<Shared>) -> R {
 // -- cutouts (Ausschnitte) --------------------------------------------------------
 
 fn cutouts_json(st: &Shared, id: i64) -> Value {
-    let formats: Vec<Value> = cutout::FORMATS.iter().map(|f| json!({ "key": f.key, "label": f.label, "ratio": f.ratio })).collect();
+    let formats: Vec<Value> = cutout::FORMATS.iter().map(|f| json!({ "key": f.key, "label": f.label(), "ratio": f.ratio })).collect();
     // cutouts in formats of earlier versions stay in the database but are not shown
     let cutouts: Vec<cutout::Cutout> = st.db.cutouts(id).into_iter().filter(|c| cutout::format(&c.format).is_some()).collect();
     json!({ "formats": formats, "cutouts": cutouts })
@@ -852,10 +867,10 @@ pub struct CutoutNew {
 /// A cutout the user drew: stored as chosen.
 pub async fn cutout_add(State(st): State<Shared>, Path(id): Path<i64>, Json(b): Json<CutoutNew>) -> R {
     let p = st.db.photo(id).ok_or_else(not_found)?;
-    let fmt = cutout::format(&b.format).ok_or_else(|| bad("unbekanntes Format"))?;
+    let fmt = cutout::format(&b.format).ok_or_else(|| bad(&tr!("unknown format", "unbekanntes Format")))?;
     let crop = render::fix_aspect(Crop { x: b.x, y: b.y, w: b.w, h: b.h }, p.width as u32, p.height as u32, (fmt.ratio * 1000.0) as u32, 1000);
     if !(crop.w > 0.05 && crop.h > 0.05) {
-        return Err(bad("Ausschnitt zu klein"));
+        return Err(bad(&tr!("Cutout too small", "Ausschnitt zu klein")));
     }
     st.db.conn().execute(
         "INSERT INTO cutouts(photo_id, format, x, y, w, h, score, suitable, source, chosen, created_at) \
@@ -952,10 +967,10 @@ pub async fn info_preview(State(st): State<Shared>, Query(q): Query<InfoPreviewQ
         // "photo": the photo alone with the weather on it, as on a day without information
         let layout = match q.layout.as_deref().unwrap_or("quarter") {
             "photo" => None,
-            l => Some(info::Layout::parse(l).ok_or_else(|| anyhow::anyhow!("unbekanntes Layout"))?),
+            l => Some(info::Layout::parse(l).ok_or_else(|| anyhow::anyhow!(tr!("unknown layout", "unbekanntes Layout")))?),
         };
         let t = now();
-        let mut slot = sc.frame_slot(t).or_else(|| sc.next_slot(t)).ok_or_else(|| anyhow::anyhow!("kein Termin"))?;
+        let mut slot = sc.frame_slot(t).or_else(|| sc.next_slot(t)).ok_or_else(|| anyhow::anyhow!(tr!("no slot", "kein Termin")))?;
         slot.first_of_day = q.when.as_deref().is_none_or(|w| w == "morning");
         slot.evening = q.when.as_deref() == Some("evening");
         if let Some(d) = q.date.filter(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").is_ok()) {
@@ -965,7 +980,7 @@ pub async fn info_preview(State(st): State<Shared>, Query(q): Query<InfoPreviewQ
             Some(id) => st2.db.photo(id),
             None => sc.photo_for(&slot, true),
         }
-        .ok_or_else(|| anyhow::anyhow!("kein Bild"))?;
+        .ok_or_else(|| anyhow::anyhow!(tr!("no picture", "kein Bild")))?;
         let mut d = sc.s.display.clone();
         d.mount = "landscape".into();
         let sc2 = Sched { db: sc.db, s: Settings { display: d, ..sc.s.clone() }, tz: sc.tz };
@@ -1012,7 +1027,7 @@ pub async fn info_waste_towns(Json(b): Json<WasteBody>) -> R {
 
 pub async fn info_waste_streets(Json(b): Json<WasteBody>) -> R {
     if b.town.trim().is_empty() {
-        return Err(bad("Erst den Ort wählen."));
+        return Err(bad(&tr!("Choose the town first.", "Erst den Ort wählen.")));
     }
     let r = blocking(move || sources::waste::provider(&b.provider).and_then(|p| sources::waste::streets(p, &b.town))).await?;
     r.map(|items| Json(json!({ "items": items })).into_response()).map_err(|e| bad(&e.to_string()))
@@ -1021,7 +1036,7 @@ pub async fn info_waste_streets(Json(b): Json<WasteBody>) -> R {
 /// The iCal link for one address, to be added as a calendar.
 pub async fn info_waste_feed(Json(b): Json<WasteBody>) -> R {
     if b.town.trim().is_empty() || b.street.trim().is_empty() || b.number.trim().is_empty() {
-        return Err(bad("Ort, Straße und Hausnummer, bitte."));
+        return Err(bad(&tr!("Town, street and house number, please.", "Ort, Straße und Hausnummer, bitte.")));
     }
     let r = blocking(move || sources::waste::provider(&b.provider).and_then(|p| sources::waste::feed(p, &b.town, &b.street, &b.number))).await?;
     r.map(|url| Json(json!({ "url": url })).into_response()).map_err(|e| bad(&e.to_string()))
@@ -1169,7 +1184,7 @@ pub async fn frame_cert_upload(State(st): State<Shared>, mut mp: Multipart) -> R
         }
     }
     let (Some(author), Some(dist)) = (author, dist) else {
-        return Err(bad("Bitte beide Dateien wählen: author.p12 und distributor.p12."));
+        return Err(bad(&tr!("Please choose both files: author.p12 and distributor.p12.", "Bitte beide Dateien wählen: author.p12 und distributor.p12.")));
     };
     if pw2.is_empty() {
         pw2 = pw.clone();
@@ -1210,9 +1225,9 @@ pub struct SamsungStart {
 pub async fn samsung_start(Json(b): Json<SamsungStart>) -> R {
     let duids: Vec<String> = b.duids.iter().map(|d| d.trim().to_string()).filter(|d| !d.is_empty()).collect();
     if duids.is_empty() || duids.iter().any(|d| d.len() < 8 || d.len() > 64 || !d.chars().all(|c| c.is_ascii_alphanumeric())) {
-        return Err(bad("Die Geräte-ID (DUID) besteht aus 8 bis 64 Buchstaben und Ziffern."));
+        return Err(bad(&tr!("The device ID (DUID) consists of 8 to 64 letters and digits.", "Die Geräte-ID (DUID) besteht aus 8 bis 64 Buchstaben und Ziffern.")));
     }
-    crate::samsung::helper_ps1(&b.origin, "x").map_err(|_| bad("Ungültige Adresse der Web-App"))?;
+    crate::samsung::helper_ps1(&b.origin, "x").map_err(|_| bad(&tr!("Invalid web app address", "Ungültige Adresse der Web-App")))?;
     let code = crate::samsung::start(duids, b.origin.clone());
     let o = &b.origin;
     Ok(Json(json!({
@@ -1230,12 +1245,19 @@ pub struct CodeQuery {
 
 pub async fn samsung_helper(Path(file): Path<String>, Query(q): Query<CodeQuery>) -> R {
     let origin = crate::samsung::origin_for(&q.c).ok_or_else(not_found)?;
-    let text = match file.as_str() {
-        "helper.ps1" => crate::samsung::helper_ps1(&origin, &q.c),
-        "helper.cmd" => crate::samsung::helper_cmd(&origin, &q.c),
-        "helper.pl" => crate::samsung::helper_pl(&origin, &q.c),
-        _ => return Err(not_found()),
+    if !["helper.ps1", "helper.cmd", "helper.pl"].contains(&file.as_str()) {
+        return Err(not_found());
     }
+    // in the language the sign-in was started in (curl sends no Accept-Language)
+    let l = crate::samsung::lang_for(&q.c).unwrap_or_else(crate::i18n::lang);
+    let text = crate::i18n::scope(l, async {
+        match file.as_str() {
+            "helper.ps1" => crate::samsung::helper_ps1(&origin, &q.c),
+            "helper.cmd" => crate::samsung::helper_cmd(&origin, &q.c),
+            _ => crate::samsung::helper_pl(&origin, &q.c),
+        }
+    })
+    .await
     .map_err(|e| bad(&e.to_string()))?;
     if file == "helper.cmd" {
         // to double-click on Windows (see samsung::helper_cmd)
@@ -1245,9 +1267,15 @@ pub async fn samsung_helper(Path(file): Path<String>, Query(q): Query<CodeQuery>
 }
 
 fn cert_page(ok: bool, msg: &str) -> Response {
-    let (title, back) = if ok { ("Zertifikat da", "<script>setTimeout(()=>location.href='/#/app',2500)</script>") } else { ("Das hat nicht geklappt", "") };
+    let (title, back) = if ok {
+        (tr!("Certificate ready", "Zertifikat da"), "<script>setTimeout(()=>location.href='/#/app',2500)</script>")
+    } else {
+        (tr!("That did not work", "Das hat nicht geklappt"), "")
+    };
+    let lang = crate::i18n::lang().code();
+    let link = tr!("Back to the frame app", "Zurück zur Rahmen-App");
     let html = format!(
-        "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>rahmen</title><body style='font-family:system-ui,sans-serif;max-width:36em;margin:3em auto;padding:0 1em'><h1>{title}</h1><p>{}</p><p><a href='/#/app'>Zurück zur Rahmen-App</a></p>{back}",
+        "<!doctype html><html lang={lang}><meta charset=utf-8><meta name=viewport content='width=device-width'><title>rahmen</title><body style='font-family:system-ui,sans-serif;max-width:36em;margin:3em auto;padding:0 1em'><h1>{title}</h1><p>{}</p><p><a href='/#/app'>{link}</a></p>{back}",
         msg.replace('&', "&amp;").replace('<', "&lt;")
     );
     ([("content-type", "text/html; charset=utf-8")], html).into_response()
@@ -1265,9 +1293,30 @@ pub async fn samsung_finish(State(st): State<Shared>, axum::Form(f): axum::Form<
     match r {
         Ok(Ok(v)) => {
             let ver = v["package"]["version"].as_str().unwrap_or("?").to_string();
-            cert_page(true, &format!("Samsung hat das Zertifikat ausgestellt. Die Rahmen-App {ver} ist gebaut und signiert; der Rahmen holt sie beim nächsten Aufwachen."))
+            cert_page(true, &tr!("Samsung issued the certificate. Frame app {ver} is built and signed; the frame fetches it the next time it wakes up.", "Samsung hat das Zertifikat ausgestellt. Die Rahmen-App {ver} ist gebaut und signiert; der Rahmen holt sie beim nächsten Aufwachen."))
         }
         Ok(Err(e)) => cert_page(false, &format!("{e:#}")),
         Err(e) => cert_page(false, &e.1),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::i18n::{scope, Lang};
+
+    /// Texts made on the blocking thread follow the request's language, not the household's.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn blocking_keeps_the_language() {
+        let de = scope(Lang::De, async { super::blocking(|| tr!("no file", "keine Datei")).await.ok() }).await;
+        assert_eq!(de.as_deref(), Some("keine Datei"));
+        let en = scope(Lang::En, async { super::blocking(|| tr!("no file", "keine Datei")).await.ok() }).await;
+        assert_eq!(en.as_deref(), Some("no file"));
+    }
+
+    /// The same on the single-threaded runtime the HTTP tests use.
+    #[tokio::test]
+    async fn blocking_on_current_thread() {
+        let de = scope(Lang::De, async { super::blocking(|| tr!("no file", "keine Datei")).await.ok() }).await;
+        assert_eq!(de.as_deref(), Some("keine Datei"));
     }
 }

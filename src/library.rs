@@ -76,7 +76,9 @@ fn taken_at(bytes: &[u8]) -> Option<String> {
 
 /// Stores a photo (deduplicated by content) and makes its thumbnail. Blocking: run off the async pool.
 pub fn add_bytes(db: &Db, paths: &Paths, bytes: &[u8], filename: &str, source: &str, added_by: Option<&str>) -> Result<Added> {
-    let Some(ext) = sniff_ext(bytes) else { bail!("{filename}: kein Bildformat, das ich lesen kann (JPEG, PNG, WebP …)") };
+    let Some(ext) = sniff_ext(bytes) else {
+        bail!(tr!("{filename}: not a picture format I can read (JPEG, PNG, WebP …)", "{filename}: kein Bildformat, das ich lesen kann (JPEG, PNG, WebP …)"))
+    };
     let sha1 = sha1_smol::Sha1::from(bytes).digest().to_string();
     let existing = db.conn().query_row("SELECT id FROM photos WHERE sha1=?", [&sha1], |r| r.get::<_, i64>(0)).ok();
     if let Some(id) = existing {
@@ -111,7 +113,7 @@ pub fn add_bytes(db: &Db, paths: &Paths, bytes: &[u8], filename: &str, source: &
     let s = (480.0 / w.max(h) as f32).min(1.0);
     let small = image::imageops::thumbnail(&img, ((w as f32 * s) as u32).max(1), ((h as f32 * s) as u32).max(1));
     std::fs::write(paths.thumb(id), render::jpeg(&small, 80)?)?;
-    db.event("info", &format!("Bild hinzugefügt: {filename} ({w}×{h})"), None);
+    db.event("info", &trh!("Picture added: {filename} ({w}×{h})", "Bild hinzugefügt: {filename} ({w}×{h})"), None);
     Ok(Added::New(id))
 }
 

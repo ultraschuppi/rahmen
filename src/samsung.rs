@@ -138,13 +138,13 @@ impl Login {
             fields.insert(url_decode(k), url_decode(v));
         }
         let v: Value = match fields.get("code") {
-            Some(c) => serde_json::from_str(c).context("Antwort der Samsung-Anmeldung unlesbar")?,
+            Some(c) => serde_json::from_str(c).context(tr!("Answer of the Samsung sign-in unreadable", "Antwort der Samsung-Anmeldung unlesbar"))?,
             None => serde_json::to_value(&fields)?,
         };
         let s = |k: &str| v.get(k).and_then(|x| x.as_str().map(String::from).or_else(|| x.as_i64().map(|n| n.to_string())));
         Ok(Login {
-            token: s("access_token").ok_or_else(|| anyhow!("Die Samsung-Anmeldung hat kein Token geliefert"))?,
-            user_id: s("userId").or_else(|| s("user_id")).ok_or_else(|| anyhow!("Die Samsung-Anmeldung hat keine Nutzer-ID geliefert"))?,
+            token: s("access_token").ok_or_else(|| anyhow!(tr!("The Samsung sign-in delivered no token", "Die Samsung-Anmeldung hat kein Token geliefert")))?,
+            user_id: s("userId").or_else(|| s("user_id")).ok_or_else(|| anyhow!(tr!("The Samsung sign-in delivered no user ID", "Die Samsung-Anmeldung hat keine Nutzer-ID geliefert")))?,
             email: s("inputEmailID").or_else(|| s("email")).unwrap_or_default(),
         })
     }
@@ -176,12 +176,12 @@ fn post_form(path: &str, fields: &[(&str, &str)], csr: (&str, &str)) -> Result<S
         .and_then(|v| v["error"]["description"].as_str().or(v["error"]["name"].as_str()).map(String::from))
         .unwrap_or_else(|| text.chars().take(200).collect());
     if status == 403 {
-        bail!("Samsung lässt gerade keine weiteren Anfragen zu (403). Bitte in einer Stunde nochmal. {detail}");
+        bail!(tr!("Samsung is not taking further requests right now (403). Please try again in an hour. {detail}", "Samsung lässt gerade keine weiteren Anfragen zu (403). Bitte in einer Stunde nochmal. {detail}"));
     }
     if status == 401 {
-        bail!("Samsung lehnt die Anmeldung ab ({detail}). Hat das Samsung-Konto eine E-Mail-Adresse?");
+        bail!(tr!("Samsung refuses the sign-in ({detail}). Does the Samsung account have an email address?", "Samsung lehnt die Anmeldung ab ({detail}). Hat das Samsung-Konto eine E-Mail-Adresse?"));
     }
-    bail!("Samsung antwortet mit {status}: {detail}")
+    bail!(tr!("Samsung answers with {status}: {detail}", "Samsung antwortet mit {status}: {detail}"))
 }
 
 pub struct Keys {
@@ -197,7 +197,8 @@ pub fn new_keys() -> Result<Keys> {
 fn signer(key: &RsaPrivateKey, issued: &str, ca: &[u8]) -> Result<Signer> {
     let mut certs = pem_certs(issued);
     if certs.is_empty() {
-        bail!("Samsung hat kein Zertifikat geschickt: {}", issued.chars().take(200).collect::<String>());
+        let start = issued.chars().take(200).collect::<String>();
+        bail!(tr!("Samsung sent no certificate: {start}", "Samsung hat kein Zertifikat geschickt: {start}"));
     }
     if certs.len() == 1 {
         certs.push(ca.to_vec());
@@ -209,16 +210,16 @@ fn signer(key: &RsaPrivateKey, issued: &str, ca: &[u8]) -> Result<Signer> {
 pub fn request(login: &Login, keys: &Keys, duids: &[String]) -> Result<(Signer, Signer)> {
     let base = [("access_token", login.token.as_str()), ("user_id", login.user_id.as_str()), ("platform", "VD")];
     let author_csr = csr(&keys.author, "rahmen", None, None)?;
-    let author = post_form("/v3/authors", &base, ("author.csr", &author_csr)).context("Autor-Zertifikat")?;
+    let author = post_form("/v3/authors", &base, ("author.csr", &author_csr)).context(tr!("author certificate", "Autor-Zertifikat"))?;
     let email = if login.email.contains('@') { Some(login.email.as_str()) } else { None };
     let dist_csr = csr(&keys.distributor, "TizenSDK", email, Some(duids))?;
     let mut fields = base.to_vec();
     fields.extend([("privilege_level", "Partner"), ("developer_type", "Individual")]);
     // Samsung's tool asks for the device profile first; for TVs it is not needed, so failures are fine.
     if let Err(e) = post_form("/v1/distributors", &fields, ("distributor.csr", &dist_csr)) {
-        tracing::info!("Samsung-Geräteprofil: {e:#}");
+        tracing::info!("Samsung device profile: {e:#}");
     }
-    let dist = post_form("/v3/distributors", &fields, ("distributor.csr", &dist_csr)).context("Verteiler-Zertifikat")?;
+    let dist = post_form("/v3/distributors", &fields, ("distributor.csr", &dist_csr)).context(tr!("distributor certificate", "Verteiler-Zertifikat"))?;
     Ok((signer(&keys.author, &author, AUTHOR_CA)?, signer(&keys.distributor, &dist, PARTNER_CA)?))
 }
 
@@ -228,6 +229,8 @@ pub struct Pending {
     pub code: String,
     pub duids: Vec<String>,
     pub origin: String,
+    /// the web app's language when the sign-in started: the helper is fetched by curl, which has none
+    pub lang: crate::i18n::Lang,
     pub until: Instant,
     pub keys: Arc<Mutex<Option<Result<Keys, String>>>>,
 }
@@ -243,7 +246,7 @@ pub fn start(duids: Vec<String>, origin: String) -> String {
         let r = new_keys().map_err(|e| e.to_string());
         *k2.lock().unwrap() = Some(r);
     });
-    *PENDING.lock().unwrap() = Some(Pending { code: code.clone(), duids, origin, until: Instant::now() + Duration::from_secs(30 * 60), keys });
+    *PENDING.lock().unwrap() = Some(Pending { code: code.clone(), duids, origin, lang: crate::i18n::lang(), until: Instant::now() + Duration::from_secs(30 * 60), keys });
     code
 }
 
@@ -253,21 +256,27 @@ pub fn origin_for(code: &str) -> Option<String> {
     p.as_ref().filter(|p| p.code == code && Instant::now() < p.until).map(|p| p.origin.clone())
 }
 
+/// The language of the pending sign-in with this code.
+pub fn lang_for(code: &str) -> Option<crate::i18n::Lang> {
+    let p = PENDING.lock().unwrap();
+    p.as_ref().filter(|p| p.code == code).map(|p| p.lang)
+}
+
 /// Finishes the sign-in with Samsung's answer: returns both certificates.
 pub fn finish(code: &str, raw: &str) -> Result<(Signer, Signer)> {
     let (duids, keys) = {
         let p = PENDING.lock().unwrap();
-        let p = p.as_ref().filter(|p| p.code == code && Instant::now() < p.until).ok_or_else(|| anyhow!("Dieser Anmeldeversuch ist abgelaufen. Bitte in der Web-App neu starten."))?;
+        let p = p.as_ref().filter(|p| p.code == code && Instant::now() < p.until).ok_or_else(|| anyhow!(tr!("This sign-in attempt has expired. Please start again in the web app.", "Dieser Anmeldeversuch ist abgelaufen. Bitte in der Web-App neu starten.")))?;
         (p.duids.clone(), p.keys.clone())
     };
     let login = Login::from_form(raw)?;
     let started = Instant::now();
     let keys = loop {
         if let Some(r) = keys.lock().unwrap().take() {
-            break r.map_err(|e| anyhow!("Schlüssel: {e}"))?;
+            break r.map_err(|e| anyhow!(tr!("Keys: {e}", "Schlüssel: {e}")))?;
         }
         if started.elapsed() > Duration::from_secs(120) {
-            bail!("Die Schlüssel sind nicht fertig geworden");
+            bail!(tr!("The keys did not get finished", "Die Schlüssel sind nicht fertig geworden"));
         }
         std::thread::sleep(Duration::from_millis(200));
     };
@@ -281,19 +290,25 @@ pub fn finish(code: &str, raw: &str) -> Result<(Signer, Signer)> {
 fn safe_origin(o: &str) -> Result<()> {
     let ok = (o.starts_with("http://") || o.starts_with("https://")) && o.chars().all(|c| c.is_ascii_alphanumeric() || ":/.-[]_".contains(c));
     if !ok {
-        bail!("ungültige Adresse");
+        bail!(tr!("invalid address", "ungültige Adresse"));
     }
     Ok(())
 }
 
 fn form_html(origin: &str, code: &str) -> String {
-    format!("<!doctype html><meta charset=utf-8><title>rahmen</title><p style=font-family:sans-serif>Einen Moment, das Zertifikat wird geholt ...</p><form id=f method=post action=\"{origin}/frame-cert/samsung\"><input type=hidden name=c value=\"{code}\"><input type=hidden name=raw value=\"RAW\"></form><script>document.getElementById('f').submit()</script>")
+    let wait = tr!("One moment, getting the certificate ...", "Einen Moment, das Zertifikat wird geholt ...");
+    format!("<!doctype html><meta charset=utf-8><title>rahmen</title><p style=font-family:sans-serif>{wait}</p><form id=f method=post action=\"{origin}/frame-cert/samsung\"><input type=hidden name=c value=\"{code}\"><input type=hidden name=raw value=\"RAW\"></form><script>document.getElementById('f').submit()</script>")
 }
 
 /// For Windows (PowerShell 5.1): `irm …/frame-cert/helper.ps1?c=… | iex`.
 pub fn helper_ps1(origin: &str, code: &str) -> Result<String> {
     safe_origin(origin)?;
     let html = form_html(origin, code).replace('\'', "''");
+    // console texts: single-quoted PowerShell strings, so no apostrophes in them
+    let busy = tr!("Port 4794 is in use. Is Tizen Studio still running? Please close it and try again.", "Port 4794 ist belegt. Läuft noch Tizen Studio? Bitte schließen und nochmal.");
+    let opening = tr!("The browser now opens the Samsung sign-in ...", "Der Browser öffnet jetzt die Anmeldung bei Samsung ...");
+    let done = tr!("Signed in. The server does the rest, see the browser. This window can be closed.", "Angemeldet. Den Rest macht der Server, schau in den Browser. Dieses Fenster kann zu.");
+    let none = tr!("No sign-in arrived. Please start again in the web app.", "Keine Anmeldung angekommen. Bitte in der Web-App nochmal starten.");
     Ok(format!(
         r#"$ErrorActionPreference = 'Stop'
 $login = '{LOGIN_URL}'
@@ -302,8 +317,8 @@ $ls = @()
 foreach ($a in @([System.Net.IPAddress]::Loopback, [System.Net.IPAddress]::IPv6Loopback)) {{
   try {{ $l = New-Object System.Net.Sockets.TcpListener $a, 4794; $l.Start(); $ls += $l }} catch {{ }}
 }}
-if ($ls.Count -eq 0) {{ Write-Host 'Port 4794 ist belegt. Läuft noch Tizen Studio? Bitte schließen und nochmal.'; return }}
-Write-Host 'Der Browser öffnet jetzt die Anmeldung bei Samsung ...'
+if ($ls.Count -eq 0) {{ Write-Host '{busy}'; return }}
+Write-Host '{opening}'
 Start-Process $login
 $until = (Get-Date).AddMinutes(15)
 $done = $false
@@ -338,7 +353,7 @@ while (-not $done -and (Get-Date) -lt $until) {{
   }} catch {{ }} finally {{ $c.Close() }}
 }}
 foreach ($l in $ls) {{ $l.Stop() }}
-if ($done) {{ Write-Host 'Angemeldet. Den Rest macht der Server, schau in den Browser. Dieses Fenster kann zu.' }} else {{ Write-Host 'Keine Anmeldung angekommen. Bitte in der Web-App nochmal starten.' }}
+if ($done) {{ Write-Host '{done}' }} else {{ Write-Host '{none}' }}
 "#
     ))
 }
@@ -348,7 +363,8 @@ if ($done) {{ Write-Host 'Angemeldet. Den Rest macht der Server, schau in den Br
 /// lower part. Execution policy does not apply to a script block.
 pub fn helper_cmd(origin: &str, code: &str) -> Result<String> {
     let ps = helper_ps1(origin, code)?;
-    let head = "@echo off\r\ntitle rahmen: Anmeldung bei Samsung\r\nset \"RAHMEN_CMD=%~f0\"\r\npowershell -NoProfile -Command \"$s = [IO.File]::ReadAllText($env:RAHMEN_CMD); & ([ScriptBlock]::Create($s.Substring($s.IndexOf('#' + 'PS'))))\"\r\necho.\r\npause\r\nexit /b\r\n#PS\r\n";
+    let title = tr!("rahmen: Samsung sign-in", "rahmen: Anmeldung bei Samsung");
+    let head = format!("@echo off\r\ntitle {title}\r\nset \"RAHMEN_CMD=%~f0\"\r\npowershell -NoProfile -Command \"$s = [IO.File]::ReadAllText($env:RAHMEN_CMD); & ([ScriptBlock]::Create($s.Substring($s.IndexOf('#' + 'PS'))))\"\r\necho.\r\npause\r\nexit /b\r\n#PS\r\n");
     Ok(format!("{head}{}", ps.replace("\r\n", "\n").replace('\n', "\r\n")))
 }
 
@@ -356,6 +372,11 @@ pub fn helper_cmd(origin: &str, code: &str) -> Result<String> {
 pub fn helper_pl(origin: &str, code: &str) -> Result<String> {
     safe_origin(origin)?;
     let html = form_html(origin, code).replace('\\', "\\\\").replace('\'', "\\'");
+    // console texts: in double-quoted Perl strings, ASCII only
+    let busy = tr!("Port 4794 is in use. Is Tizen Studio still running? Please close it and try again.", "Port 4794 ist belegt. Laeuft noch Tizen Studio? Bitte schliessen und nochmal.");
+    let opening = tr!("The browser now opens the Samsung sign-in ...", "Der Browser oeffnet jetzt die Anmeldung bei Samsung ...");
+    let done = tr!("Signed in. The server does the rest, see the browser.", "Angemeldet. Den Rest macht der Server, schau in den Browser.");
+    let none = tr!("No sign-in arrived. Please start again in the web app.", "Keine Anmeldung angekommen. Bitte in der Web-App nochmal starten.");
     Ok(format!(
         r#"use strict; use warnings; use IO::Socket::INET; use IO::Select;
 my $login = '{LOGIN_URL}';
@@ -364,9 +385,9 @@ my @ls;
 my $l4 = IO::Socket::INET->new(LocalAddr => '127.0.0.1', LocalPort => 4794, Listen => 5, ReuseAddr => 1);
 push @ls, $l4 if $l4;
 eval {{ require IO::Socket::IP; my $l6 = IO::Socket::IP->new(LocalHost => '::1', LocalPort => 4794, Listen => 5, ReuseAddr => 1); push @ls, $l6 if $l6; }};
-die "Port 4794 ist belegt. Laeuft noch Tizen Studio? Bitte schliessen und nochmal.\n" unless @ls;
+die "{busy}\n" unless @ls;
 my $sel = IO::Select->new(@ls);
-print "Der Browser oeffnet jetzt die Anmeldung bei Samsung ...\n";
+print "{opening}\n";
 system($^O eq 'darwin' ? 'open' : 'xdg-open', $login);
 my $until = time + 900;
 while (time < $until) {{
@@ -385,14 +406,14 @@ while (time < $until) {{
       (my $page = $html) =~ s/RAW/$raw/;
       print $c "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: " . length($page) . "\r\nConnection: close\r\n\r\n$page";
       close $c;
-      print "Angemeldet. Den Rest macht der Server, schau in den Browser.\n";
+      print "{done}\n";
       exit 0;
     }}
     print $c "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
     close $c;
   }}
 }}
-print "Keine Anmeldung angekommen. Bitte in der Web-App nochmal starten.\n";
+print "{none}\n";
 "#
     ))
 }
@@ -422,7 +443,7 @@ fn sdb_recv(s: &mut TcpStream) -> Result<(u32, u32, u32, Vec<u8>)> {
     let w = |i: usize| u32::from_le_bytes([h[i], h[i + 1], h[i + 2], h[i + 3]]);
     let len = w(12) as usize;
     if len > 1 << 20 {
-        bail!("sdb: unerwartete Antwort");
+        bail!(tr!("sdb: unexpected answer", "sdb: unerwartete Antwort"));
     }
     let mut d = vec![0u8; len];
     s.read_exact(&mut d)?;
@@ -466,7 +487,8 @@ pub fn duid_at(ip: IpAddr) -> Result<String> {
     let out = sdb_shell(ip, "0 getduid")?;
     let d: String = out.trim().chars().filter(|c| c.is_ascii_alphanumeric()).collect();
     if d.len() < 8 {
-        bail!("Der Rahmen hat keine Geräte-ID geliefert ({})", out.trim());
+        let got = out.trim();
+        bail!(tr!("The frame delivered no device ID ({got})", "Der Rahmen hat keine Geräte-ID geliefert ({got})"));
     }
     Ok(d)
 }
@@ -505,7 +527,7 @@ pub fn find_duid(known: &[IpAddr], own: Option<IpAddr>) -> Result<(IpAddr, Strin
             }
         }
     }
-    Err(last.unwrap_or_else(|| anyhow!("Kein Rahmen im Entwicklermodus gefunden")))
+    Err(last.unwrap_or_else(|| anyhow!(tr!("No frame in developer mode found", "Kein Rahmen im Entwicklermodus gefunden"))))
 }
 
 #[cfg(test)]
@@ -527,6 +549,21 @@ mod tests {
         assert!(ps.contains("action=\"http://192.0.2.5:8765/frame-cert/samsung\"") && ps.contains("value=\"c0de\""));
         assert!(helper_pl("http://x'; rm -rf /", "c").is_err());
         assert!(helper_pl("http://heimat:8765", "c").unwrap().contains("4794"));
+    }
+
+    #[tokio::test]
+    async fn helpers_speak_the_browsers_language() {
+        use crate::i18n::{scope, Lang};
+        let o = "http://192.0.2.5:8765";
+        let en = scope(Lang::En, async { helper_cmd(o, "c").unwrap() }).await;
+        assert!(en.contains("Port 4794 is in use") && en.contains("title rahmen: Samsung sign-in\r\n"));
+        assert!(en.contains("\r\n#PS\r\n") && !en.replace("\r\n", "").contains('\n'));
+        let de = scope(Lang::De, async { helper_ps1(o, "c").unwrap() }).await;
+        assert!(de.contains("Läuft noch Tizen Studio?") && de.contains("das Zertifikat wird geholt"));
+        let pl = scope(Lang::De, async { helper_pl(o, "c").unwrap() }).await;
+        assert!(pl.contains("Laeuft noch Tizen Studio?") && pl.is_ascii());
+        let pl = scope(Lang::En, async { helper_pl(o, "c").unwrap() }).await;
+        assert!(pl.contains("No sign-in arrived") && pl.is_ascii());
     }
 
     /// Writes test CSRs to the temp folder, to check with `openssl req -verify -text -in …`:

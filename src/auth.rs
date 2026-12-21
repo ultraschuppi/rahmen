@@ -198,7 +198,7 @@ impl Auth {
         let m = self.0.lock().unwrap();
         let wait = m.blocked_until - db::now();
         if wait > 0 {
-            return Err(err(StatusCode::TOO_MANY_REQUESTS, &format!("Zu viele Fehlversuche. Bitte in {wait} Sekunden noch einmal.")));
+            return Err(err(StatusCode::TOO_MANY_REQUESTS, &tr!("Too many failed attempts. Please try again in {wait} seconds.", "Zu viele Fehlversuche. Bitte in {wait} Sekunden noch einmal.")));
         }
         Ok(())
     }
@@ -254,7 +254,7 @@ pub async fn require(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<So
             next.run(req).await
         }
         _ if req.uri().path() == "/share" => Redirect::to("/#/anmelden?geteilt=1").into_response(),
-        _ => err(StatusCode::UNAUTHORIZED, "Bitte anmelden."),
+        _ => err(StatusCode::UNAUTHORIZED, &tr!("Please sign in.", "Bitte anmelden.")),
     }
 }
 
@@ -265,7 +265,7 @@ pub async fn lan_only(ConnectInfo(addr): ConnectInfo<SocketAddr>, req: Request, 
     if origin(addr, req.headers()).lan {
         next.run(req).await
     } else {
-        err(StatusCode::FORBIDDEN, "Nur im WLAN zu Hause.")
+        err(StatusCode::FORBIDDEN, &tr!("Only on the home Wi-Fi.", "Nur im WLAN zu Hause."))
     }
 }
 
@@ -303,15 +303,15 @@ pub struct PasswordBody {
 pub async fn setup(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, h: HeaderMap, Json(b): Json<PasswordBody>) -> Response {
     let o = origin(addr, &h);
     if !o.lan {
-        return err(StatusCode::FORBIDDEN, "Das Passwort lässt sich nur im WLAN zu Hause festlegen.");
+        return err(StatusCode::FORBIDDEN, &tr!("The password can only be set on the home Wi-Fi.", "Das Passwort lässt sich nur im WLAN zu Hause festlegen."));
     }
     if password_hash(&st).is_some() {
-        return err(StatusCode::CONFLICT, "Es gibt schon ein Passwort.");
+        return err(StatusCode::CONFLICT, &tr!("There already is a password.", "Es gibt schon ein Passwort."));
     }
     if let Err(e) = set_password(&st, &b.password) {
         return e;
     }
-    st.db.event("info", "Passwort für die Web-App festgelegt", None);
+    st.db.event("info", &trh!("Password for the web app set", "Passwort für die Web-App festgelegt"), None);
     with_cookie(new_session(&st, &o, &h, "password", None), json!({ "ok": true }))
 }
 
@@ -322,7 +322,7 @@ fn set_password(st: &Shared, pw: &str) -> Result<(), Response> {
 /// Hashes and stores the household password. Also used by `rahmen set-password` on the server.
 pub fn store_password(db: &db::Db, pw: &str) -> Result<(), String> {
     if pw.chars().count() < 8 {
-        return Err("Das Passwort braucht mindestens 8 Zeichen.".into());
+        return Err(tr!("The password needs at least 8 characters.", "Das Passwort braucht mindestens 8 Zeichen."));
     }
     let hash = Argon2::default()
         .hash_password(pw.as_bytes(), &SaltString::generate(&mut OsRng))
@@ -334,15 +334,15 @@ pub fn store_password(db: &db::Db, pw: &str) -> Result<(), String> {
 /// `rahmen set-password`: sets a new password from a terminal on the server (forgotten, or
 /// to be sure nobody else still knows it). Ends every password sign-in; passkeys stay.
 pub fn set_password_cli(db: &db::Db) -> anyhow::Result<()> {
-    let first = rpassword::prompt_password("Neues Passwort für die Web-App (mindestens 8 Zeichen): ")?;
-    let second = rpassword::prompt_password("Noch einmal: ")?;
+    let first = rpassword::prompt_password(trh!("New password for the web app (at least 8 characters): ", "Neues Passwort für die Web-App (mindestens 8 Zeichen): "))?;
+    let second = rpassword::prompt_password(trh!("Once more: ", "Noch einmal: "))?;
     if first != second {
-        anyhow::bail!("Die beiden Eingaben sind verschieden, nichts geändert.");
+        anyhow::bail!(trh!("The two entries differ, nothing changed.", "Die beiden Eingaben sind verschieden, nichts geändert."));
     }
     store_password(db, &first).map_err(anyhow::Error::msg)?;
     let n = db.conn().execute("DELETE FROM sessions WHERE via='password'", [])?;
-    db.event("info", &format!("Passwort der Web-App am Server neu gesetzt, {n} Anmeldungen beendet"), None);
-    println!("Passwort gesetzt. {n} Geräte müssen sich im WLAN neu anmelden; Passkeys bleiben.");
+    db.event("info", &trh!("Web app password reset on the server, {n} sign-ins ended", "Passwort der Web-App am Server neu gesetzt, {n} Anmeldungen beendet"), None);
+    println!("{}", trh!("Password set. {n} devices must sign in again on the home Wi-Fi; passkeys stay.", "Passwort gesetzt. {n} Geräte müssen sich im WLAN neu anmelden; Passkeys bleiben."));
     Ok(())
 }
 
@@ -355,7 +355,7 @@ fn password_ok(st: &Shared, pw: &str) -> bool {
 pub async fn login(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, h: HeaderMap, Json(b): Json<PasswordBody>) -> Response {
     let o = origin(addr, &h);
     if !o.lan {
-        return err(StatusCode::FORBIDDEN, "Von unterwegs geht die Anmeldung nur mit Passkey.");
+        return err(StatusCode::FORBIDDEN, &tr!("Away from home, signing in only works with a passkey.", "Von unterwegs geht die Anmeldung nur mit Passkey."));
     }
     if let Err(r) = st.auth.check_blocked() {
         return r;
@@ -364,8 +364,9 @@ pub async fn login(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<Sock
     let ok = tokio::task::spawn_blocking(move || password_ok(&st2, &b.password)).await.unwrap_or(false);
     if !ok {
         st.auth.failed();
-        st.db.event("warn", &format!("Falsches Passwort für die Web-App (von {})", addr.ip()), None);
-        return err(StatusCode::UNAUTHORIZED, "Das Passwort stimmt nicht.");
+        let ip = addr.ip();
+        st.db.event("warn", &trh!("Wrong password for the web app (from {ip})", "Falsches Passwort für die Web-App (von {ip})"), None);
+        return err(StatusCode::UNAUTHORIZED, &tr!("The password is not right.", "Das Passwort stimmt nicht."));
     }
     st.auth.succeeded();
     with_cookie(new_session(&st, &o, &h, "password", None), json!({ "ok": true }))
@@ -385,7 +386,7 @@ fn need_https(o: &Origin) -> Result<(), Response> {
     if o.https {
         Ok(())
     } else {
-        Err(err(StatusCode::BAD_REQUEST, "Passkeys gehen nur über die HTTPS-Adresse (Tailscale)."))
+        Err(err(StatusCode::BAD_REQUEST, &tr!("Passkeys only work over the HTTPS address (Tailscale).", "Passkeys gehen nur über die HTTPS-Adresse (Tailscale).")))
     }
 }
 
@@ -403,10 +404,16 @@ pub async fn register_options(State(st): State<Shared>, ConnectInfo(addr): Conne
     }
     if !st.auth.code_ok(&b.code) {
         st.auth.failed();
-        return err(StatusCode::FORBIDDEN, "Der Code stimmt nicht oder ist abgelaufen. Im WLAN unter Einstellungen › Zugang einen neuen holen.");
+        return err(
+            StatusCode::FORBIDDEN,
+            &tr!(
+                "The code is wrong or has expired. Get a new one on the home Wi-Fi under Settings › Access.",
+                "Der Code stimmt nicht oder ist abgelaufen. Im WLAN unter Einstellungen › Zugang einen neuen holen."
+            ),
+        );
     }
-    let name = b.name.trim();
-    let name = if name.is_empty() { "Handy" } else { name };
+    let name = b.name.trim().to_string();
+    let name = if name.is_empty() { tr!("Phone", "Handy") } else { name };
     let exclude: Vec<Value> = {
         let c = st.db.conn();
         let mut q = c.prepare("SELECT cred_id FROM passkeys WHERE rp_id=?").unwrap();
@@ -416,7 +423,7 @@ pub async fn register_options(State(st): State<Shared>, ConnectInfo(addr): Conne
     };
     Json(json!({
         "challenge": st.auth.challenge("create"),
-        "rp": { "id": o.host, "name": "Bilderrahmen" },
+        "rp": { "id": o.host, "name": tr!("Picture frame", "Bilderrahmen") },
         "user": { "id": B64.encode(rand::random::<[u8; 16]>()), "name": name, "displayName": name },
         "pubKeyCredParams": [{ "type": "public-key", "alg": -7 }, { "type": "public-key", "alg": -257 }],
         "authenticatorSelection": { "residentKey": "required", "userVerification": "required" },
@@ -439,25 +446,25 @@ pub struct RegisterFinish {
 }
 
 /// Checks clientDataJSON and authenticatorData against this request; returns the decoded authData.
-fn check_ceremony(st: &Shared, o: &Origin, client_data: &str, auth_data: &str, kind: &str) -> Result<(Vec<u8>, Vec<u8>), &'static str> {
-    let cd_raw = B64.decode(client_data).map_err(|_| "clientData")?;
-    let cd: Value = serde_json::from_slice(&cd_raw).map_err(|_| "clientData")?;
+fn check_ceremony(st: &Shared, o: &Origin, client_data: &str, auth_data: &str, kind: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let cd_raw = B64.decode(client_data).map_err(|_| "clientData".to_string())?;
+    let cd: Value = serde_json::from_slice(&cd_raw).map_err(|_| "clientData".to_string())?;
     if cd["type"] != format!("webauthn.{kind}") {
-        return Err("Typ");
+        return Err(tr!("type", "Typ"));
     }
     if cd["origin"] != format!("https://{}", o.host) {
-        return Err("Herkunft");
+        return Err(tr!("origin", "Herkunft"));
     }
     if !st.auth.take_challenge(cd["challenge"].as_str().unwrap_or(""), kind) {
-        return Err("Challenge abgelaufen");
+        return Err(tr!("challenge expired", "Challenge abgelaufen"));
     }
-    let ad = B64.decode(auth_data).map_err(|_| "authData")?;
+    let ad = B64.decode(auth_data).map_err(|_| "authData".to_string())?;
     if ad.len() < 37 || ad[..32] != Sha256::digest(o.host.as_bytes())[..] {
-        return Err("rpId");
+        return Err("rpId".into());
     }
     // user present and user verified
     if ad[32] & 0x05 != 0x05 {
-        return Err("nicht bestätigt");
+        return Err(tr!("not confirmed", "nicht bestätigt"));
     }
     Ok((ad, cd_raw))
 }
@@ -505,29 +512,29 @@ pub async fn register(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<S
     }
     let ad = match check_ceremony(&st, &o, &b.client_data, &b.auth_data, "create") {
         Ok((ad, _)) => ad,
-        Err(e) => return err(StatusCode::BAD_REQUEST, &format!("Passkey nicht angenommen ({e}).")),
+        Err(e) => return err(StatusCode::BAD_REQUEST, &tr!("Passkey not accepted ({e}).", "Passkey nicht angenommen ({e}).")),
     };
     let spki = B64.decode(&b.public_key).unwrap_or_default();
     if !key_parses(b.alg, &spki) {
-        return err(StatusCode::BAD_REQUEST, "Dieses Gerät bietet ein Verfahren an, das der Server nicht kennt.");
+        return err(StatusCode::BAD_REQUEST, &tr!("This device offers a method the server does not know.", "Dieses Gerät bietet ein Verfahren an, das der Server nicht kennt."));
     }
     if !st.auth.take_code(&b.code) {
-        return err(StatusCode::FORBIDDEN, "Der Code ist inzwischen abgelaufen. Bitte einen neuen holen.");
+        return err(StatusCode::FORBIDDEN, &tr!("The code has expired in the meantime. Please get a new one.", "Der Code ist inzwischen abgelaufen. Bitte einen neuen holen."));
     }
     let count = if ad.len() >= 37 { u32::from_be_bytes([ad[33], ad[34], ad[35], ad[36]]) } else { 0 };
     let name = b.name.trim().chars().take(60).collect::<String>();
-    let name = if name.is_empty() { "Handy".to_string() } else { name };
+    let name = if name.is_empty() { tr!("Phone", "Handy") } else { name };
     let id = {
         let c = st.db.conn();
         if let Err(e) = c.execute(
             "INSERT INTO passkeys(name, cred_id, public_key, alg, sign_count, rp_id, created_at, last_used) VALUES (?,?,?,?,?,?,?,?)",
             params![name, b.id, spki, b.alg, count, o.host, db::now(), db::now()],
         ) {
-            return err(StatusCode::BAD_REQUEST, &format!("Passkey nicht gespeichert: {e}"));
+            return err(StatusCode::BAD_REQUEST, &tr!("Passkey not saved: {e}", "Passkey nicht gespeichert: {e}"));
         }
         c.last_insert_rowid()
     };
-    st.db.event("info", &format!("Passkey „{name}“ eingerichtet"), None);
+    st.db.event("info", &trh!("Passkey “{name}” set up", "Passkey „{name}“ eingerichtet"), None);
     with_cookie(new_session(&st, &o, &h, "passkey", Some(id)), json!({ "ok": true }))
 }
 
@@ -565,26 +572,26 @@ pub async fn passkey_login(State(st): State<Shared>, ConnectInfo(addr): ConnectI
         .flatten();
     let Some((id, name, spki, alg, stored)) = key else {
         st.auth.failed();
-        return err(StatusCode::UNAUTHORIZED, "Diesen Passkey kennt der Rahmen nicht (mehr). Im WLAN neu einrichten.");
+        return err(StatusCode::UNAUTHORIZED, &tr!("The frame does not know this passkey (any more). Set it up again on the home Wi-Fi.", "Diesen Passkey kennt der Rahmen nicht (mehr). Im WLAN neu einrichten."));
     };
     let (ad, cd_raw) = match check_ceremony(&st, &o, &b.client_data, &b.auth_data, "get") {
         Ok(x) => x,
         Err(e) => {
             st.auth.failed();
-            return err(StatusCode::UNAUTHORIZED, &format!("Anmeldung nicht angenommen ({e})."));
+            return err(StatusCode::UNAUTHORIZED, &tr!("Sign-in not accepted ({e}).", "Anmeldung nicht angenommen ({e})."));
         }
     };
     let mut msg = ad.clone();
     msg.extend_from_slice(&Sha256::digest(&cd_raw));
     if !verify_sig(alg, &spki, &msg, &B64.decode(&b.signature).unwrap_or_default()) {
         st.auth.failed();
-        st.db.event("warn", &format!("Passkey „{name}“: Signatur ungültig"), None);
-        return err(StatusCode::UNAUTHORIZED, "Anmeldung nicht angenommen (Signatur).");
+        st.db.event("warn", &trh!("Passkey “{name}”: invalid signature", "Passkey „{name}“: Signatur ungültig"), None);
+        return err(StatusCode::UNAUTHORIZED, &tr!("Sign-in not accepted (signature).", "Anmeldung nicht angenommen (Signatur)."));
     }
     let count = u32::from_be_bytes([ad[33], ad[34], ad[35], ad[36]]) as i64;
     if count != 0 && stored != 0 && count <= stored {
-        st.db.event("warn", &format!("Passkey „{name}“: Zähler ging zurück, mögliche Kopie"), None);
-        return err(StatusCode::UNAUTHORIZED, "Anmeldung nicht angenommen (Zähler).");
+        st.db.event("warn", &trh!("Passkey “{name}”: counter went back, possibly a copy", "Passkey „{name}“: Zähler ging zurück, mögliche Kopie"), None);
+        return err(StatusCode::UNAUTHORIZED, &tr!("Sign-in not accepted (counter).", "Anmeldung nicht angenommen (Zähler)."));
     }
     st.auth.succeeded();
     let _ = st.db.conn().execute("UPDATE passkeys SET sign_count=?, last_used=? WHERE id=?", params![count, db::now(), id]);
@@ -619,7 +626,7 @@ fn remote_host(st: &Shared) -> Option<String> {
 /// One-time code for setting up a passkey; only from the LAN.
 pub async fn new_code(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, h: HeaderMap) -> Response {
     if !origin(addr, &h).lan {
-        return err(StatusCode::FORBIDDEN, "Neue Passkeys lassen sich nur im WLAN zu Hause einrichten.");
+        return err(StatusCode::FORBIDDEN, &tr!("New passkeys can only be set up on the home Wi-Fi.", "Neue Passkeys lassen sich nur im WLAN zu Hause einrichten."));
     }
     let code = format!("{:08}", rand::random::<u32>() % 100_000_000);
     {
@@ -664,7 +671,7 @@ pub async fn passkey_delete(State(st): State<Shared>, Path(id): Path<i64>) -> Re
     let _ = c.execute("DELETE FROM passkeys WHERE id=?", [id]);
     drop(c);
     if let Some(n) = name {
-        st.db.event("info", &format!("Passkey „{n}“ entfernt"), None);
+        st.db.event("info", &trh!("Passkey “{n}” removed", "Passkey „{n}“ entfernt"), None);
     }
     Json(json!({ "ok": true })).into_response()
 }
@@ -678,7 +685,7 @@ pub struct ChangePassword {
 /// Changes the password from the LAN; signs out every other password session.
 pub async fn change_password(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, h: HeaderMap, Json(b): Json<ChangePassword>) -> Response {
     if !origin(addr, &h).lan {
-        return err(StatusCode::FORBIDDEN, "Das Passwort lässt sich nur im WLAN zu Hause ändern.");
+        return err(StatusCode::FORBIDDEN, &tr!("The password can only be changed on the home Wi-Fi.", "Das Passwort lässt sich nur im WLAN zu Hause ändern."));
     }
     if let Err(r) = st.auth.check_blocked() {
         return r;
@@ -687,14 +694,14 @@ pub async fn change_password(State(st): State<Shared>, ConnectInfo(addr): Connec
     let old = b.old.clone();
     if !tokio::task::spawn_blocking(move || password_ok(&st2, &old)).await.unwrap_or(false) {
         st.auth.failed();
-        return err(StatusCode::UNAUTHORIZED, "Das bisherige Passwort stimmt nicht.");
+        return err(StatusCode::UNAUTHORIZED, &tr!("The current password is not right.", "Das bisherige Passwort stimmt nicht."));
     }
     if let Err(e) = set_password(&st, &b.new) {
         return e;
     }
     let me = session(&st, &h).map(|s| s.hash).unwrap_or_default();
     let n = st.db.conn().execute("DELETE FROM sessions WHERE via='password' AND token_hash<>?", [me]).unwrap_or(0);
-    st.db.event("info", &format!("Passwort der Web-App geändert, {n} andere Anmeldungen beendet"), None);
+    st.db.event("info", &trh!("Web app password changed, {n} other sign-ins ended", "Passwort der Web-App geändert, {n} andere Anmeldungen beendet"), None);
     Json(json!({ "ok": true, "signed_out": n })).into_response()
 }
 

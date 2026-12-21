@@ -93,7 +93,10 @@ pub async fn discover(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<S
     if d.first_seen == d.last_seen {
         st.db.event(
             "info",
-            &format!("Rahmen {} ({}) meldet sich und wartet auf Freigabe", d.device_id, d.mac.clone().unwrap_or_default()),
+            &{
+                let (id, mac) = (&d.device_id, d.mac.clone().unwrap_or_default());
+                trh!("Frame {id} ({mac}) reports and waits for approval", "Rahmen {id} ({mac}) meldet sich und wartet auf Freigabe")
+            },
             Some(&d.device_id),
         );
     }
@@ -128,7 +131,8 @@ pub async fn register(
     };
     let _ = st.db.conn().execute("UPDATE devices SET approved=1 WHERE device_id=?", [&d.device_id]);
     let _ = st.db.set_kv("pairing_code", "null");
-    st.db.event("info", &format!("Rahmen {} mit Code verbunden", d.device_id), Some(&d.device_id));
+    let id = &d.device_id;
+    st.db.event("info", &trh!("Frame {id} paired by code", "Rahmen {id} mit Code verbunden"), Some(&d.device_id));
     paired(&st, &st.db.device(&d.device_id).unwrap_or(d))
 }
 
@@ -173,7 +177,7 @@ pub async fn frame(
         Ok(Ok(Some(k))) => k,
         Ok(Ok(None)) => return StatusCode::NO_CONTENT.into_response(),
         Ok(Err(e)) => {
-            st.db.event("error", &format!("Rahmenbild fehlgeschlagen: {e}"), Some(&id));
+            st.db.event("error", &trh!("Frame picture failed: {e}", "Rahmenbild fehlgeschlagen: {e}"), Some(&id));
             return err(StatusCode::INTERNAL_SERVER_ERROR, "render failed");
         }
         Err(_) => return err(StatusCode::INTERNAL_SERVER_ERROR, "render failed"),
@@ -260,7 +264,7 @@ pub async fn install(State(st): State<Shared>, Path(name): Path<String>) -> Resp
         return StatusCode::NOT_FOUND.into_response();
     }
     let pkg = library::package(&st.paths);
-    st.db.event("info", &format!("Rahmen holt /install/{name}"), None);
+    st.db.event("info", &trh!("Frame fetches /install/{name}", "Rahmen holt /install/{name}"), None);
     match (name.as_str(), pkg) {
         ("sssp_config.xml", Some(p)) => {
             ([("content-type", "application/xml"), ("cache-control", "no-store")], library::sssp_config(&p)).into_response()

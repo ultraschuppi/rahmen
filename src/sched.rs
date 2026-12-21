@@ -374,15 +374,21 @@ impl<'a> Sched<'a> {
         }
         let t0 = std::time::Instant::now();
         let (r, what) = match (layout, weather) {
-            (Some(layout), _) => (self.render_slot(paths, slot, p, layout)?, "Informationen"),
+            (Some(layout), _) => (self.render_slot(paths, slot, p, layout)?, true),
             (None, Some(w)) => {
                 let portrait = self.s.display.portrait();
-                (info::render_overlay(&w, &paths.original(p), p.crop_for(portrait), p.fit_for(portrait), &self.s.display, &self.s.tone)?, "Wetter")
+                (info::render_overlay(&w, &paths.original(p), p.crop_for(portrait), p.fit_for(portrait), &self.s.display, &self.s.tone)?, false)
             }
             (None, None) => unreachable!(),
         };
         write_render(paths, &key, &r)?;
-        self.db.event("info", &format!("Bild {} mit {what} vorbereitet ({:.1} s)", p.id, t0.elapsed().as_secs_f32()), None);
+        let (id, secs) = (p.id, format!("{:.1}", t0.elapsed().as_secs_f32()));
+        let msg = if what {
+            trh!("Picture {id} with information prepared ({secs} s)", "Bild {id} mit Informationen vorbereitet ({secs} s)")
+        } else {
+            trh!("Picture {id} with weather prepared ({secs} s)", "Bild {id} mit Wetter vorbereitet ({secs} s)")
+        };
+        self.db.event("info", &msg, None);
         Ok(key)
     }
 
@@ -417,7 +423,8 @@ impl<'a> Sched<'a> {
         let portrait = self.s.display.portrait();
         let r = render::render_photo(&paths.original(p), p.crop_for(portrait), p.fit_for(portrait), &self.s.display, &self.s.tone)?;
         write_render(paths, &key, &r)?;
-        self.db.event("info", &format!("Bild {} vorbereitet ({:.1} s)", p.id, t0.elapsed().as_secs_f32()), None);
+        let (id, secs) = (p.id, format!("{:.1}", t0.elapsed().as_secs_f32()));
+        self.db.event("info", &trh!("Picture {id} prepared ({secs} s)", "Bild {id} vorbereitet ({secs} s)"), None);
         Ok(key)
     }
 
@@ -436,7 +443,8 @@ impl<'a> Sched<'a> {
         for slot in [self.frame_slot(t), self.next_slot(t)].into_iter().flatten() {
             if let Some(p) = self.photo_for(&slot, true) {
                 if let Err(e) = self.ensure_slot_render(paths, &slot, &p) {
-                    self.db.event("error", &format!("Bild {} ließ sich nicht vorbereiten: {e}", p.id), None);
+                    let id = p.id;
+                    self.db.event("error", &trh!("Picture {id} could not be prepared: {e}", "Bild {id} ließ sich nicht vorbereiten: {e}"), None);
                 }
             }
         }
