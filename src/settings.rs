@@ -396,7 +396,8 @@ impl Trip {
         self.reminders
             .iter()
             .filter(|r| !r.done && !r.text.trim().is_empty())
-            .filter(|r| from - chrono::Duration::days(r.days.max(0)) <= date && date <= from)
+            // clamped: a huge number typed in would overflow the date arithmetic
+            .filter(|r| from - chrono::Duration::days(r.days.clamp(0, 365)) <= date && date <= from)
             .map(|r| r.text.trim().to_string())
             .collect()
     }

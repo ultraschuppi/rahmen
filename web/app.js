@@ -1182,7 +1182,7 @@ infoPages.urlaube = () => {
       $$('[data-radd]').forEach((b) => b.onclick = () => { const trip = trips[b.dataset.radd]; (trip.reminders = trip.reminders || []).push({ text: '', days: 7, done: false }); ctx.redraw(); });
       $$('[data-rdel]').forEach((b) => b.onclick = () => { trips[b.dataset.rdel].reminders.splice(b.dataset.j, 1); ctx.redraw(); });
       $$('[data-rt]').forEach((i) => i.onchange = () => { rem(i, 'rt').text = i.value.trim(); ctx.touch(); });
-      $$('[data-rd]').forEach((i) => i.onchange = () => { rem(i, 'rd').days = Math.max(0, Math.round(Number(i.value) || 0)); ctx.touch(); });
+      $$('[data-rd]').forEach((i) => i.onchange = () => { rem(i, 'rd').days = Math.min(365, Math.max(0, Math.round(Number(i.value) || 0))); i.value = rem(i, 'rd').days; ctx.touch(); });
       $$('[data-rdone]').forEach((c) => c.onchange = () => { rem(c, 'rdone').done = c.checked; ctx.redraw(); });
     },
   });

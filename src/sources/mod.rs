@@ -368,9 +368,12 @@ pub fn trip_view_in(db: &Db, s: &Settings, date: NaiveDate, l: Lang) -> Option<i
         .collect();
     let mut v = trip_view_of(&t.title(), from, to, date, &days, ski, l);
     // by the sea the water goes with the weather there: "Sa 2.1.: 18 bis 24° sonnig · Wasser 22°"
+    // (for the day the line is about: the first day, or today when the forecast falls short)
+    let target = if from <= date { date } else { from };
+    let target = if days.iter().any(|d| d.date == target) { target } else { date };
     if let Some((_, line)) = v.weather.as_mut() {
         let sea: Vec<(NaiveDate, f32)> = if t.located() { parsed(db, WEATHER, &sea_key(t)).unwrap_or_default() } else { vec![] };
-        if let Some(w) = weather::sea_on(&sea, if from <= date { date } else { from }) {
+        if let Some(w) = weather::sea_on(&sea, target) {
             line.push_str(&tr_in!(l, " · water {w}°", " · Wasser {w}°"));
         }
     }
@@ -969,6 +972,11 @@ mod trip_tests {
         assert_eq!(t.due_reminders(d("2027-01-02")), vec!["Skipässe kaufen", "Vignette"]);
         assert_eq!(t.due_reminders(d("2027-01-09")), vec!["Skipässe kaufen", "Vignette", "Packen"]);
         assert!(t.due_reminders(d("2027-01-10")).is_empty());
+        // absurd numbers do not overflow: a year at most
+        t.reminders = vec![r("x", i64::MAX, false), r("y", -5, false)];
+        assert_eq!(t.due_reminders(d("2026-01-09")), vec!["x"]);
+        assert!(t.due_reminders(d("2026-01-08")).is_empty());
+        assert_eq!(t.due_reminders(d("2027-01-09")), vec!["x", "y"]);
         // stored before reminders existed
         let old: Trip = serde_json::from_str(r#"{"name":"x","from":"2027-01-02","to":"2027-01-09"}"#).unwrap();
         assert!(old.reminders.is_empty());
