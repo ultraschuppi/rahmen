@@ -4,7 +4,7 @@ Rust/axum-Server für den Samsung EM32DX (Spectra-6-E-Paper, 2560×1440) mit der
 tesserae.em32dx (github.com/partridgeworks/tesserae.em32dx). Sprache in Code-Kommentaren Englisch,
 in Web-App, Logs, README und Commits Deutsch. Das Repo ist privat.
 
-## Bauen und laufen lassen (Windows-PC von Tim)
+## Bauen und testen (Windows-PC von Tim)
 
 Das Projekt liegt in `C:\Users\<user>\rahmen`, die Quelle der Rahmen-App daneben in `C:\Users\<user>\tesserae.em32dx`.
 Der Server wird aus dem Projektordner gestartet, damit `.\rahmen-data` gefunden wird.
@@ -23,6 +23,21 @@ cargo test --release           # 34 Tests + 3 ignorierte (echte bergfex-Seite, L
 - Server-Logs in UTC; lokal ist UTC+1.
 - Vorschau der Info-Bilder ohne Rahmen: `GET /info-preview?layout=quarter|photo&when=morning|afternoon[&date=YYYY-MM-DD]`
   (`quarter` = Spalte rechts, `photo` = Bild mit Wetter-Overlay), `when=evening` für das Abendbild. Nutzt die echten Daten.
+
+## Der echte Server läuft auf heimat (Raspberry Pi, seit 21.12.2026)
+
+- heimat: Raspberry Pi 3 B, Raspbian 9 (stretch, armv7l), IP 192.168.1.30 (fest in der Fritz!Box), SSH als
+  `pi@heimat` mit dem Schlüssel `~/.ssh/id_ed25519` dieses PCs, `sudo` ohne Passwort.
+- Dienst `rahmen` (systemd, Benutzer `rahmen`), Programm `/usr/local/bin/rahmen`, Daten `/var/lib/rahmen`.
+  Log: `sudo journalctl -u rahmen`. Datenbank lesen: `sudo python3` mit sqlite3 (`mode=ro`), sqlite3-CLI fehlt.
+- Neue Version ausrollen: `cargo zigbuild --release --target armv7-unknown-linux-musleabihf` (statisch, läuft
+  auf dem alten glibc; zig per winget, PATH aus der Registry nachladen), dann
+  `scp target/armv7-unknown-linux-musleabihf/release/rahmen deploy/install.sh deploy/rahmen.service pi@heimat:~`
+  und `ssh pi@heimat 'sudo sh install.sh ./rahmen'`. Test-Binaries liegen unter
+  `target/armv7-…/release/build/rahmen/<hash>/out/`.
+- Rahmen-App (`tesserae.em32dx`, lokal 0.1.8) zeigt auf 192.168.1.30; ein neues .wgt reicht, es nach
+  `/var/lib/rahmen/install/` zu legen (alte .wgt dort löschen), der Server liest das Paket aus dem Ordner.
+- Der PC-Server (`rahmen.exe`, `rahmen-data`) ist abgeschaltet und nur noch zum Entwickeln/Testen da.
 
 ## Daten: nur über die Web-App ändern
 
@@ -65,26 +80,25 @@ etwas zu zeigen gibt; sonst nur das Bild mit Wetter-Overlay in der Ecke. Keine n
 die Kachelspalte (`draw_quarter`) und ins Overlay (`render_overlay`). Rahmen hängt QUER (mount `landscape`).
 `info::VERSION` hochzählen, wenn sich das Zeichnen ändert (Render-Cache).
 
-## Rahmen und Netz (Stand 20.12.2026)
+## Rahmen und Netz (Stand 21.12.2026)
 
 - Rahmen: IP 192.168.1.20, MAC aa-bb-cc-dd-ee-ff, DUID <DUID>, Tizen 8.0, in der Fritz!Box „Samsung“.
   Aufwecken: kurzer Druck auf die Power-Taste. Im Tiefschlaf ist WLAN aus und sdb weg.
-- PC: 192.168.1.10 (NETGEAR A8000 WLAN-Stick). Der Stick trennte sich mehrmals täglich (Ereignisprotokoll
-  WLAN-AutoConfig 8003); seit 20.12. ist seine Energieverwaltung abgeschaltet (MSPower_DeviceEnable=false,
-  PnPCapabilities=24). Bei „Failed to fetch“ auf dem Rahmen zuerst `/api/log` („Rahmen holt
-  /install/sssp_config.xml“ = Kontakt) und das WLAN-Ereignisprotokoll prüfen; ein Handy-Test auf
-  http://192.168.1.10:8765 trennt PC-Seite von Rahmen-Seite.
-- App-Konfiguration: `tesserae.em32dx/app/config.json` mit `serverUrl http://192.168.1.10:8765` und
-  `installUrl http://192.168.1.10:8765/install` (lokale Änderung, nicht im Upstream-Repo). Die App holt bei
+- Server: heimat 192.168.1.30 (siehe oben). Früher PC 192.168.1.10 (NETGEAR-WLAN-Stick, trennte sich oft;
+  Energieverwaltung seit 20.12. aus). Bei „Failed to fetch“ auf dem Rahmen zuerst `/api/log` („Rahmen holt
+  /install/sssp_config.xml“ = Kontakt) prüfen; ein Handy-Test auf http://heimat:8765 trennt Server- von Rahmen-Seite.
+- App-Konfiguration: `tesserae.em32dx/app/config.json` mit `serverUrl http://192.168.1.30:8765` und
+  `installUrl http://192.168.1.30:8765/install` (lokale Änderung, nicht im Upstream-Repo). Die App holt bei
   jedem Start `/install/sssp_config.xml`. Fehlerseite „Cannot reach Tesserae“ nach vier Fehlversuchen.
 - Tizen Studio 6.1 in C:\tizen-studio: `tools\sdb.exe connect 192.168.1.20` (Port 26101),
   `sdb shell 0 was_kill TessEM32dx.Tesserae` / `was_execute …` startet die App neu; `debug` liefert keinen Port.
   Signieren mit `tizen package` über `tools/tizen-cli.sh` (TIZEN_CLI). Partner-Zertifikat Profil „Rahmen“ in
   C:\Users\<user>\SamsungCertificate\Rahmen, gültig bis 2027-12-19. Pakete des Tizen-Paketmanagers in einem
   normalen PowerShell-Fenster installieren (die App-Shells setzen NoDefaultCurrentDirectoryInExePath).
-- Von unterwegs: Tailscale Funnel auf dem PC (seit 20.12.2026), `https://mein-pc.tailnet-name.ts.net` →
+- Von unterwegs: Tailscale Funnel auf heimat (seit 21.12.2026), `https://heimat.tailnet-name.ts.net` →
   127.0.0.1:8765, öffentlich im Internet; Handys brauchen kein Tailscale. Außen nur Passkey, Rahmen-Routen gesperrt.
-  Abschalten: `tailscale funnel --https=443 off`.
+  Abschalten auf heimat: `sudo tailscale funnel --https=443 off`. Tailscale dort aus dem statischen Paket
+  (pkgs.tailscale.com, das Installationsskript kennt stretch nicht mehr). Funnel auf dem PC ist aus.
 - Verpasste Weckzeit: der Server warnt in Log und Web-App, wenn sich der Rahmen 20 Minuten nach `next_wake`
   nicht gemeldet hat.
 
