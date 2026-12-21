@@ -1391,8 +1391,15 @@ mod preview {
     #[ignore]
     fn preview_placeholder() {
         let dir = std::env::temp_dir();
-        let photo = dir.join("rahmen-preview-photo.jpg");
-        image::RgbImage::from_fn(1600, 1200, |x, y| image::Rgb([(x / 7) as u8, (y / 5) as u8, 150])).save(&photo).unwrap();
+        // RAHMEN_PREVIEW_PHOTO=some.jpg for a real photo (e.g. the README example), else a gradient
+        let photo = match std::env::var_os("RAHMEN_PREVIEW_PHOTO") {
+            Some(p) => std::path::PathBuf::from(p),
+            None => {
+                let p = dir.join("rahmen-preview-photo.jpg");
+                image::RgbImage::from_fn(1600, 1200, |x, y| image::Rgb([(x / 7) as u8, (y / 5) as u8, 150])).save(&p).unwrap();
+                p
+            }
+        };
         let disp = Display { mount: "landscape".into(), ..Display::default() };
         let date = NaiveDate::from_ymd_opt(2027, 1, 12).unwrap(); // a Tuesday
         for lang in ["en", "de"] {

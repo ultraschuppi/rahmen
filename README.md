@@ -1,6 +1,14 @@
 # rahmen
 
 A small home server for the Samsung **EM32DX**, a 32″ colour e-paper frame (E Ink Spectra 6).
+
+![The frame on a school day: photo with the info column (weather, timetables, homework, calendar)](docs/frame-info-column.jpg)
+
+*Example data, simulated in the six ink colours. On days with nothing to show, the whole photo with a
+small weather box:*
+
+![The photo with the weather box in the corner](docs/frame-weather-overlay.jpg)
+
 It runs on a Raspberry Pi (or any Linux box) in your home network and
 
 - hands the frame a new picture at fixed times (weekdays and weekends apart, public holidays and
