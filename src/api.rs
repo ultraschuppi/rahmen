@@ -1024,7 +1024,22 @@ pub async fn info_preview(State(st): State<Shared>, Query(q): Query<InfoPreviewQ
         }
         let photo = match q.photo {
             Some(id) => st2.db.photo(id),
-            None => sc.photo_for(&slot, true),
+            // the picture of that day's matching slot (the afternoon one for "afternoon"),
+            // else the one on the frame now
+            None => {
+                use chrono::TimeZone as _;
+                let start = NaiveDate::parse_from_str(&slot.date, "%Y-%m-%d")
+                    .ok()
+                    .and_then(|d| sc.tz.from_local_datetime(&d.and_hms_opt(0, 0, 0)?).earliest())
+                    .map(|x| x.timestamp());
+                let day = start.map(|s| sc.slots_between(s, s + 86400 - 1)).unwrap_or_default();
+                let wanted = |s: &&SlotAt| match q.when.as_deref() {
+                    Some("afternoon") => !s.first_of_day && !s.evening,
+                    Some("evening") => s.evening,
+                    _ => s.first_of_day,
+                };
+                day.iter().find(wanted).and_then(|s| sc.photo_for(s, true)).or_else(|| sc.photo_for(&slot, true))
+            }
         }
         .ok_or_else(|| anyhow::anyhow!(tr!("no picture", "kein Bild")))?;
         let mut d = sc.s.display.clone();
