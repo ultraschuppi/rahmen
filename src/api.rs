@@ -377,7 +377,53 @@ pub async fn photo_patch(State(st): State<Shared>, Path(id): Path<i64>, Json(b):
             c.execute("UPDATE photos SET rev=rev+1 WHERE id=?", [id])?;
         }
     }
-    let _ = p;
+    if b.enabled.is_some_and(|v| v != p.enabled) {
+        // the pool changed (also for webcams that only come up while there are no photos)
+        st.db.forget_planned_slots();
+    }
+    photo(State(st), Path(id)).await
+}
+
+#[derive(Deserialize)]
+pub struct WebcamIn {
+    name: Option<String>,
+    url: Option<String>,
+    when: Option<String>,
+}
+
+/// Adds a webcam: a still-image address the household chose (issue #8).
+pub async fn webcam_add(State(st): State<Shared>, who: Option<axum::Extension<crate::auth::Who>>, Json(b): Json<WebcamIn>) -> R {
+    let url = b.url.filter(|u| !u.trim().is_empty()).ok_or_else(|| bad(&tr!("Please give the webcam's address.", "Bitte die Adresse der Webcam angeben.")))?;
+    let by = who.map(|w| w.0 .0);
+    let st2 = st.clone();
+    let id = blocking(move || {
+        crate::webcam::add(&st2.db, &st2.paths, b.name.as_deref().unwrap_or(""), &url, b.when.as_deref().unwrap_or("empty"), by.as_deref())
+    })
+    .await?
+    .map_err(|e| bad(&e.to_string()))?;
+    // the coming slots were chosen without it: choose again
+    st.db.forget_planned_slots();
+    photo(State(st), Path(id)).await
+}
+
+pub async fn webcam_patch(State(st): State<Shared>, Path(id): Path<i64>, Json(b): Json<WebcamIn>) -> R {
+    let old = st.db.photo(id).and_then(|p| p.webcam).ok_or_else(not_found)?;
+    let rule_changed = b.when.as_deref().is_some_and(|w| w != old.when);
+    let st2 = st.clone();
+    blocking(move || crate::webcam::edit(&st2.db, &st2.paths, id, b.name.as_deref(), b.url.as_deref(), b.when.as_deref()))
+        .await?
+        .map_err(|e| bad(&e.to_string()))?;
+    if rule_changed {
+        st.db.forget_planned_slots();
+    }
+    photo(State(st), Path(id)).await
+}
+
+/// Fetches the webcam's picture now (to look at it in the web app).
+pub async fn webcam_refresh(State(st): State<Shared>, Path(id): Path<i64>) -> R {
+    let p = st.db.photo(id).filter(|p| p.webcam.is_some()).ok_or_else(not_found)?;
+    let st2 = st.clone();
+    blocking(move || crate::webcam::refresh(&st2.db, &st2.paths, &p)).await?.map_err(|e| bad(&e.to_string()))?;
     photo(State(st), Path(id)).await
 }
 
@@ -987,7 +1033,22 @@ pub async fn info_preview(State(st): State<Shared>, Query(q): Query<InfoPreviewQ
         }
         let photo = match q.photo {
             Some(id) => st2.db.photo(id),
-            None => sc.photo_for(&slot, true),
+            // the picture of that day's matching slot (the afternoon one for "afternoon"),
+            // else the one on the frame now
+            None => {
+                use chrono::TimeZone as _;
+                let start = NaiveDate::parse_from_str(&slot.date, "%Y-%m-%d")
+                    .ok()
+                    .and_then(|d| sc.tz.from_local_datetime(&d.and_hms_opt(0, 0, 0)?).earliest())
+                    .map(|x| x.timestamp());
+                let day = start.map(|s| sc.slots_between(s, s + 86400 - 1)).unwrap_or_default();
+                let wanted = |s: &&SlotAt| match q.when.as_deref() {
+                    Some("afternoon") => !s.first_of_day && !s.evening,
+                    Some("evening") => s.evening,
+                    _ => s.first_of_day,
+                };
+                day.iter().find(wanted).and_then(|s| sc.photo_for(s, false)).or_else(|| sc.photo_for(&slot, true))
+            }
         }
         .ok_or_else(|| anyhow::anyhow!(tr!("no picture", "kein Bild")))?;
         let mut d = sc.s.display.clone();
@@ -998,7 +1059,7 @@ pub async fn info_preview(State(st): State<Shared>, Query(q): Query<InfoPreviewQ
             None => {
                 let date = chrono::NaiveDate::parse_from_str(&slot.date, "%Y-%m-%d")?;
                 let data = sc2.slot_data(&slot, date, false);
-                let r = info::render_overlay(&data.weather, &st2.paths.original(&photo), photo.crop_for(false), photo.fit_for(false), &sc2.s.display, &sc2.s.tone)?;
+                let r = info::render_overlay(&data.weather, &st2.paths.original(&photo), photo.crop_for(false), photo.fit_for(false), sc2.caption(&photo).as_deref(), &sc2.s.display, &sc2.s.tone)?;
                 Ok(r.sim_jpeg)
             }
         }

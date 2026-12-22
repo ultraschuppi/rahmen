@@ -20,6 +20,7 @@ use crate::library::Paths;
 use crate::render;
 use crate::settings::{Settings, Slot};
 use crate::sources;
+use crate::webcam;
 
 static RENDER_LOCK: Mutex<()> = Mutex::new(());
 /// One chooser at a time, so two callers can't store different photos for the same slot.
@@ -210,7 +211,22 @@ impl<'a> Sched<'a> {
 
     pub fn choose(&self, slot_ts: i64, exclude: &[i64]) -> Option<Photo> {
         let sel = &self.s.selection;
-        let pool = self.db.pool();
+        // webcams join by their rule: on holiday days before the photos, while there are no
+        // photos, or in turn with them
+        let (cams, mut pool): (Vec<Photo>, Vec<Photo>) = self.db.pool().into_iter().partition(|p| p.webcam.is_some());
+        let rule = |p: &Photo| p.webcam.as_ref().map(|c| c.when.clone()).unwrap_or_default();
+        let date = self.date_of(slot_ts);
+        if self.s.info.trips.iter().any(|t| t.covers(date)) {
+            let trip: Vec<&Photo> = cams.iter().filter(|p| rule(p) == "trip" && !exclude.contains(&p.id)).collect();
+            if !trip.is_empty() {
+                // several: the one shown least lately
+                let last = self.db.slot_photos(0, slot_ts, 50);
+                let age = |p: &&Photo| last.iter().position(|id| *id == p.id).unwrap_or(usize::MAX);
+                return trip.into_iter().max_by_key(age).cloned();
+            }
+        }
+        let no_photos = pool.is_empty();
+        pool.extend(cams.into_iter().filter(|p| rule(p) == "always" || (rule(p) == "empty" && no_photos)));
         if pool.is_empty() {
             return None;
         }
@@ -377,7 +393,8 @@ impl<'a> Sched<'a> {
             (Some(layout), _) => (self.render_slot(paths, slot, p, layout)?, true),
             (None, Some(w)) => {
                 let portrait = self.s.display.portrait();
-                (info::render_overlay(&w, &paths.original(p), p.crop_for(portrait), p.fit_for(portrait), &self.s.display, &self.s.tone)?, false)
+                let caption = self.caption(p);
+                (info::render_overlay(&w, &paths.original(p), p.crop_for(portrait), p.fit_for(portrait), caption.as_deref(), &self.s.display, &self.s.tone)?, false)
             }
             (None, None) => unreachable!(),
         };
@@ -404,7 +421,7 @@ impl<'a> Sched<'a> {
         let forced = self.s.display.info_layout == "quarter";
         let data = self.slot_data(slot, date, forced);
         let path = paths.original(p);
-        let photo = info::PhotoIn { path: &path, crop: self.crop_in_format(p, layout.format()) };
+        let photo = info::PhotoIn { path: &path, crop: self.crop_in_format(p, layout.format()), caption: self.caption(p) };
         info::render(layout, &data, &photo, &self.s.display, &self.s.tone)
     }
 
@@ -421,7 +438,10 @@ impl<'a> Sched<'a> {
         }
         let t0 = std::time::Instant::now();
         let portrait = self.s.display.portrait();
-        let r = render::render_photo(&paths.original(p), p.crop_for(portrait), p.fit_for(portrait), &self.s.display, &self.s.tone)?;
+        let r = match self.caption(p) {
+            Some(c) => info::render_captioned(&paths.original(p), p.crop_for(portrait), p.fit_for(portrait), &c, &self.s.display, &self.s.tone)?,
+            None => render::render_photo(&paths.original(p), p.crop_for(portrait), p.fit_for(portrait), &self.s.display, &self.s.tone)?,
+        };
         write_render(paths, &key, &r)?;
         let (id, secs) = (p.id, format!("{:.1}", t0.elapsed().as_secs_f32()));
         self.db.event("info", &trh!("Picture {id} prepared ({secs} s)", "Bild {id} vorbereitet ({secs} s)"), None);
@@ -437,11 +457,54 @@ impl<'a> Sched<'a> {
         Ok(key)
     }
 
+    /// A webcam's name and the time of its picture, drawn on it; None for a photo.
+    pub fn caption(&self, p: &Photo) -> Option<String> {
+        webcam::caption(p, self.tz)
+    }
+
+    /// A webcam chosen for a slot is fetched shortly before the slot wakes the frame. When
+    /// that fails or the picture is too dark, the slot gets a photo instead (unless the
+    /// webcam is pinned there, or nothing else is there).
+    fn fresh_webcam(&self, paths: &Paths, slot: &SlotAt, p: Photo) -> Photo {
+        let Some(cam) = &p.webcam else { return p };
+        let row = self.db.slot(&slot.key);
+        if row.as_ref().is_some_and(|r| r.served_at.is_some()) || !webcam::due(cam, slot.ts - self.early_s(), now()) {
+            return p;
+        }
+        let res = webcam::refresh(self.db, paths, &p);
+        let fresh = self.db.photo(p.id).unwrap_or(p);
+        let name = fresh.filename.clone();
+        let why = match res {
+            Ok(false) => return fresh,
+            Ok(true) => trh!("too dark", "zu dunkel"),
+            Err(e) => e.to_string(),
+        };
+        let _g = CHOOSE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // the fetch took a while: the slot may have been pinned, changed or served since
+        let row = self.db.slot(&slot.key);
+        let still = row.as_ref().is_some_and(|r| r.photo_id == Some(fresh.id) && !r.pinned && r.served_at.is_none());
+        if !still {
+            self.db.event("warn", &trh!("Webcam {name}: {why}", "Webcam {name}: {why}"), None);
+            // whatever the slot holds now (the webcam itself when it is pinned there)
+            return self.photo_for(slot, false).unwrap_or(fresh);
+        }
+        let cams: Vec<i64> = self.db.pool().iter().filter(|x| x.webcam.is_some()).map(|x| x.id).collect();
+        match self.choose(slot.ts, &cams).filter(|x| x.webcam.is_none()) {
+            Some(alt) => {
+                self.db.put_slot(&slot.key, slot.ts, Some(alt.id), false, None);
+                let id = alt.id;
+                self.db.event("info", &trh!("Webcam {name}: {why}, picture {id} instead", "Webcam {name}: {why}, stattdessen Bild {id}"), None);
+                alt
+            }
+            None => fresh,
+        }
+    }
+
     /// Background job: choose and render the current and the next slot's photos.
     pub fn prepare_ahead(&self, paths: &Paths) {
         let t = now();
         for slot in [self.frame_slot(t), self.next_slot(t)].into_iter().flatten() {
-            if let Some(p) = self.photo_for(&slot, true) {
+            if let Some(p) = self.photo_for(&slot, true).map(|p| self.fresh_webcam(paths, &slot, p)) {
                 if let Err(e) = self.ensure_slot_render(paths, &slot, &p) {
                     let id = p.id;
                     self.db.event("error", &trh!("Picture {id} could not be prepared: {e}", "Bild {id} ließ sich nicht vorbereiten: {e}"), None);

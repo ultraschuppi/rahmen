@@ -136,6 +136,8 @@ pub struct Photo {
     pub deleted_at: Option<i64>,
     /// cutout suggestions were looked at (or the photo predates them)
     pub reviewed: bool,
+    /// Set for a webcam: its address and when it comes up (`webcam.rs`).
+    pub webcam: Option<crate::webcam::Webcam>,
 }
 
 /// A crop in the photo's upright coordinates, as shares of its width and height.
@@ -172,6 +174,7 @@ impl Photo {
             last_shown_at: r.get("last_shown_at")?,
             deleted_at: r.get("deleted_at")?,
             reviewed: r.get::<_, i64>("reviewed").unwrap_or(1) != 0,
+            webcam: r.get::<_, Option<String>>("webcam").ok().flatten().and_then(|s| serde_json::from_str(&s).ok()),
         })
     }
     pub fn crop_for(&self, portrait: bool) -> Option<Crop> {
@@ -284,6 +287,9 @@ impl Db {
         if !has {
             // photos from before the cutout review count as reviewed: nobody waits for them
             c.execute_batch("ALTER TABLE photos ADD COLUMN reviewed INTEGER NOT NULL DEFAULT 1;")?;
+        }
+        if !c.prepare("SELECT 1 FROM pragma_table_info('photos') WHERE name='webcam'")?.exists([])? {
+            c.execute_batch("ALTER TABLE photos ADD COLUMN webcam TEXT;")?;
         }
         Ok(Db(Mutex::new(c)))
     }

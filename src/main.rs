@@ -21,6 +21,7 @@ mod sources;
 mod samsung;
 mod tizen;
 mod update;
+mod webcam;
 
 use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::{Method, StatusCode};
@@ -112,6 +113,9 @@ pub fn app(state: Shared) -> Router {
         .route("/api/photos/{id}/cutouts", get(api::cutouts).post(api::cutout_add))
         .route("/api/photos/{id}/cutouts/suggest", post(api::cutouts_suggest))
         .route("/api/photos/{id}/reviewed", post(api::photo_reviewed))
+        .route("/api/webcams", post(api::webcam_add))
+        .route("/api/webcams/{id}", axum::routing::patch(api::webcam_patch))
+        .route("/api/webcams/{id}/refresh", post(api::webcam_refresh))
         .route("/api/cutouts/{id}", axum::routing::patch(api::cutout_patch).delete(api::cutout_delete))
         .route("/api/settings", get(api::settings_get).put(api::settings_put))
         .route("/api/info/status", get(api::info_status))

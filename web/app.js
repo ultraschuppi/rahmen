@@ -379,15 +379,54 @@ routes.bilder = async (_arg, params) => {
     off: t('Nothing paused.', 'Nichts pausiert.'), trash: t('The trash is empty. Deleted pictures stay here for 30 days.', 'Der Papierkorb ist leer. Gelöschtes bleibt hier 30 Tage.'),
   }[v];
   view.innerHTML = `
-    <div class="spread"><h1>${t('Pictures', 'Bilder')}</h1><button class="primary" id="add">${t('＋ Add', '＋ Hinzufügen')}</button></div>
+    <div class="spread"><h1>${t('Pictures', 'Bilder')}</h1><div class="row"><button id="addcam">${t('＋ Webcam', '＋ Webcam')}</button><button class="primary" id="add">${t('＋ Add', '＋ Hinzufügen')}</button></div></div>
     <p class="small muted drop-hint">${t('Or just drag pictures onto this page, as many as you like.', 'Oder Bilder einfach auf diese Seite ziehen, gern viele auf einmal.')}</p>
     ${shareNote}
     <div class="chips">${chips}</div>
     ${waiting ? `<a class="hint spread" href="#/ausschnitte"><span>${t(`${nPics(waiting)} waiting for cutouts`, `${waiting} ${waiting === 1 ? 'Bild wartet' : 'Bilder warten'} auf Ausschnitte`)}</span><b>${t('Choose ›', 'Auswählen ›')}</b></a>` : ''}
     ${photos.length ? `<p class="small muted">${nPics(photos.length)}</p>` : `<p class="hint">${empty}</p>`}
-    <div class="grid">${photos.map((p) => `<a href="#/bild/${p.id}" class="${p.enabled ? '' : 'off'} ${p.favorite ? 'fav' : ''}"><img loading="lazy" src="${p.thumb}" alt="${esc(p.filename)}"></a>`).join('')}</div>`;
+    <div class="grid">${photos.map((p) => `<a href="#/bild/${p.id}" class="${p.enabled ? '' : 'off'} ${p.favorite ? 'fav' : ''} ${p.webcam ? 'cam' : ''}"><img loading="lazy" src="${p.thumb}" alt="${esc(p.filename)}"></a>`).join('')}</div>`;
   $('#add').onclick = pickFiles;
+  $('#addcam').onclick = () => webcamSheet();
 };
+
+// -- Webcams (issue #8): a still-image address the household chose ---------------------
+const CAM_WHEN = () => [
+  ['empty', t('Only when there are no pictures', 'Nur wenn keine Bilder da sind'), t('Comes up while no picture of your own is in rotation.', 'Kommt dran, solange kein eigenes Bild im Wechsel ist.')],
+  ['trip', t('On holiday days', 'An Urlaubstagen'), t('On the days of a holiday (Info › Holidays) it comes before the photos.', 'An den Tagen eines Urlaubs (Infos › Urlaube) kommt sie vor den Fotos dran.')],
+  ['always', t('In turn with the photos', 'Im Wechsel mit den Fotos'), t('Comes up like one of the photos.', 'Kommt dran wie eines der Fotos.')],
+];
+function camWhenField(cur) {
+  return `<label class="field">${t('When it comes up', 'Wann sie drankommt')}<select id="camwhen">${CAM_WHEN().map(([k, l]) => `<option value="${k}" ${k === cur ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <p class="small muted" id="camwhenhint">${(CAM_WHEN().find(([k]) => k === cur) || CAM_WHEN()[0])[2]}</p>`;
+}
+function wireCamWhen(card) {
+  const s = $('#camwhen', card);
+  s.onchange = () => { $('#camwhenhint', card).textContent = CAM_WHEN().find(([k]) => k === s.value)[2]; };
+}
+function camStatus(cam) {
+  if (cam.error) return `<p class="warn">${t('Last fetch failed: ', 'Letzter Abruf ging nicht: ')}${esc(cam.error)}</p>`;
+  const when = cam.fetched_at ? `${fmtDay(cam.fetched_at)} ${fmtTime(cam.fetched_at)}` : '–';
+  return `<p class="small muted">${t('Picture from ', 'Bild von ')}${when}${cam.dark ? t(' · too dark: a photo is shown instead', ' · zu dunkel: es kommt stattdessen ein Foto') : ''}. ${t('Fetched again shortly before it is due on the frame.', 'Wird kurz vor dem Termin auf dem Rahmen neu geholt.')}</p>`;
+}
+function webcamSheet() {
+  sheet(`<h2>${t('Add webcam', 'Webcam hinzufügen')}</h2>
+    <p class="small muted">${t('The address of a webcam\'s still image that always shows the current picture (often ending in .jpg, e.g. …/current/1920.jpg) – not the webcam\'s page. In the browser: long-press or right-click the webcam picture and choose "Copy image address". Only use cameras whose operator allows it.', 'Die Adresse des Standbilds einer Webcam, die immer das aktuelle Bild zeigt (endet oft auf .jpg, etwa …/current/1920.jpg) – nicht die Seite der Webcam. Im Browser: lange auf das Webcam-Bild drücken oder Rechtsklick, dann „Bildadresse kopieren“. Nur Kameras nehmen, deren Betreiber das erlaubt.')}</p>
+    <label class="field">${t('Address of the picture', 'Adresse des Bilds')}<input id="camurl" type="url" inputmode="url" placeholder="https://…/current.jpg" autocomplete="off"></label>
+    <label class="field">${t('Name on the picture', 'Name im Bild')}<input id="camname" placeholder="${t('e.g. Summit station', 'z. B. Gipfelstation')}" maxlength="60"></label>
+    ${camWhenField('empty')}
+    <div class="row"><button class="grow" id="camcancel">${t('Cancel', 'Abbrechen')}</button><button class="primary grow" id="camsave">${t('Add', 'Hinzufügen')}</button></div>`, (card) => {
+    wireCamWhen(card);
+    $('#camcancel', card).onclick = closeSheet;
+    $('#camsave', card).onclick = async (e) => {
+      e.target.disabled = true; e.target.textContent = t('Fetching …', 'Wird geholt …');
+      try {
+        const p = await api('/api/webcams', { method: 'POST', json: { url: $('#camurl', card).value, name: $('#camname', card).value, when: $('#camwhen', card).value } });
+        closeSheet(); toast(t('Webcam added', 'Webcam hinzugefügt')); location.hash = '#/bild/' + p.id;
+      } catch (err) { fail(err); e.target.disabled = false; e.target.textContent = t('Add', 'Hinzufügen'); }
+    };
+  });
+}
 
 // -- Bild (Ausschnitt-Editor) -------------------------------------------------------
 routes.bild = async (id, params) => {
@@ -412,7 +451,7 @@ routes.bild = async (id, params) => {
         <button class="chip ${portrait ? '' : 'on'}" data-o="landscape">${t('Landscape', 'Quer')}</button>
         <span class="small muted" style="align-self:center">${portrait === st.settings.display.mount.startsWith('portrait') ? t('how your frame hangs', 'so hängt dein Rahmen') : t('in case you turn it', 'falls du ihn mal drehst')}</span>
       </div>
-      <div class="editor ${effective === 'whole' ? 'whole' : ''}" id="ed"><img id="edimg" src="/photos/${p.id}/image" alt=""><div class="box" id="box"></div></div>
+      <div class="editor ${effective === 'whole' ? 'whole' : ''}" id="ed"><img id="edimg" src="/photos/${p.id}/image?v=${p.rev}" alt=""><div class="box" id="box"></div></div>
       <div class="chips">
         <button class="chip ${fit === 'auto' ? 'on' : ''}" data-fit="auto">${t('Automatic', 'Automatisch')}</button>
         <button class="chip ${fit === 'crop' ? 'on' : ''}" data-fit="crop">${t('Crop', 'Ausschnitt')}</button>
@@ -424,6 +463,14 @@ routes.bild = async (id, params) => {
       ${effective === 'crop' ? `<label class="field">${t('Size of the crop', 'Größe des Ausschnitts')}<input type="range" id="zoom" min="20" max="100" value="${Math.round(Math.max(crop.w, crop.h) * 100)}"></label>` : ''}
       <div class="row"><button class="grow" id="preview">${t('Preview on the frame', 'Vorschau auf dem Rahmen')}</button><button class="primary grow" id="save" ${dirty ? '' : 'disabled'}>${t('Save', 'Speichern')}</button></div>
       <div id="pv"></div>
+      ${p.webcam ? `<section class="card tight stack" id="cam">
+        <b>${t('Webcam', 'Webcam')}</b>
+        ${camStatus(p.webcam)}
+        <label class="field">${t('Name on the picture', 'Name im Bild')}<input id="camname" value="${esc(p.filename)}" maxlength="60"></label>
+        <label class="field">${t('Address of the picture', 'Adresse des Bilds')}<input id="camurl" type="url" value="${esc(p.webcam.url)}" autocomplete="off"></label>
+        ${camWhenField(p.webcam.when)}
+        <div class="row"><button class="grow" id="camfetch">${t('Fetch now', 'Jetzt holen')}</button><button class="primary grow" id="camsave">${t('Save', 'Speichern')}</button></div>
+      </section>` : ''}
       <section class="card tight stack">
         <label class="switch"><span>${t('In rotation', 'Im Wechsel')}</span><input type="checkbox" id="en" ${p.enabled ? 'checked' : ''}></label>
         <div class="row wrap">
@@ -511,6 +558,22 @@ routes.bild = async (id, params) => {
     $('#next').onclick = async () => {
       try { const r = await api(`/api/photos/${p.id}/next`, { method: 'POST' }); toast(t(`Coming ${r.day.toLowerCase()} at ${r.time}`, `Kommt ${r.day.toLowerCase()} um ${r.time}`)); } catch (e) { fail(e); }
     };
+    const cam = $('#cam');
+    if (cam) {
+      wireCamWhen(cam);
+      const busy = (b, on, label) => { b.disabled = on; b.textContent = label; };
+      $('#camfetch').onclick = async (e) => {
+        busy(e.target, true, t('Fetching …', 'Wird geholt …'));
+        try { Object.assign(p, await api(`/api/webcams/${p.id}/refresh`, { method: 'POST' })); toast(t('Fetched', 'Geholt')); render(); }
+        catch (err) { fail(err); try { Object.assign(p, await api('/api/photos/' + p.id)); } catch (_) { /* keep what we have */ } render(); }
+      };
+      $('#camsave').onclick = async (e) => {
+        busy(e.target, true, t('Saving …', 'Wird gespeichert …'));
+        const body = { name: $('#camname').value, url: $('#camurl').value, when: $('#camwhen').value };
+        try { Object.assign(p, await api(`/api/webcams/${p.id}`, { method: 'PATCH', json: body })); toast(t('Saved', 'Gespeichert')); render(); }
+        catch (err) { fail(err); busy(e.target, false, t('Save', 'Speichern')); }
+      };
+    }
     const del = $('#del');
     if (del) del.onclick = async () => { await api('/api/photos/' + p.id, { method: 'DELETE' }); toast(t('In the trash (30 days)', 'Im Papierkorb (30 Tage)')); location.hash = '#/bilder'; };
     const res = $('#restore');
@@ -993,7 +1056,7 @@ function ownCutout(p, fmt, after) {
   setSize(0.8);
   const card = sheet(`
     <div class="spread"><b>${fmt.label}</b><button id="oclose">${t('Close', 'Schließen')}</button></div>
-    <div class="editor" id="oed"><img id="oimg" src="/photos/${p.id}/image" alt=""><div class="box" id="obox"></div></div>
+    <div class="editor" id="oed"><img id="oimg" src="/photos/${p.id}/image?v=${p.rev}" alt=""><div class="box" id="obox"></div></div>
     <label class="field">${t('Size of the crop', 'Größe des Ausschnitts')}<input type="range" id="ozoom" min="20" max="100" value="80"></label>
     <p class="small muted">${t('Move the box, make it bigger or smaller with the slider.', 'Rahmen verschieben, mit dem Regler größer oder kleiner.')}</p>
     <div class="row"><button class="primary grow" id="osave">${t('Use this cutout', 'Ausschnitt übernehmen')}</button></div>`);

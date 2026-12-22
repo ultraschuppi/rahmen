@@ -28,7 +28,7 @@ static REGULAR: &[u8] = include_bytes!("../fonts/FiraSans-Regular.ttf");
 static BOLD: &[u8] = include_bytes!("../fonts/FiraSans-Bold.ttf");
 
 /// Bump when the placeholder data or the drawing changes, so cached renders are redone.
-pub const VERSION: u32 = 20;
+pub const VERSION: u32 = 21;
 
 /// Where the information goes: a 640 px column of tiles beside a 4:3 photo. The one layout
 /// there is; whether a picture gets it at all is `layout_for`'s answer.
@@ -784,6 +784,28 @@ fn lesson_row(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, lessons: &[Less
 pub struct PhotoIn<'a> {
     pub path: &'a Path,
     pub crop: Option<Crop>,
+    /// A webcam's name and time, on a small plate bottom left of the photo.
+    pub caption: Option<String>,
+}
+
+/// A small white plate with one line of text, its bottom left corner at (x, bottom).
+fn caption_plate(pen: &mut Pen, ink: &Inks, x: f32, bottom: f32, max_w: f32, text: &str) {
+    let w = (pen.width(false, 26.0, text) + 32.0).min(max_w);
+    pen.round_rect(x as i32, (bottom - 46.0) as i32, w as i32, 46, 12, ink.white);
+    pen.text_fit(false, 26.0, x + 16.0, bottom - 14.0, w - 32.0, ink.black, text);
+}
+
+/// A photo alone with only a caption (a webcam when no weather is set up).
+pub fn render_captioned(path: &Path, crop: Option<Crop>, fit: &str, caption: &str, disp: &Display, t: &Tone) -> Result<Rendered> {
+    let mut canvas = render::photo_canvas(path, crop, fit, disp, t)?;
+    let ink = Inks::of(t);
+    {
+        let (tw, th) = (canvas.width() as f32, canvas.height() as f32);
+        let mut pen = Pen::new(&mut canvas);
+        caption_plate(&mut pen, &ink, 36.0, th - 36.0, tw * 0.6, caption);
+    }
+    let idx = render::quantize(&canvas, &t.measured, t.dither != "none");
+    render::finish(&idx, disp, t)
 }
 
 /// The photo beside the column of tiles.
@@ -804,6 +826,9 @@ pub fn render(layout: Layout, d: &DayData, photo: &PhotoIn, disp: &Display, t: &
         pen.rect(info.0 as i32, info.1 as i32, info.2 as i32, info.3 as i32, ink.white);
         // a hairline between photo and information
         pen.rect(info.0 as i32, 0, 4, th as i32, ink.black);
+        if let Some(c) = &photo.caption {
+            caption_plate(&mut pen, &ink, rect.0 as f32 + 36.0, (rect.1 + rect.3) as f32 - 36.0, rect.2 as f32 * 0.6, c);
+        }
         draw_quarter(&mut pen, &ink, d, info);
     }
     let idx = render::quantize(&canvas, &t.measured, t.dither != "none");
@@ -812,7 +837,7 @@ pub fn render(layout: Layout, d: &DayData, photo: &PhotoIn, disp: &Display, t: &
 
 /// The photo alone, the weather in a small box in its top right corner: for days with
 /// nothing else to tell. Works on either mount.
-pub fn render_overlay(w: &Weather, path: &Path, crop: Option<Crop>, fit: &str, disp: &Display, t: &Tone) -> Result<Rendered> {
+pub fn render_overlay(w: &Weather, path: &Path, crop: Option<Crop>, fit: &str, caption: Option<&str>, disp: &Display, t: &Tone) -> Result<Rendered> {
     let mut canvas = render::photo_canvas(path, crop, fit, disp, t)?;
     let ink = Inks::of(t);
     {
@@ -844,6 +869,9 @@ pub fn render_overlay(w: &Weather, path: &Path, crop: Option<Crop>, fit: &str, d
             let need = pen.width(false, 24.0, &p.label()) + 15.0 + 46.0 + 32.0;
             pen.round_rect((tw - 36.0 - need) as i32, th as i32, need as i32, 44, 12, ink.white);
             battery(&mut pen, &ink, tw - 36.0 - 16.0, th + 10.0, p);
+        }
+        if let Some(c) = caption {
+            caption_plate(&mut pen, &ink, 36.0, canvas_h - 36.0, tw * 0.5, c);
         }
     }
     let idx = render::quantize(&canvas, &t.measured, t.dither != "none");
@@ -1423,7 +1451,7 @@ mod preview {
             for (afternoon, evening) in [(false, false), (true, false), (true, true)] {
                 let mut d = placeholder(date, afternoon, true).evening(evening);
                 d.weather.battery = Some(if evening { Battery { pct: 15, days: 2, charging: false } } else { Battery { pct: 70, days: 15, charging: false } });
-                let r = render(Layout::Quarter, &d, &PhotoIn { path: &photo, crop: None }, &disp, &Tone::default()).unwrap();
+                let r = render(Layout::Quarter, &d, &PhotoIn { path: &photo, crop: None, caption: None }, &disp, &Tone::default()).unwrap();
                 let out = dir.join(format!("rahmen-preview-{}-{lang}.jpg", if evening { "evening" } else if afternoon { "afternoon" } else { "morning" }));
                 std::fs::write(&out, r.sim_jpeg).unwrap();
                 println!("{}", out.display());
@@ -1431,7 +1459,7 @@ mod preview {
             // the photo alone with the weather box
             let mut w = placeholder(date, false, true).weather;
             w.battery = Some(Battery { pct: 45, days: 9, charging: false });
-            let r = render_overlay(&w, &photo, None, "crop", &disp, &Tone::default()).unwrap();
+            let r = render_overlay(&w, &photo, None, "crop", None, &disp, &Tone::default()).unwrap();
             let out = dir.join(format!("rahmen-preview-overlay-{lang}.jpg"));
             std::fs::write(&out, r.sim_jpeg).unwrap();
             println!("{}", out.display());
@@ -1469,7 +1497,7 @@ mod preview {
                 if let Some(n) = d.tomorrow.as_mut() {
                     long(&mut n.kids[0]);
                 }
-                let r = render(Layout::Quarter, &d, &PhotoIn { path: &photo, crop: None }, &disp, &Tone::default()).unwrap();
+                let r = render(Layout::Quarter, &d, &PhotoIn { path: &photo, crop: None, caption: None }, &disp, &Tone::default()).unwrap();
                 let out = dir.join(format!("rahmen-preview-long-{}-{lang}.jpg", if afternoon { "afternoon" } else { "morning" }));
                 std::fs::write(&out, r.sim_jpeg).unwrap();
                 println!("{}", out.display());

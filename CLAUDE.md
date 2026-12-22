@@ -69,6 +69,14 @@ Tabs: Now, Schedule, Pictures, Info, Settings. Info and Settings are overviews w
 area. Pages that change settings use `settingsPage()`. Pictures can be dropped on any page; Android
 shares via the PWA share target (`/share`, needs HTTPS).
 
+## Webcams (`src/webcam.rs`)
+
+A webcam is a `photos` row with `source = 'webcam'` and its address and rule in the `webcam`
+column, so crops, pinning and the trash work as for photos. The household enters the still-image
+address itself; ship no search or scraper for webcam sites (bergfex & co. forbid it, issue #8).
+`Sched::choose` applies the rule (`empty` / `trip` / `always`); `prepare_ahead` fetches it
+`webcam::LEAD` before the slot wakes and gives the slot a photo when that fails or it is dark.
+
 ## Sign-in (`src/auth.rs`)
 
 On the LAN a household password (Argon2, key `auth.password`); from outside only passkeys, set up at
