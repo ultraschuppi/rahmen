@@ -565,7 +565,7 @@ routes.bild = async (id, params) => {
       $('#camfetch').onclick = async (e) => {
         busy(e.target, true, t('Fetching …', 'Wird geholt …'));
         try { Object.assign(p, await api(`/api/webcams/${p.id}/refresh`, { method: 'POST' })); toast(t('Fetched', 'Geholt')); render(); }
-        catch (err) { fail(err); Object.assign(p, await api('/api/photos/' + p.id)); render(); }
+        catch (err) { fail(err); try { Object.assign(p, await api('/api/photos/' + p.id)); } catch (_) { /* keep what we have */ } render(); }
       };
       $('#camsave').onclick = async (e) => {
         busy(e.target, true, t('Saving …', 'Wird gespeichert …'));

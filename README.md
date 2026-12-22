@@ -22,7 +22,9 @@ It runs on a Raspberry Pi (or any Linux box) in your home network and
 - shows webcams you add yourself (**Pictures › ＋ Webcam**, the address of the camera's still image):
   when there are no pictures, on holiday days, or in turn with the photos; fetched shortly before
   the frame wakes, with name and time on the picture, and replaced by a photo when it is dark or
-  unreachable. Only use cameras whose operator allows it;
+  unreachable. Only use cameras whose operator allows it. Anyone signed in can make the server
+  fetch any http(s) address this way, addresses in your home network included (on purpose: your
+  own cameras);
 - shows a column of information beside the picture when there is something to show (otherwise the
   whole picture, with the weather as a small box in the corner): the weather with the next hours,
   sunrise and sunset, a second place and ski resorts; your appointments from iCal calendars;
