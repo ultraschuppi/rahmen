@@ -122,6 +122,7 @@ pub fn app(state: Shared) -> Router {
         .route("/api/info/ski-search", post(api::info_ski_search))
         .route("/api/info/untis-schools", post(api::info_untis_schools))
         .route("/api/info/waste-providers", get(api::info_waste_providers))
+        .route("/api/holidays/places", get(api::holiday_places))
         .route("/api/info/waste-towns", post(api::info_waste_towns))
         .route("/api/info/waste-streets", post(api::info_waste_streets))
         .route("/api/info/waste-feed", post(api::info_waste_feed))

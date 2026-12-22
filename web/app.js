@@ -220,11 +220,11 @@ routes.jetzt = async () => {
       <p class="small muted" style="text-align:center">${t('Roughly how it looks: computed with the real ink colors.', 'So etwa sieht er aus: gerechnet mit den echten Tintenfarben.')}</p>
     </section>
     ${nextCard}
-    ${s.trip ? `<a class="card tight" href="#/infos/urlaube" style="text-decoration:none;color:inherit">
-      <div class="spread"><b>${esc(s.trip.title)}</b><b style="color:var(--accent)">${esc(s.trip.when)}</b></div>
-      ${(s.trip.todo || []).map((x) => `<div class="small"><b>☐ ${esc(x)}</b></div>`).join('')}
-      ${s.trip.weather ? `<div class="small muted">${esc(s.trip.weather[1])}</div>` : ''}
-      ${(s.trip.ski || []).map(([n, l]) => `<div class="small"><b>${esc(n)}</b> <span class="muted">${esc(l)}</span></div>`).join('')}</a>` : ''}
+    ${(s.trips || []).length ? `<a class="card tight" href="#/infos/urlaube" style="text-decoration:none;color:inherit">${s.trips.map((tr) => `<div>
+      <div class="spread"><b>${esc(tr.title)}</b><b style="color:var(--accent)">${esc(tr.when)}</b></div>
+      ${(tr.todo || []).map((x) => `<div class="small"><b>☐ ${esc(x)}</b></div>`).join('')}
+      ${tr.weather ? `<div class="small muted">${esc(tr.weather[1])}</div>` : ''}
+      ${(tr.ski || []).map(([n, l]) => `<div class="small"><b>${esc(n)}</b> <span class="muted">${esc(l)}</span></div>`).join('')}</div>`).join('')}</a>` : ''}
     ${setup}
     <div class="row">
       <button class="primary big" id="add">${t('＋ Add pictures', '＋ Bilder hinzufügen')}</button>
@@ -649,7 +649,7 @@ routes.sprache = () => settingsPage({
 
 // -- Zeitplan ---------------------------------------------------------------------
 routes.zeitplan = () => settingsPage({
-  back: '#/einstellungen', backLabel: t('Settings', 'Einstellungen'), title: t('Times', 'Zeitplan'), savedMsg: t('Saved. Applies from the next wake-up.', 'Gespeichert. Gilt ab dem nächsten Aufwachen.'),
+  back: '#/einstellungen', backLabel: t('Settings', 'Einstellungen'), title: t('Times', 'Zeitplan'), status: (x) => x.key.startsWith('public-'), savedMsg: t('Saved. Applies from the next wake-up.', 'Gespeichert. Gilt ab dem nächsten Aufwachen.'),
   body: ({ s, data }) => {
     const per = s.schedule.weekday.length * 5 + s.schedule.weekend.length * 2;
     const weeks = 90 / (per / 7 * 1.15 + 0.5) / 7;
@@ -666,7 +666,9 @@ routes.zeitplan = () => settingsPage({
       <section class="card"><h2>${t('Weekend', 'Wochenende')}</h2>${slotRows('weekend')}<button data-add="weekend">${t('＋ Time', '＋ Uhrzeit')}</button></section>
       <section class="card">
         <label class="switch"><span>${t('Public holidays like weekend', 'Feiertage wie Wochenende')}</span><input type="checkbox" id="hol" ${s.schedule.holidays_as_weekend ? 'checked' : ''}></label>
-        <label class="field">${t('State (for public holidays)', 'Bundesland')}<select id="state">${data.states.map((x) => `<option value="${x.id}" ${x.id === s.schedule.state ? 'selected' : ''}>${x.label}</option>`).join('')}</select></label>
+        <div class="row"><label class="field grow">${t('Country', 'Land')}<select id="country"><option value="${esc(s.schedule.country)}">${esc(s.schedule.country)}</option></select></label>
+          <label class="field grow">${t('Region', 'Region')}<select id="state"><option value="${esc(s.schedule.state)}">${esc(s.schedule.state || t('whole country', 'ganzes Land'))}</option></select></label></div>
+        <p class="small muted">${t('Public and school holidays come from OpenHolidays. Without a connection, Germany uses its built-in public holidays.', 'Feiertage und Schulferien kommen von OpenHolidays. Ohne Verbindung nimmt Deutschland seine eingebauten Feiertage.')}</p>
         <p class="small muted">${t('Vacation days come from <a href="#/infos/urlaube">Info › Vacations</a>: there, each vacation has the switch “Days like weekend”.', 'Urlaubstage kommen aus <a href="#/infos/urlaube">Infos › Urlaube</a>: dort je Urlaub der Schalter „Tage wie Wochenende“.')}</p>
       </section>`;
   },
@@ -682,6 +684,25 @@ routes.zeitplan = () => settingsPage({
     });
     $('#hol').onchange = (e) => { sc.holidays_as_weekend = e.target.checked; ctx.touch(); };
     $('#state').onchange = (e) => { sc.state = e.target.value; ctx.touch(); };
+    // the lists come from OpenHolidays, after the page is there
+    const fill = async () => {
+      try {
+        const p = await api(`/api/holidays/places?country=${encodeURIComponent(sc.country || 'DE')}`);
+        if (ctx.s.schedule !== sc) return; // saved and redrawn meanwhile: the new page fills itself
+        const opt = (x, cur) => `<option value="${esc(x.id)}" ${x.id === cur ? 'selected' : ''}>${esc(x.label)}</option>`;
+        const cs = p.countries.some((x) => x.id === sc.country) ? p.countries : [{ id: sc.country, label: sc.country }, ...p.countries];
+        $('#country').innerHTML = cs.map((x) => opt(x, sc.country)).join('');
+        const rs = [{ id: '', label: t('whole country (nationwide only)', 'ganzes Land (nur landesweite)') }, ...p.regions];
+        if (sc.state && !rs.some((x) => x.id === sc.state)) rs.push({ id: sc.state, label: sc.state });
+        $('#state').innerHTML = rs.map((x) => opt(x, sc.state)).join('');
+      } catch (e) { fail(e); }
+    };
+    $('#country').onchange = (e) => {
+      sc.country = e.target.value; sc.state = '';
+      $('#state').innerHTML = `<option value="">${t('whole country (nationwide only)', 'ganzes Land (nur landesweite)')}</option>`;
+      ctx.touch(); fill(false);
+    };
+    fill(false);
   },
 });
 
@@ -1020,7 +1041,8 @@ routes.infos = async (arg) => {
   const fc = src.find((x) => x.key === 'forecast');
   const wetter = !info.weather.place ? t('No place chosen', 'Kein Ort gewählt') : `${info.weather.place.split(',')[0]}${fc && fc.summary ? ' · ' + fc.summary : ''}${info.weather.place2 ? t(' · second place ', ' · zweiter Ort ') + info.weather.place2.split(',')[0] : ''}`;
   const upcoming = (info.trips || []).filter((tr) => (tr.to || tr.from) >= localDate(new Date()));
-  const urlaub = st.trip ? `${st.trip.title} · ${st.trip.when}${upcoming.length > 1 ? t(` · ${upcoming.length} planned`, ` · ${upcoming.length} geplant`) : ''}` : t('None planned', 'Keiner geplant');
+  const first = (st.trips || [])[0];
+  const urlaub = first ? `${first.title} · ${first.when}${upcoming.length > 1 ? t(` · ${upcoming.length} planned`, ` · ${upcoming.length} geplant`) : ''}` : t('None planned', 'Keiner geplant');
   const ski = (info.ski || []).length ? info.ski.map((r) => r.name.split(' - ')[0]).join(', ') : t('None, vacations have their own', 'Keins, die Urlaube haben eigene');
   const cals = info.calendars.filter((c) => c.url);
   const kids = info.untis.kids.filter((k) => k.user);
@@ -1037,7 +1059,7 @@ routes.infos = async (arg) => {
     </section>
     <section class="card hub">
       ${hubRow('#/infos/wetter', t('Weather', 'Wetter'), errLine((x) => x.key.startsWith('forecast'), wetter), state(!!info.weather.place, (x) => x.key.startsWith('forecast')))}
-      ${hubRow('#/infos/urlaube', t('Vacations', 'Urlaube'), errLine((x) => x.key.startsWith('trip-'), urlaub), state(upcoming.length > 0, (x) => x.key.startsWith('trip-')))}
+      ${hubRow('#/infos/urlaube', t('Vacations', 'Urlaube'), errLine((x) => x.key.startsWith('trip-') || x.key.startsWith('school-'), urlaub), state(upcoming.length > 0 || info.school_holidays, (x) => x.key.startsWith('trip-') || x.key.startsWith('school-')))}
       ${hubRow('#/infos/ski', t('Ski resorts', 'Skigebiete'), errLine(isSki, ski), state((info.ski || []).length > 0, isSki))}
       ${hubRow('#/infos/kalender', t('Calendars and waste collection', 'Kalender und Abfuhr'), errLine((x) => x.source === 'calendar', cals.length ? cals.map((c) => c.name).join(', ') : t('No calendar', 'Kein Kalender')), state(cals.length > 0, (x) => x.source === 'calendar'))}
       ${hubRow('#/infos/schule', t('School', 'Schule'), errLine((x) => x.source === 'untis', kids.length ? t(`${kids.map((k) => k.name).join(', ')} · fetched at ${info.untis.fetch_time}`, `${kids.map((k) => k.name).join(', ')} · Abruf ${info.untis.fetch_time}`) : t('No child set up', 'Kein Kind eingerichtet')), state(kids.length > 0, (x) => x.source === 'untis'))}
@@ -1134,19 +1156,23 @@ infoPages.urlaube = () => {
   // snow report rows: key "ski-…", label "<snow report, translated> · <short resort name>"
   const shortName = (r) => r.name.split(' - ')[0].split(' / ')[0].trim();
   return infoPage({
-    title: t('Vacations', 'Urlaube'), status: (x, { s }) => x.key.startsWith('trip-') || (x.key.startsWith('ski-') && s.info.trips.some((trip) => (trip.ski || []).some((r) => x.label.split(' · ').pop() === shortName(r)))),
-    intro: t('The current or next vacation appears in the weather tile with a countdown, the weather at the destination (for the day you arrive, once the 16-day forecast reaches it) and the snow report of its ski resorts. By the sea the water temperature comes along; reminders show up when they are due.', 'Der laufende oder nächste Urlaub steht mit Countdown, dem Wetter am Ziel (für den Anreisetag, sobald die 16-Tage-Vorhersage ihn erreicht) und dem Schneebericht seiner Skigebiete in der Wetterkachel. Am Meer kommt die Wassertemperatur dazu; Erinnerungen erscheinen, wenn sie fällig sind.'),
+    title: t('Vacations', 'Urlaube'), status: (x, { s }) => x.key.startsWith('trip-') || x.key.startsWith('school-') || (x.key.startsWith('ski-') && s.info.trips.some((trip) => (trip.ski || []).some((r) => x.label.split(' · ').pop() === shortName(r)))),
+    intro: t('The current or next vacation appears in the weather tile with a countdown, the weather at the destination (for the day you arrive, once the 16-day forecast reaches it) and the snow report of its ski resorts. By the sea the water temperature comes along; reminders show up when they are due. A second vacation soon after shows below with its countdown.', 'Der laufende oder nächste Urlaub steht mit Countdown, dem Wetter am Ziel (für den Anreisetag, sobald die 16-Tage-Vorhersage ihn erreicht) und dem Schneebericht seiner Skigebiete in der Wetterkachel. Am Meer kommt die Wassertemperatur dazu; Erinnerungen erscheinen, wenn sie fällig sind. Ein zweiter Urlaub kurz danach steht mit Countdown darunter.'),
     body: ({ s }) => {
       const trips = s.info.trips;
       const idx = trips.map((_trip, i) => i);
       const coming = idx.filter((i) => (trips[i].to || trips[i].from) >= today);
       const past = idx.filter((i) => (trips[i].to || trips[i].from) < today);
-      return `${coming.map((i) => card(trips[i], i)).join('')}
+      return `<section class="card">
+          <label class="switch"><span>${t('Countdown to the school holidays', 'Countdown zu den Schulferien')}<br><span class="small muted">${t('For the region under <a href="#/zeitplan">Settings › Times</a>; left out while a vacation falls into them.', 'Für die Region unter <a href="#/zeitplan">Einstellungen › Zeitplan</a>; entfällt, solange ein Urlaub hineinfällt.')}</span></span><input type="checkbox" id="school" ${s.info.school_holidays ? 'checked' : ''}></label>
+        </section>
+        ${coming.map((i) => card(trips[i], i)).join('')}
         <button id="tadd">${t('＋ Vacation', '＋ Urlaub')}</button>
         ${past.length ? `<details><summary class="small muted">${t(`Past (${past.length})`, `Vorbei (${past.length})`)}</summary><div class="stack" style="margin-top:10px">${past.map((i) => card(trips[i], i)).join('')}</div></details>` : ''}`;
     },
     wire: (ctx) => {
       const trips = ctx.s.info.trips;
+      $('#school').onchange = (e) => { ctx.s.info.school_holidays = e.target.checked; ctx.touch(); };
       $('#tadd').onclick = () => { trips.push({ name: '', from: today, to: today, place: '', lat: 0, lon: 0, ski: [], weekend: true, reminders: [] }); ctx.redraw(); };
       $$('[data-tdel]').forEach((b) => b.onclick = () => { if (confirm(t('Remove this vacation?', 'Diesen Urlaub entfernen?'))) { trips.splice(b.dataset.tdel, 1); for (const k of [tripPlaces, tripSki]) Object.keys(k).forEach((x) => delete k[x]); ctx.redraw(); } });
       $$('[data-t]').forEach((i) => i.onchange = () => {

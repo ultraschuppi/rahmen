@@ -55,7 +55,10 @@ pub struct Schedule {
     pub weekend: Vec<Slot>,
     /// Public holidays use the weekend plan.
     pub holidays_as_weekend: bool,
-    /// German state for the holidays, e.g. "BY", "NW". Empty: only nationwide ones.
+    /// Country of the public and school holidays (ISO code, "DE").
+    pub country: String,
+    /// Its region as OpenHolidays names it ("DE-BY", "AT-TI", "DE-BY-AU"). Empty: only
+    /// nationwide holidays. Older settings hold the German state alone ("BY").
     pub state: String,
     /// Days in a vacation use the weekend plan.
     pub vacations: Vec<Vacation>,
@@ -80,7 +83,8 @@ impl Default for Schedule {
                 Slot { time: "20:00".into(), info: true },
             ],
             holidays_as_weekend: true,
-            state: "BY".into(),
+            country: "DE".into(),
+            state: "DE-BY".into(),
             vacations: vec![],
             early_minutes: 20,
             paused: false,
@@ -177,6 +181,14 @@ impl Settings {
     pub fn migrate(&mut self) {
         for v in std::mem::take(&mut self.schedule.vacations) {
             self.info.trips.push(Trip { name: v.name, from: v.from, to: v.to, ..Default::default() });
+        }
+        // the German state alone ("BY") became the region with its country ("DE-BY")
+        let sc = &mut self.schedule;
+        if sc.country.trim().is_empty() {
+            sc.country = "DE".into();
+        }
+        if !sc.state.is_empty() && !sc.state.contains('-') {
+            sc.state = format!("{}-{}", sc.country.trim().to_uppercase(), sc.state.trim());
         }
     }
 }
@@ -336,6 +348,9 @@ pub struct Info {
     /// Holidays planned ahead: the next one is shown with a countdown, its weather and snow.
     #[serde(default)]
     pub trips: Vec<Trip>,
+    /// A countdown to the next school holidays of the schedule's region, under the trips.
+    #[serde(default)]
+    pub school_holidays: bool,
 }
 
 /// A holiday planned ahead: where, when, and which ski resorts belong to it.
