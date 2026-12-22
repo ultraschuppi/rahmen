@@ -172,6 +172,9 @@ pub fn import_cli(db: &Db, paths: &Paths, args: &[std::path::PathBuf]) -> Result
             }
         }
     }
+    if new > 0 {
+        db.forget_planned_slots();
+    }
     println!("{}", trh!("{new} pictures added, {old} were already there, {bad} could not be read", "{new} Bilder hinzugefügt, {old} waren schon da, {bad} ließen sich nicht lesen"));
     Ok(())
 }

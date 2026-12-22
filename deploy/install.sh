@@ -45,6 +45,8 @@ if [ -f /etc/default/rahmen ]; then . /etc/default/rahmen; fi
 DATA=${RAHMEN_DATA:-/var/lib/rahmen}
 mkdir -p "$DATA" /opt/rahmen
 chown rahmen:rahmen "$DATA" /opt/rahmen
+# files made by root (an earlier "sudo rahmen update") go back to the service user
+chown -R rahmen:rahmen "$DATA"
 # photos, passwords and calendar links: for the service user only
 chmod 750 "$DATA"
 install -o rahmen -g rahmen -m 755 "$TMP/rahmen" /opt/rahmen/rahmen
