@@ -479,11 +479,15 @@ impl<'a> Sched<'a> {
             Ok(true) => trh!("too dark", "zu dunkel"),
             Err(e) => e.to_string(),
         };
-        if row.as_ref().is_some_and(|r| r.pinned) {
-            self.db.event("warn", &trh!("Webcam {name}: {why}", "Webcam {name}: {why}"), None);
-            return fresh;
-        }
         let _g = CHOOSE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // the fetch took a while: the slot may have been pinned, changed or served since
+        let row = self.db.slot(&slot.key);
+        let still = row.as_ref().is_some_and(|r| r.photo_id == Some(fresh.id) && !r.pinned && r.served_at.is_none());
+        if !still {
+            self.db.event("warn", &trh!("Webcam {name}: {why}", "Webcam {name}: {why}"), None);
+            // whatever the slot holds now (the webcam itself when it is pinned there)
+            return self.photo_for(slot, false).unwrap_or(fresh);
+        }
         let cams: Vec<i64> = self.db.pool().iter().filter(|x| x.webcam.is_some()).map(|x| x.id).collect();
         match self.choose(slot.ts, &cams).filter(|x| x.webcam.is_none()) {
             Some(alt) => {

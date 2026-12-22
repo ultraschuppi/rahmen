@@ -70,9 +70,33 @@ fn check_url(url: &str) -> Result<String> {
 
 fn check_when(when: &str) -> Result<()> {
     if !WHEN.contains(&when) {
-        bail!("when: {when}");
+        bail!(tr!("Unknown rule for the webcam: {when}", "Unbekannte Regel für die Webcam: {when}"));
     }
     Ok(())
+}
+
+/// Largest picture accepted (a 360° panorama is about 8000 px wide) and the memory its
+/// decoding may take: a Pi 3 has 1 GB.
+const MAX_SIDE: u32 = 8000;
+const MAX_ALLOC: u64 = 150 * 1024 * 1024;
+/// What is kept of it: the long side at most this (the panel is 2560 wide).
+const KEEP_SIDE: u32 = 4096;
+
+fn decode(bytes: &[u8]) -> Result<RgbImage> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    limits.max_alloc = Some(MAX_ALLOC);
+    reader.limits(limits);
+    let img = reader.decode()?.to_rgb8();
+    let (w, h) = img.dimensions();
+    if w.max(h) <= KEEP_SIDE {
+        return Ok(img);
+    }
+    let s = KEEP_SIDE as f32 / w.max(h) as f32;
+    let (nw, nh) = (((w as f32 * s) as u32).max(1), ((h as f32 * s) as u32).max(1));
+    Ok(image::imageops::resize(&img, nw, nh, image::imageops::FilterType::Triangle))
 }
 
 /// Loads the picture behind the address.
@@ -93,7 +117,7 @@ fn fetch(url: &str) -> Result<RgbImage> {
             "Unter dieser Adresse liegt kein Bild. Gemeint ist die Adresse des Standbilds selbst (endet oft auf .jpg), nicht die Seite der Webcam."
         ));
     }
-    Ok(image::load_from_memory(&bytes)?.to_rgb8())
+    decode(&bytes)
 }
 
 fn mean_luma(img: &RgbImage) -> f32 {
@@ -145,7 +169,7 @@ pub fn add(db: &Db, paths: &Paths, name: &str, url: &str, when: &str, added_by: 
     let name = name_or_host(name, &url);
     let stored = format!("{k}.jpg");
     let (w, h) = img.dimensions();
-    let mut cam = Webcam { url, when: when.into(), fetched_at: Some(now()), tried_at: Some(now()), error: None, dark: false };
+    let cam = Webcam { url: url.clone(), when: when.into(), fetched_at: None, tried_at: None, error: None, dark: false };
     let id = {
         let c = db.conn();
         c.execute(
@@ -154,8 +178,7 @@ pub fn add(db: &Db, paths: &Paths, name: &str, url: &str, when: &str, added_by: 
         )?;
         c.last_insert_rowid()
     };
-    cam.dark = store(paths, id, &stored, &img)?;
-    db.conn().execute("UPDATE photos SET webcam=? WHERE id=?", params![serde_json::to_string(&cam)?, id])?;
+    keep(db, paths, id, &url, &img)?;
     db.event("info", &trh!("Webcam added: {name} ({w}×{h})", "Webcam hinzugefügt: {name} ({w}×{h})"), None);
     Ok(id)
 }
@@ -168,11 +191,12 @@ pub fn edit(db: &Db, paths: &Paths, id: i64, name: Option<&str>, url: Option<&st
         check_when(w)?;
         cam.when = w.into();
     }
-    let mut new_url = false;
+    // a new address is fetched once: only one that gives a picture is taken, and that picture is kept
+    let mut fetched = None;
     if let Some(u) = url {
         let u = check_url(u)?;
         if u != cam.url {
-            fetch(&u)?; // only take an address that gives a picture
+            fetched = Some(fetch(&u)?);
             let k = key(&u);
             let taken: bool = db.conn().query_row("SELECT 1 FROM photos WHERE sha1=? AND id<>?", params![k, id], |_| Ok(())).optional()?.is_some();
             if taken {
@@ -180,36 +204,49 @@ pub fn edit(db: &Db, paths: &Paths, id: i64, name: Option<&str>, url: Option<&st
             }
             db.conn().execute("UPDATE photos SET sha1=? WHERE id=?", params![k, id])?;
             cam.url = u;
-            new_url = true;
         }
     }
     let name = name.map(|n| name_or_host(n, &cam.url)).unwrap_or(p.filename.clone());
-    db.conn().execute("UPDATE photos SET filename=?, webcam=? WHERE id=?", params![name, serde_json::to_string(&cam)?, id])?;
-    if new_url {
-        refresh(db, paths, &db.photo(id).unwrap())?;
+    // only the edited fields: a fetch running meanwhile writes its own
+    db.conn().execute(
+        "UPDATE photos SET filename=?, webcam=json_set(webcam, '$.url', ?, '$.when', ?) WHERE id=?",
+        params![name, cam.url, cam.when, id],
+    )?;
+    if let Some(img) = fetched {
+        keep(db, paths, id, &cam.url, &img)?;
     }
     Ok(())
 }
 
+/// Stores a fetched picture and notes the good fetch. Writes only the fetch's own fields of
+/// `webcam`, so an edit saved while the fetch ran stays; a picture from an address that was
+/// changed meanwhile is dropped.
+fn keep(db: &Db, paths: &Paths, id: i64, url: &str, img: &RgbImage) -> Result<bool> {
+    let p = db.photo(id).ok_or_else(|| anyhow::anyhow!("webcam {id}"))?;
+    if p.webcam.as_ref().map(|c| c.url.as_str()) != Some(url) {
+        bail!(tr!("The webcam's address was changed meanwhile.", "Die Adresse der Webcam wurde inzwischen geändert."));
+    }
+    let dark = store(paths, id, &p.stored, img)?;
+    let (w, h) = img.dimensions();
+    let t = now();
+    db.conn().execute(
+        "UPDATE photos SET width=?, height=?, rev=rev+1, \
+         webcam=json_set(webcam, '$.fetched_at', ?, '$.tried_at', ?, '$.error', NULL, '$.dark', json(?)) WHERE id=?",
+        params![w, h, t, t, if dark { "true" } else { "false" }, id],
+    )?;
+    Ok(dark)
+}
+
 /// Fetches the current picture. Ok(true) when it came but is too dark to show.
 pub fn refresh(db: &Db, paths: &Paths, p: &Photo) -> Result<bool> {
-    let Some(mut cam) = p.webcam.clone() else { bail!("picture {} is no webcam", p.id) };
-    cam.tried_at = Some(now());
-    let res = fetch(&cam.url).and_then(|img| Ok((img.dimensions(), store(paths, p.id, &p.stored, &img)?)));
-    match res {
-        Ok(((w, h), dark)) => {
-            cam.fetched_at = Some(now());
-            cam.error = None;
-            cam.dark = dark;
-            db.conn().execute(
-                "UPDATE photos SET width=?, height=?, rev=rev+1, webcam=? WHERE id=?",
-                params![w, h, serde_json::to_string(&cam)?, p.id],
-            )?;
-            Ok(dark)
-        }
+    let Some(cam) = &p.webcam else { bail!("picture {} is no webcam", p.id) };
+    match fetch(&cam.url).and_then(|img| keep(db, paths, p.id, &cam.url, &img)) {
+        Ok(dark) => Ok(dark),
         Err(e) => {
-            cam.error = Some(e.to_string());
-            db.conn().execute("UPDATE photos SET webcam=? WHERE id=?", params![serde_json::to_string(&cam)?, p.id])?;
+            db.conn().execute(
+                "UPDATE photos SET webcam=json_set(webcam, '$.tried_at', ?, '$.error', ?) WHERE id=?",
+                params![now(), e.to_string(), p.id],
+            )?;
             Err(e)
         }
     }
@@ -266,6 +303,18 @@ mod tests {
         assert!(check_url("ftp://x.org/a.jpg").is_err());
         assert!(check_url("https://x.org/a.jpg").is_ok());
         assert_ne!(key("https://a.org/1.jpg"), key("https://a.org/2.jpg"));
+    }
+
+    #[test]
+    fn big_pictures_are_shrunk_or_refused() {
+        let png = |w, h| {
+            let mut b = vec![];
+            RgbImage::new(w, h).write_to(&mut std::io::Cursor::new(&mut b), image::ImageFormat::Png).unwrap();
+            b
+        };
+        assert_eq!(decode(&png(5000, 100)).unwrap().dimensions(), (4096, 81));
+        assert_eq!(decode(&png(1920, 1080)).unwrap().dimensions(), (1920, 1080));
+        assert!(decode(&png(MAX_SIDE + 1, 10)).is_err());
     }
 
     #[test]
