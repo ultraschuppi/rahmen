@@ -377,7 +377,10 @@ pub async fn photo_patch(State(st): State<Shared>, Path(id): Path<i64>, Json(b):
             c.execute("UPDATE photos SET rev=rev+1 WHERE id=?", [id])?;
         }
     }
-    let _ = p;
+    if b.enabled.is_some_and(|v| v != p.enabled) {
+        // the pool changed (also for webcams that only come up while there are no photos)
+        st.db.forget_planned_slots();
+    }
     photo(State(st), Path(id)).await
 }
 
@@ -398,15 +401,21 @@ pub async fn webcam_add(State(st): State<Shared>, who: Option<axum::Extension<cr
     })
     .await?
     .map_err(|e| bad(&e.to_string()))?;
+    // the coming slots were chosen without it: choose again
+    st.db.forget_planned_slots();
     photo(State(st), Path(id)).await
 }
 
 pub async fn webcam_patch(State(st): State<Shared>, Path(id): Path<i64>, Json(b): Json<WebcamIn>) -> R {
-    st.db.photo(id).filter(|p| p.webcam.is_some()).ok_or_else(not_found)?;
+    let old = st.db.photo(id).and_then(|p| p.webcam).ok_or_else(not_found)?;
+    let rule_changed = b.when.as_deref().is_some_and(|w| w != old.when);
     let st2 = st.clone();
     blocking(move || crate::webcam::edit(&st2.db, &st2.paths, id, b.name.as_deref(), b.url.as_deref(), b.when.as_deref()))
         .await?
         .map_err(|e| bad(&e.to_string()))?;
+    if rule_changed {
+        st.db.forget_planned_slots();
+    }
     photo(State(st), Path(id)).await
 }
 
@@ -1038,7 +1047,7 @@ pub async fn info_preview(State(st): State<Shared>, Query(q): Query<InfoPreviewQ
                     Some("evening") => s.evening,
                     _ => s.first_of_day,
                 };
-                day.iter().find(wanted).and_then(|s| sc.photo_for(s, true)).or_else(|| sc.photo_for(&slot, true))
+                day.iter().find(wanted).and_then(|s| sc.photo_for(s, false)).or_else(|| sc.photo_for(&slot, true))
             }
         }
         .ok_or_else(|| anyhow::anyhow!(tr!("no picture", "kein Bild")))?;
