@@ -28,7 +28,7 @@ static REGULAR: &[u8] = include_bytes!("../fonts/FiraSans-Regular.ttf");
 static BOLD: &[u8] = include_bytes!("../fonts/FiraSans-Bold.ttf");
 
 /// Bump when the placeholder data or the drawing changes, so cached renders are redone.
-pub const VERSION: u32 = 20;
+pub const VERSION: u32 = 21;
 
 /// Where the information goes: a 640 px column of tiles beside a 4:3 photo. The one layout
 /// there is; whether a picture gets it at all is `layout_for`'s answer.
