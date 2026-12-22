@@ -18,6 +18,7 @@ use chrono_tz::Tz;
 use serde::Serialize;
 
 use crate::db::{now, Db};
+use crate::holidays;
 use crate::i18n::{self, Lang};
 use crate::info::{self, DayData, Event, Kid, Lesson, Status, Weather};
 use crate::settings::{Settings, Trip, UntisKid};
@@ -159,6 +160,24 @@ pub fn refresh(db: &Db, s: &Settings, tz: Tz, force: bool) {
         }
     }
     let today = tz.timestamp_opt(now(), 0).unwrap().date_naive();
+    // public holidays (the weekend plan) and school holidays (the countdown): this year and next
+    let region = holidays::region(&s.schedule);
+    let mut keep: Vec<String> = db.cache_all(holidays::SOURCE).into_iter().map(|r| r.key).filter(|k| !k.starts_with("public-") && !k.starts_with("school-")).collect();
+    for y in holidays::years(today) {
+        for kind in ["public", "school"] {
+            if kind == "school" && !i.school_holidays {
+                continue;
+            }
+            let key = holidays::key(kind, &region, y);
+            keep.push(key.clone());
+            if stale(db, holidays::SOURCE, &key, holidays::TTL, force) {
+                let r = holidays::fetch(kind, &region, y).and_then(|v| Ok(serde_json::to_string(&v)?));
+                let label = if kind == "school" { trh!("School holidays {y}", "Schulferien {y}") } else { trh!("Public holidays {y}", "Feiertage {y}") };
+                note(db, holidays::SOURCE, &key, &label, r);
+            }
+        }
+    }
+    db.cache_retain(holidays::SOURCE, &keep);
     // the next holiday: the weather there (16 days, so the first days come into view early)
     // and its ski resorts' snow
     if let Some(t) = i.next_trip(today) {
@@ -302,6 +321,22 @@ pub fn status(db: &Db, s: &Settings, tz: Tz) -> Vec<SourceStatus> {
             out.push(row(WEATHER, ski_key(&r.url), snow_label(r.short()), snow.map(|x| x.summary(l)).unwrap_or_default()));
         }
     }
+    // holidays: the next public holiday, the next school holidays
+    let region = holidays::region(&s.schedule);
+    let next_public = (0..400).map(|k| today + Duration::days(k)).find_map(|d| holidays::holiday_in(db, &s.schedule, d, l).map(|n| (d, n)));
+    let sum = next_public
+        .map(|(d, n)| {
+            let day = info::short_date_in(d, l);
+            tr_in!(l, "next: {n}, {day}", "nächster: {n}, {day}")
+        })
+        .unwrap_or_default();
+    out.push(row(holidays::SOURCE, holidays::key("public", &region, holidays::years(today)[0]), tr_in!(l, "Public holidays · {region}", "Feiertage · {region}"), sum));
+    if s.info.school_holidays {
+        let sum = holidays::next_school_break(db, &s.schedule, today, l)
+            .map(|b| format!("{} {} – {}", b.name, info::short_date_in(b.from, l), info::short_date_in(b.to, l)))
+            .unwrap_or_else(|| tr_in!(l, "none known", "keine bekannt"));
+        out.push(row(holidays::SOURCE, holidays::key("school", &region, holidays::years(today)[0]), tr_in!(l, "School holidays · {region}", "Schulferien · {region}"), sum));
+    }
     for c in s.info.calendars.iter().filter(|c| !c.url.trim().is_empty()) {
         let ev: Vec<ical::CalEvent> = parsed(db, CALENDAR, &cal_key(&c.url)).unwrap_or_default();
         let n = ev.iter().filter(|e| e.date >= today && e.date < today + Duration::days(7)).count();
@@ -330,10 +365,10 @@ pub fn status(db: &Db, s: &Settings, tz: Tz) -> Vec<SourceStatus> {
 fn weather_for(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool) -> Weather {
     // drawn on the picture: in the household language
     let l = i18n::household();
-    let trip = trip_view(db, s, date);
+    let trips = trip_views(db, s, date);
     // a resort of the coming holiday shows there, not twice
-    let ski: Vec<(String, String)> = ski_lines(db, s).into_iter().filter(|(n, _)| !trip.as_ref().is_some_and(|t| t.ski.iter().any(|(m, _)| m == n))).collect();
-    let empty = |line: String| Weather { sky: info::Sky::Cloud, temp: 0, line, hours: vec![], away: None, sun: None, waste: None, ski: ski.clone(), trip: trip.clone(), battery: None };
+    let ski: Vec<(String, String)> = ski_lines(db, s).into_iter().filter(|(n, _)| !trips.iter().any(|t| t.ski.iter().any(|(m, _)| m == n))).collect();
+    let empty = |line: String| Weather { sky: info::Sky::Cloud, temp: 0, line, hours: vec![], away: None, sun: None, waste: None, ski: ski.clone(), trips: trips.clone(), battery: None };
     if !s.info.weather.configured() {
         return empty(tr_in!(l, "weather not set up", "Wetter nicht eingerichtet"));
     }
@@ -343,19 +378,13 @@ fn weather_for(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool) -> Weath
             let (from, to) = if afternoon { (13, 21) } else { (7, 19) };
             // the strip: morning 8–18 h, afternoon 14–22 h, every two hours
             let hours = weather::hours(d, from + 1, 2, if afternoon { 5 } else { 6 });
-            Weather { sky: weather::sky(d.code), temp: d.tmax.round() as i32, line: weather::line(d, from, to, l), hours, away: away_for(db, s, date), sun: d.sunrise.clone().zip(d.sunset.clone()), waste: None, ski, trip, battery: None }
+            Weather { sky: weather::sky(d.code), temp: d.tmax.round() as i32, line: weather::line(d, from, to, l), hours, away: away_for(db, s, date), sun: d.sunrise.clone().zip(d.sunset.clone()), waste: None, ski, trips, battery: None }
         }
         None => empty(tr_in!(l, "no weather data", "keine Wetterdaten")),
     }
 }
 
-/// The holiday under way or next to come: countdown, the weather there, its resorts' snow
-/// (in the household language, as the picture shows it).
-pub fn trip_view(db: &Db, s: &Settings, date: NaiveDate) -> Option<info::TripView> {
-    trip_view_in(db, s, date, i18n::household())
-}
-
-/// As `trip_view`, in the given language.
+/// The holiday under way or next to come: countdown, the weather there, its resorts' snow.
 pub fn trip_view_in(db: &Db, s: &Settings, date: NaiveDate, l: Lang) -> Option<info::TripView> {
     let t = s.info.next_trip(date)?;
     let (from, to) = t.dates()?;
@@ -379,6 +408,54 @@ pub fn trip_view_in(db: &Db, s: &Settings, date: NaiveDate, l: Lang) -> Option<i
     }
     v.todo = t.due_reminders(date);
     Some(v)
+}
+
+/// What the holiday rows show (in the household language, as the picture shows it).
+pub fn trip_views(db: &Db, s: &Settings, date: NaiveDate) -> Vec<info::TripView> {
+    trip_views_in(db, s, date, i18n::household())
+}
+
+/// The holiday rows, by their first day: the trip under way or next to come in full; the one
+/// after it, when it starts within `TRIP_DETAIL_DAYS` or has reminders due, with countdown and
+/// reminders; with the countdown switched on, the next school holidays, unless a trip shown
+/// falls into them.
+pub fn trip_views_in(db: &Db, s: &Settings, date: NaiveDate, l: Lang) -> Vec<info::TripView> {
+    let mut rows: Vec<(NaiveDate, NaiveDate, info::TripView)> = vec![];
+    let first = s.info.next_trip(date);
+    if let (Some(t), Some(v)) = (first, trip_view_in(db, s, date, l)) {
+        let (from, to) = t.dates().unwrap_or((date, date));
+        rows.push((from, to, v));
+    }
+    if let Some(first) = first {
+        let second = s
+            .info
+            .trips
+            .iter()
+            .filter(|t| !std::ptr::eq(*t, first))
+            .filter_map(|t| t.dates().map(|d| (d, t)))
+            .filter(|((_, to), _)| *to >= date)
+            .min_by_key(|((from, _), _)| *from);
+        if let Some(((from, to), t)) = second {
+            let todo = t.due_reminders(date);
+            if (from - date).num_days() <= TRIP_DETAIL_DAYS || !todo.is_empty() {
+                let mut v = trip_view_of(&t.title(), from, to, date, &[], vec![], l);
+                v.weather = None;
+                v.todo = todo;
+                rows.push((from, to, v));
+            }
+        }
+    }
+    if s.info.school_holidays {
+        if let Some(b) = holidays::next_school_break(db, &s.schedule, date, l) {
+            if !rows.iter().any(|(f, t, _)| *f <= b.to && b.from <= *t) {
+                let mut v = trip_view_of(&b.name, b.from, b.to, date, &[], vec![], l);
+                v.weather = None;
+                rows.push((b.from, b.to, v));
+            }
+        }
+    }
+    rows.sort_by_key(|(f, _, _)| *f);
+    rows.into_iter().map(|(_, _, v)| v).collect()
 }
 
 /// From this many days before a trip its weather and snow show; before that the countdown alone.
@@ -924,6 +1001,32 @@ mod trip_tests {
     }
     fn trip(name: &str, from: &str, to: &str) -> Trip {
         Trip { name: name.into(), from: from.into(), to: to.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn holiday_rows_a_second_trip_and_the_school_holidays() {
+        let dir = std::env::temp_dir().join(format!("rahmen-trips-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("rahmen.db")).unwrap();
+        let mut s = Settings::default();
+        s.schedule.state = "DE-BW".into();
+        let school = |from: &str, to: &str, n: &str| holidays::Entry { from: d(from), to: d(to), de: n.into(), en: String::new(), local: n.into() };
+        let y27 = vec![school("2026-12-23", "2027-01-09", "Weihnachtsferien"), school("2027-03-25", "2027-03-25", "Gründonnerstag"), school("2027-03-30", "2027-04-03", "Osterferien")];
+        db.cache_put(holidays::SOURCE, &holidays::key("school", "DE-BW", 2027), &serde_json::to_string(&y27).unwrap());
+        let mut ski = trip("Ski", "2027-01-02", "2027-01-09");
+        ski.reminders = vec![crate::settings::Reminder { text: "Skipässe".into(), days: 30, done: false }];
+        s.info.trips = vec![trip("Oma", "2026-12-24", "2026-12-26"), ski, trip("Sommer", "2027-08-01", "2027-08-14")];
+        let titles = |date: &str, s: &Settings| trip_views_in(&db, s, d(date), Lang::De).into_iter().map(|v| format!("{} {}", v.title, v.when)).collect::<Vec<_>>();
+        // the second trip comes along: soon, with a reminder due; the third does not
+        assert_eq!(titles("2026-12-22", &s), ["Oma noch 2 Tage", "Ski noch 11 Tage"]);
+        // the school holidays only when switched on, and not while a trip falls into them
+        s.info.school_holidays = true;
+        assert_eq!(titles("2026-12-22", &s), ["Oma noch 2 Tage", "Ski noch 11 Tage"]);
+        // after the trips: Gründonnerstag and the Easter holidays as one, named after the longer
+        assert_eq!(titles("2027-03-01", &s), ["Osterferien noch 24 Tage", "Sommer noch 153 Tage"]);
+        s.info.trips.clear();
+        assert_eq!(titles("2026-12-28", &s), ["Weihnachtsferien Tag 6 von 18"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

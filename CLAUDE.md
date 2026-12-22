@@ -34,6 +34,8 @@ which is not in Git.
 - Rubbish collection: iCal per address; address search for AWB Landkreis Karlsruhe.
 - WebUntis: one login per child. Schools decide what students see (JSON-RPC -7004 „no allowed date“,
   REST 403); with Untis errors think of the school's permissions or an Untis outage first.
+- Public and school holidays: OpenHolidays (`src/holidays.rs`), cached per kind, region ("DE-BY")
+  and year; Germany falls back to the built-in table offline. `info.school_holidays` adds a countdown.
 - Holidays: `info.trips` (name, dates, place, ski resorts, `weekend`); countdown, weather and snow
   at the destination from 14 days before (`TRIP_DETAIL_DAYS`).
 - Ski resorts: bergfex snow reports, found by name from the country index (cached daily). bergfex

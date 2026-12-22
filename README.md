@@ -23,7 +23,7 @@ It runs on a Raspberry Pi (or any Linux box) in your home network and
   whole picture, with the weather as a small box in the corner): the weather with the next hours,
   sunrise and sunset, a second place and ski resorts; your appointments from iCal calendars;
   rubbish collection; the timetables of your children from WebUntis (red: cancelled, yellow: changed);
-  homework; your next holiday with a countdown.
+  homework; your next holiday and the school holidays with a countdown.
 
 The frame runs the app from [tesserae.em32dx](https://github.com/partridgeworks/tesserae.em32dx)
 (MIT, Carl Partridge). rahmen builds and signs it for your frame itself; you only need a free Samsung
@@ -160,12 +160,16 @@ All of it is optional and set up in the web app under **Info**:
 - **Holidays**: name, dates, destination and resorts; the countdown shows up beside the weather,
   the weather and snow at the destination from two weeks before, by the sea also the water
   temperature (Open-Meteo Marine). Reminders per holiday ("buy ski passes", 7 days before) appear
-  in the tile from their day until departure; tick them off in the web app.
+  in the tile from their day until departure; tick them off in the web app. A second holiday soon
+  after the first shows below it with its countdown.
+- **School holidays**: optionally a countdown to the next ones (Info › Vacations).
 - **School (WebUntis)**: one login per child. Timetables, changes and homework. Schools decide what
   students may see; some only release the next school day. If WebUntis has an outage or turns
   connections away (see status.untis.com), the web app says so; your login is fine then, try later.
 
-Public holidays come per German federal state; other countries are not built in yet.
+Public and school holidays come from [OpenHolidays](https://www.openholidaysapi.org) (no key, about
+35 countries with their regions; Settings › Times). Without a connection, Germany falls back to its
+built-in public holidays.
 
 The picture is prepared in the morning, in the afternoon (homework, tomorrow's timetable and
 appointments) and in the evening from 20:00 (tomorrow), at the wake times you set.

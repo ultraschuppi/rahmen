@@ -28,7 +28,7 @@ static REGULAR: &[u8] = include_bytes!("../fonts/FiraSans-Regular.ttf");
 static BOLD: &[u8] = include_bytes!("../fonts/FiraSans-Bold.ttf");
 
 /// Bump when the placeholder data or the drawing changes, so cached renders are redone.
-pub const VERSION: u32 = 19;
+pub const VERSION: u32 = 20;
 
 /// Where the information goes: a 640 px column of tiles beside a 4:3 photo. The one layout
 /// there is; whether a picture gets it at all is `layout_for`'s answer.
@@ -135,8 +135,9 @@ pub struct Weather {
     pub waste: Option<WasteLine>,
     /// Ski resorts, name and snow line: ("Sölden", "130 cm Berg · 20 cm Tal · neu 15 cm · Lifte 28/31")
     pub ski: Vec<(String, String)>,
-    /// The holiday under way or next to come.
-    pub trip: Option<TripView>,
+    /// The holiday under way or next to come (in full), a second one close behind and the
+    /// next school holidays (countdowns), by their first day.
+    pub trips: Vec<TripView>,
     /// The frame's battery as last reported, with the days it should still last.
     pub battery: Option<Battery>,
 }
@@ -386,7 +387,7 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
     let weather = if afternoon {
         let hours = vec![hc(14, Sky::Rain, 4), hc(16, Sky::Cloud, 3), hc(18, Sky::Cloud, 2), hc(20, Sky::Moon, 1), hc(22, Sky::Snow, 0)];
         let waste = WasteLine { soon: trh!("Tomorrow: Recycling", "Morgen: Wertstoff"), rest: trh!("General waste Fri 9 Jan", "Restmüll Fr 9.1.") };
-        Weather { sky: Sky::Cloud, temp: 4, line: trh!("dry in the evening", "abends trocken"), hours, away: None, sun: Some(("8:12".into(), "16:30".into())), waste: Some(waste), ski: vec![], trip: None, battery: None }
+        Weather { sky: Sky::Cloud, temp: 4, line: trh!("dry in the evening", "abends trocken"), hours, away: None, sun: Some(("8:12".into(), "16:30".into())), waste: Some(waste), ski: vec![], trips: vec![], battery: None }
     } else {
         let hours = vec![hc(8, Sky::Sun, -1), hc(10, Sky::SunCloud, 1), hc(12, Sky::Cloud, 3), hc(14, Sky::Rain, 3), hc(16, Sky::Rain, 2), hc(18, Sky::Cloud, 1)];
         let trip = TripView {
@@ -397,7 +398,7 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
             todo: vec![trh!("Buy ski passes online", "Skipässe online kaufen")],
         };
         let waste = WasteLine { soon: trh!("Today: General waste", "Heute: Restmüll"), rest: trh!("Paper Wed 7 Jan", "Papier Mi 7.1.") };
-        Weather { sky: Sky::Rain, temp: 3, line: trh!("Rain from 14:00 · umbrella", "Regen ab 14 Uhr · Schirm"), hours, away: None, sun: Some(("8:12".into(), "16:30".into())), waste: Some(waste), ski: vec![], trip: Some(trip), battery: None }
+        Weather { sky: Sky::Rain, temp: 3, line: trh!("Rain from 14:00 · umbrella", "Regen ab 14 Uhr · Schirm"), hours, away: None, sun: Some(("8:12".into(), "16:30".into())), waste: Some(waste), ski: vec![], trips: vec![trip], battery: None }
     };
     let events = vec![
         Event { time: "12:30".into(), text: trh!("Dentist Alex", "Zahnarzt Alex") },
@@ -409,7 +410,7 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
         let l = |v: Vec<Lesson>| if school_t { v } else { vec![] };
         Box::new(DayData {
             date: t,
-            weather: Weather { sky: Sky::Sun, temp: 8, line: trh!("sunny, cold", "sonnig, kalt"), hours: vec![], away: None, sun: None, waste: None, ski: vec![], trip: None, battery: None },
+            weather: Weather { sky: Sky::Sun, temp: 8, line: trh!("sunny, cold", "sonnig, kalt"), hours: vec![], away: None, sun: None, waste: None, ski: vec![], trips: vec![], battery: None },
             kids: vec![
                 Kid {
                     name: "Mia".into(),
@@ -819,18 +820,18 @@ pub fn render_overlay(w: &Weather, path: &Path, crop: Option<Crop>, fit: &str, d
         let canvas_h = canvas.height() as f32;
         let mut pen = Pen::new(&mut canvas);
         let ww = w.waste.as_ref().map(|t| pen.width(false, 26.0, &t.text()) + 96.0).unwrap_or(0.0);
-        let trip_ski = w.trip.iter().flat_map(|t| t.ski.iter());
+        let trip_ski = w.trips.iter().flat_map(|t| t.ski.iter());
         let sw = w.ski.iter().chain(trip_ski).map(|(_, l)| pen.width(false, 24.0, l) + 100.0).fold(0.0_f32, f32::max);
         let trw = w
-            .trip
-            .as_ref()
+            .trips
+            .iter()
             .map(|t| {
                 let head = pen.width(true, 28.0, &t.title) + pen.width(true, 28.0, &t.when) + 120.0;
                 let line = t.weather.as_ref().map(|(_, l)| pen.width(false, 26.0, l) + 100.0).unwrap_or(0.0);
                 let todo = t.todo.iter().map(|l| pen.width(true, 26.0, l) + 100.0).fold(0.0_f32, f32::max);
                 head.max(line).max(todo)
             })
-            .unwrap_or(0.0);
+            .fold(0.0_f32, f32::max);
         let lw = (pen.width(false, 28.0, &w.line) + 48.0).max(ww).max(sw).max(trw);
         let bw = lw.max(if w.hours.is_empty() { 300.0 } else { 480.0 }).min(tw * 0.45);
         let bh = 150.0 + weather_extra(w);
@@ -921,7 +922,7 @@ fn weather_extra(w: &Weather) -> f32 {
         + (if w.waste.is_some() { 52.0 } else { 0.0 })
         + (if w.away.is_some() { 52.0 } else { 0.0 })
         + 80.0 * w.ski.len() as f32
-        + w.trip.as_ref().map(trip_extra).unwrap_or(0.0)
+        + w.trips.iter().map(trip_extra).sum::<f32>()
 }
 
 /// Temperature and symbol at the right of the first line, the sunrise and sunset as a small
@@ -975,8 +976,8 @@ fn weather_body(pen: &mut Pen, ink: &Inks, w: &Weather, ix: f32, iy: f32, iw: f3
     for (name, line) in &w.ski {
         y = ski_row(pen, ink, ix, y, iw, name, line);
     }
-    // the next holiday: suitcase, name, countdown; the weather there; its resorts
-    if let Some(t) = &w.trip {
+    // the holidays: suitcase, name, countdown; due reminders; the weather there; its resorts
+    for t in &w.trips {
         pen.rect(ix as i32, y as i32, iw as i32, 2, ink.black);
         pen.suitcase(ix as i32, (y + 10.0) as i32, 40, ink);
         let cw = pen.width(true, 28.0, &t.when);
@@ -1037,8 +1038,8 @@ struct Dense {
     homework: usize,
     /// The next hours under the weather.
     hours: bool,
-    /// The holiday in the weather tile: 2 with weather and snow there, 1 the countdown and the
-    /// due reminders, 0 none.
+    /// The holidays in the weather tile: 2 with weather and snow there, 1 the countdowns and
+    /// the due reminders, 0 none.
     trip: u8,
 }
 
@@ -1281,11 +1282,13 @@ fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u32)
     if !dn.hours {
         weather.hours.clear();
     }
-    match (dn.trip, weather.trip.as_mut()) {
-        (0, _) => weather.trip = None,
-        (1, Some(t)) => {
-            t.weather = None;
-            t.ski.clear();
+    match dn.trip {
+        0 => weather.trips.clear(),
+        1 => {
+            for t in &mut weather.trips {
+                t.weather = None;
+                t.ski.clear();
+            }
         }
         _ => {}
     }

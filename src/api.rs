@@ -146,7 +146,7 @@ pub async fn state(State(st): State<Shared>) -> R {
         };
         let pkg = library::package(&st2.paths);
         let port = st2.port;
-        let trip = sources::trip_view_in(&st2.db, &sc.s, sc.date_of(t), crate::i18n::lang());
+        let trips = sources::trip_views_in(&st2.db, &sc.s, sc.date_of(t), crate::i18n::lang());
         json!({
             "now": t,
             "current": cur, "next": next,
@@ -158,7 +158,7 @@ pub async fn state(State(st): State<Shared>) -> R {
             "battery_estimate": battery_estimate(&sc.s),
             "package": pkg.map(|p| json!({"version": p.version, "package_id": p.package_id, "size": p.size})),
             "server_url": server_url(port),
-            "trip": trip,
+            "trips": trips,
         })
     })
     .await?;
@@ -483,10 +483,9 @@ pub async fn test_pattern_preview(State(st): State<Shared>) -> Response {
 pub async fn settings_get(State(st): State<Shared>) -> R {
     let s = st.db.settings();
     let mounts: Vec<Value> = mounts().iter().map(|(k, v)| json!({"id": k, "label": v})).collect();
-    let states: Vec<Value> = states().iter().map(|(k, v)| json!({"id": k, "label": v})).collect();
     // passwords never leave the server
     let shown = Settings { info: s.info.masked(), ..s.clone() };
-    Ok(Json(json!({ "settings": shown, "mounts": mounts, "states": states, "battery_estimate": battery_estimate(&s) })).into_response())
+    Ok(Json(json!({ "settings": shown, "mounts": mounts, "battery_estimate": battery_estimate(&s) })).into_response())
 }
 
 pub async fn settings_put(State(st): State<Shared>, Json(mut s): Json<Settings>) -> R {
@@ -574,6 +573,7 @@ pub async fn settings_put(State(st): State<Shared>, Json(mut s): Json<Settings>)
             || o.weekend != n.weekend
             || o.holidays_as_weekend != n.holidays_as_weekend
             || o.state != n.state
+            || o.country != n.country
             || trips_moved
             || o.timezone != n.timezone;
         if slots_changed {
@@ -585,7 +585,8 @@ pub async fn settings_put(State(st): State<Shared>, Json(mut s): Json<Settings>)
     if old.display != s.display || old.tone != s.tone {
         st.db.event("info", &trh!("Display changed, pictures are being prepared again", "Darstellung geändert, Bilder werden neu vorbereitet"), None);
     }
-    if old.info != s.info {
+    let holidays_moved = old.schedule.country != s.schedule.country || old.schedule.state != s.schedule.state;
+    if old.info != s.info || holidays_moved {
         if old.info.weather != s.info.weather {
             // another place or model: the cached forecast is for the old one
             st.db.cache_retain(sources::WEATHER, &[]);
@@ -1018,6 +1019,32 @@ pub struct WasteBody {
 }
 
 /// The providers whose address form rahmen can work through.
+#[derive(Deserialize)]
+pub struct HolidayPlacesQ {
+    country: Option<String>,
+}
+
+/// Countries and a country's regions for the holiday settings. Germany's states are built in
+/// for when OpenHolidays cannot be reached.
+pub async fn holiday_places(State(st): State<Shared>, Query(q): Query<HolidayPlacesQ>) -> R {
+    let country = q.country.unwrap_or_else(|| "DE".into()).trim().to_uppercase();
+    let l = crate::i18n::lang();
+    let v = blocking(move || {
+        let countries = crate::holidays::countries(&st.db, l).map(|v| v.into_iter().map(|p| json!({"id": p.id, "label": p.label})).collect::<Vec<_>>());
+        let regions = crate::holidays::regions(&st.db, &country, l).map(|v| v.into_iter().map(|p| json!({"id": p.id, "label": p.label})).collect::<Vec<_>>());
+        let offline = countries.is_err() || regions.is_err();
+        let countries = countries.unwrap_or_else(|_| vec![json!({"id": "DE", "label": tr!("Germany", "Deutschland")})]);
+        let regions = match regions {
+            Ok(r) => r,
+            Err(_) if country == "DE" => states().iter().map(|(k, v)| json!({"id": format!("DE-{k}"), "label": v})).collect(),
+            Err(_) => vec![],
+        };
+        json!({ "countries": countries, "regions": regions, "offline": offline })
+    })
+    .await?;
+    Ok(Json(v).into_response())
+}
+
 pub async fn info_waste_providers() -> R {
     Ok(Json(json!({ "providers": sources::waste::PROVIDERS })).into_response())
 }

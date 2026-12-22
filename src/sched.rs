@@ -63,7 +63,7 @@ impl<'a> Sched<'a> {
     // -- time --------------------------------------------------------------
     pub fn day_info(&self, d: NaiveDate) -> DayInfo {
         let sc = &self.s.schedule;
-        if let Some(h) = holidays::holiday(d, &sc.state) {
+        if let Some(h) = holidays::holiday(self.db, sc, d) {
             if sc.holidays_as_weekend {
                 return DayInfo { kind: "holiday", label: Some(h.to_string()) };
             }
