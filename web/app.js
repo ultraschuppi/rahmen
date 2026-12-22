@@ -685,10 +685,10 @@ routes.zeitplan = () => settingsPage({
     $('#hol').onchange = (e) => { sc.holidays_as_weekend = e.target.checked; ctx.touch(); };
     $('#state').onchange = (e) => { sc.state = e.target.value; ctx.touch(); };
     // the lists come from OpenHolidays, after the page is there
-    const fill = async (changed) => {
+    const fill = async () => {
       try {
         const p = await api(`/api/holidays/places?country=${encodeURIComponent(sc.country || 'DE')}`);
-        if (changed) sc.state = '';
+        if (ctx.s.schedule !== sc) return; // saved and redrawn meanwhile: the new page fills itself
         const opt = (x, cur) => `<option value="${esc(x.id)}" ${x.id === cur ? 'selected' : ''}>${esc(x.label)}</option>`;
         const cs = p.countries.some((x) => x.id === sc.country) ? p.countries : [{ id: sc.country, label: sc.country }, ...p.countries];
         $('#country').innerHTML = cs.map((x) => opt(x, sc.country)).join('');
@@ -697,7 +697,11 @@ routes.zeitplan = () => settingsPage({
         $('#state').innerHTML = rs.map((x) => opt(x, sc.state)).join('');
       } catch (e) { fail(e); }
     };
-    $('#country').onchange = (e) => { sc.country = e.target.value; ctx.touch(); fill(true); };
+    $('#country').onchange = (e) => {
+      sc.country = e.target.value; sc.state = '';
+      $('#state').innerHTML = `<option value="">${t('whole country (nationwide only)', 'ganzes Land (nur landesweite)')}</option>`;
+      ctx.touch(); fill(false);
+    };
     fill(false);
   },
 });

@@ -489,6 +489,8 @@ pub async fn settings_get(State(st): State<Shared>) -> R {
 }
 
 pub async fn settings_put(State(st): State<Shared>, Json(mut s): Json<Settings>) -> R {
+    // an older page may still send the old form ("BY" for the region)
+    s.migrate();
     s.info.unmask(&st.db.settings().info);
     for k in &mut s.info.untis.kids {
         k.server = k.server.trim().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_string();
