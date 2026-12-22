@@ -389,6 +389,11 @@ impl Db {
             params![key, ts, photo_id, now(), pinned as i64, occasion_id],
         );
     }
+    /// Forgets the photos chosen ahead for future slots (not shown yet, not pinned), so they are
+    /// chosen again: after the slot times change or when new photos join the pool.
+    pub fn forget_planned_slots(&self) {
+        let _ = self.conn().execute("DELETE FROM slots WHERE served_at IS NULL AND pinned=0 AND slot_ts > ?", [now()]);
+    }
     /// Photo ids of slots in [from, to), newest first.
     pub fn slot_photos(&self, from: i64, to: i64, limit: i64) -> Vec<i64> {
         let c = self.conn();

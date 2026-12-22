@@ -309,6 +309,10 @@ async fn receive(st: &Shared, mp: &mut Multipart, who: Option<String>) -> Result
             Err(e) => errors.push(e.to_string()),
         }
     }
+    if !added.is_empty() {
+        // the coming slots were chosen without the new pictures: choose again
+        st.db.forget_planned_slots();
+    }
     Ok((added, existing, errors))
 }
 
@@ -578,7 +582,7 @@ pub async fn settings_put(State(st): State<Shared>, Json(mut s): Json<Settings>)
             || o.timezone != n.timezone;
         if slots_changed {
             // drop chosen-but-not-pinned future slots: their times may not exist any more
-            st.db.conn().execute("DELETE FROM slots WHERE served_at IS NULL AND pinned=0 AND slot_ts > ?", [now()])?;
+            st.db.forget_planned_slots();
         }
         st.db.event("info", &trh!("Schedule changed", "Zeitplan geändert"), None);
     }
@@ -1183,7 +1187,7 @@ pub struct UpdateReq {
 /// Puts the given version in place and restarts (systemd starts the new program).
 pub async fn update_apply(State(st): State<Shared>, Json(r): Json<UpdateReq>) -> R {
     let st2 = st.clone();
-    blocking(move || crate::update::apply(&r.version, &st2.paths.data, &st2.db)).await?.map_err(|e| bad(&e.to_string()))?;
+    blocking(move || crate::update::apply(&r.version, &st2.paths.data, &st2.db)).await?.map_err(|e| bad(&format!("{e:#}")))?;
     tokio::spawn(async {
         tokio::time::sleep(std::time::Duration::from_millis(800)).await;
         std::process::exit(0);

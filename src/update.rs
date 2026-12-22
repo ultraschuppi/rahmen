@@ -128,6 +128,9 @@ pub fn apply(version: &str, data: &Path, db: &crate::db::Db) -> Result<()> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755))?;
     }
+    if let Some(dir) = exe.parent() {
+        own_like(dir, &new);
+    }
     // the old one stays as rahmen.old, one step back
     let old = exe.with_file_name("rahmen.old");
     let _ = std::fs::remove_file(&old);
@@ -189,19 +192,36 @@ pub fn nightly(db: &crate::db::Db, data: &Path, tz: chrono_tz::Tz) -> bool {
     match apply(&l.version, data, db) {
         Ok(()) => true,
         Err(e) => {
-            db.event("error", &trh!("Automatic update to {v} failed: {e}", "Automatisches Update auf {v} fehlgeschlagen: {e}"), None);
+            db.event("error", &trh!("Automatic update to {v} failed: {e:#}", "Automatisches Update auf {v} fehlgeschlagen: {e:#}"), None);
             false
         }
     }
+}
+
+/// Gives `path` the owner of `like`. `sudo rahmen update` runs as root, and files it makes would
+/// otherwise belong to root, so the service user could not write them the next time (the nightly
+/// update failed on a root-owned backup folder). Without root this changes nothing.
+fn own_like(like: &Path, path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(m) = std::fs::metadata(like) {
+            let _ = std::os::unix::fs::chown(path, Some(m.uid()), Some(m.gid()));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (like, path);
 }
 
 /// rahmen-data/backup/rahmen-<version>.db, the last three kept.
 fn backup(data: &Path, db: &crate::db::Db) -> Result<PathBuf> {
     let dir = data.join("backup");
     std::fs::create_dir_all(&dir)?;
+    own_like(data, &dir);
     let to = dir.join(format!("rahmen-{CURRENT}.db"));
     let _ = std::fs::remove_file(&to);
     db.conn().execute("VACUUM INTO ?1", [to.to_string_lossy()])?;
+    own_like(data, &to);
     let mut all: Vec<PathBuf> = std::fs::read_dir(&dir)?.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "db")).collect();
     all.sort_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
     while all.len() > 3 {
