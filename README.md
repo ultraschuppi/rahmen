@@ -19,6 +19,10 @@ It runs on a Raspberry Pi (or any Linux box) in your home network and
   (skip, pin, choose a picture yourself), occasions such as birthdays, uploading pictures (several at
   once, by drag and drop, or shared from Android), crops, schedule, orientation and battery;
 - suggests crops after an upload (faces, subject, sharpness; on the Pi, no cloud service);
+- shows webcams you add yourself (**Pictures › ＋ Webcam**, the address of the camera's still image):
+  when there are no pictures, on holiday days, or in turn with the photos; fetched shortly before
+  the frame wakes, with name and time on the picture, and replaced by a photo when it is dark or
+  unreachable. Only use cameras whose operator allows it;
 - shows a column of information beside the picture when there is something to show (otherwise the
   whole picture, with the weather as a small box in the corner): the weather with the next hours,
   sunrise and sunset, a second place and ski resorts; your appointments from iCal calendars;
@@ -266,3 +270,8 @@ nach der Einstellung **Einstellungen › Language / Sprache**.
 
 Updates: **Einstellungen › Version und Updates** oder `sudo rahmen update`. Passwort vergessen:
 `sudo rahmen set-password`. Viele Bilder auf einmal: `sudo -u rahmen rahmen import <ordner>`.
+
+Webcams: unter **Bilder › ＋ Webcam** die Adresse des Standbilds einer Kamera eintragen (nur Kameras,
+deren Betreiber das erlaubt). Sie kommt dran, wenn keine Bilder da sind, an Urlaubstagen oder im
+Wechsel mit den Fotos, wird kurz vor dem Aufwachen des Rahmens geholt und bei Dunkelheit oder
+Ausfall durch ein Foto ersetzt.
