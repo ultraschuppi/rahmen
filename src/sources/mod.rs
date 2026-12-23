@@ -1117,7 +1117,15 @@ pub fn battery_pct_per_day(s: &Settings) -> f64 {
 pub fn last_battery(db: &Db, s: &Settings) -> Option<info::Battery> {
     let (pct, charging): (f64, Option<i64>) = db
         .conn()
-        .query_row("SELECT battery_pct, charging FROM telemetry WHERE battery_pct IS NOT NULL ORDER BY at DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_row(
+            &format!(
+                "SELECT battery_pct, charging FROM telemetry WHERE battery_pct IS NOT NULL \
+                 AND device_id NOT IN (SELECT device_id FROM devices WHERE kind IN ({})) ORDER BY at DESC LIMIT 1",
+                crate::panels::kinds_sql()
+            ),
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
         .ok()?;
     let days = ((pct - 10.0).max(0.0) / battery_pct_per_day(s)).floor() as u32;
     Some(info::Battery { pct: ((pct / 5.0).round() * 5.0).clamp(0.0, 100.0) as u8, days, charging: charging.unwrap_or(0) != 0 })

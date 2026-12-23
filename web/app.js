@@ -773,18 +773,19 @@ routes.zeitplan = () => settingsPage({
 routes.rahmen = async () => {
   const [st, data] = await Promise.all([api('/api/state'), api('/api/settings')]);
   const s = data.settings;
-  const panel = st.panel;
   let html = `<div class="spread"><a href="#/einstellungen" class="btn">${t('‹ Settings', '‹ Einstellungen')}</a><button class="primary" id="save" disabled>${t('Save', 'Speichern')}</button></div><h1>${t('Frame', 'Rahmen')}</h1>`;
   for (const d of st.pending) {
     html += `<div class="warn stack"><div><b>${t('A frame is calling in', 'Ein Rahmen meldet sich')}</b><br><span class="small">${esc(d.device_id)} · ${esc(d.mac || '')}</span></div><button class="primary" data-approve="${esc(d.device_id)}">${t('Connect', 'Verbinden')}</button></div>`;
   }
-  if (panel) {
-    const d = panel.device;
-    html += `<section class="card"><div class="spread"><h2>${esc(d.name || d.device_id)}</h2>${panel.battery != null ? `<span class="pill">${batteryIcon(panel.battery)} ${Math.round(panel.battery)} %${panel.charging ? t(' · charging', ' · lädt') : ''}</span>` : ''}</div>
-      <div class="small muted">${t('Last checked in', 'Zuletzt gemeldet')} ${d.last_seen ? ago(d.last_seen) : '–'}${d.next_wake ? t(` · next wake-up ${when(d.next_wake)}`, ` · nächstes Aufwachen ${when(d.next_wake)}`) : ''}<br>${esc(d.ip || '')} · App ${esc(d.fw_version || '?')} · ${esc(d.mac || '')}</div>
-      <div class="row"><button id="rename">${t('Rename', 'Umbenennen')}</button><button class="danger" data-forget="${esc(d.device_id)}">${t('Remove', 'Entfernen')}</button></div></section>`;
-  } else {
-    html += `<div class="hint">${t('No frame connected yet. <a href="#/app">Settings › Frame app</a> tells you what to enter on the frame; once it calls in, it shows up here to connect.', 'Noch kein Rahmen verbunden. Unter <a href="#/app">Einstellungen › Rahmen-App</a> steht, was im Rahmen einzutragen ist; meldet er sich, erscheint er hier zum Verbinden.')}</div>`;
+  for (const p of st.panels) {
+    const d = p.device;
+    html += `<section class="card"><div class="spread"><h2>${esc(d.name || d.device_id)}</h2>${p.battery != null ? `<span class="pill">${batteryIcon(p.battery)} ${Math.round(p.battery)} %${p.charging ? t(' · charging', ' · lädt') : ''}</span>` : ''}</div>
+      <div class="small muted">${p.model ? `${esc(p.model)} · ${t('shows the photos without the information', 'zeigt die Bilder ohne die Informationen')}<br>` : ''}${t('Last checked in', 'Zuletzt gemeldet')} ${d.last_seen ? ago(d.last_seen) : '–'}${d.next_wake ? t(` · next wake-up ${when(d.next_wake)}`, ` · nächstes Aufwachen ${when(d.next_wake)}`) : ''}<br>${esc(d.ip || '')} · ${p.model ? 'Firmware' : 'App'} ${esc(d.fw_version || '?')} · ${esc(d.mac || '')}</div>
+      ${p.missed_wake && p.model ? `<div class="warn">${t(`Did not check in at its planned wake-up time ${when(d.next_wake)}.`, `Hat sich zur geplanten Weckzeit ${when(d.next_wake)} nicht gemeldet.`)}</div>` : ''}
+      <div class="row"><button data-rename="${esc(d.device_id)}" data-name="${esc(d.name || '')}">${t('Rename', 'Umbenennen')}</button><button class="danger" data-forget="${esc(d.device_id)}">${t('Remove', 'Entfernen')}</button></div></section>`;
+  }
+  if (!st.panels.length) {
+    html += `<div class="hint">${t('No frame connected yet. <a href="#/app">Settings › Frame app</a> tells you what to enter on a Samsung frame. A reTerminal E1002 asks for this server’s address on its own setup page. Once a frame calls in, it shows up here to connect.', 'Noch kein Rahmen verbunden. Unter <a href="#/app">Einstellungen › Rahmen-App</a> steht, was in einem Samsung-Rahmen einzutragen ist. Ein reTerminal E1002 fragt auf seiner eigenen Einrichtungsseite nach der Adresse dieses Servers. Meldet sich ein Rahmen, erscheint er hier zum Verbinden.')}</div>`;
   }
   html += `<section class="card"><h2>${t('Orientation', 'Ausrichtung')}</h2>
       <label class="field">${t('How the frame hangs', 'So hängt der Rahmen')}<select id="mount">${data.mounts.map((m) => `<option value="${m.id}" ${m.id === s.display.mount ? 'selected' : ''}>${m.label}</option>`).join('')}</select></label>
@@ -800,12 +801,11 @@ routes.rahmen = async () => {
     if (!confirm(t('Remove the frame? It will have to connect again afterwards.', 'Rahmen entfernen? Er muss sich danach neu verbinden.'))) return;
     await api(`/api/panels/${b.dataset.forget}/forget`, { method: 'POST' }); routes.rahmen();
   });
-  const rn = $('#rename');
-  if (rn) rn.onclick = async () => {
-    const name = prompt(t('Name of the frame', 'Name des Rahmens'), panel.device.name || '');
+  $$('[data-rename]').forEach((b) => b.onclick = async () => {
+    const name = prompt(t('Name of the frame', 'Name des Rahmens'), b.dataset.name);
     if (name == null) return;
-    await api(`/api/panels/${panel.device.device_id}/rename`, { method: 'POST', json: { name } }); routes.rahmen();
-  };
+    await api(`/api/panels/${b.dataset.rename}/rename`, { method: 'POST', json: { name } }); routes.rahmen();
+  });
 };
 
 // -- Bild und Farben ----------------------------------------------------------------

@@ -151,6 +151,16 @@ need Tizen Studio or any developer tools.
 6. Under **Settings › Frame**, switch on the **test pattern** and check that the arrow on the wall
    points up. If not, change the orientation.
 
+### A small second panel: reTerminal E1002 (experimental)
+
+rahmen can also feed a Seeed reTerminal E1002 (7.3" Spectra 6, 800×480) that runs the tafel
+firmware. There is no certificate and no app to sign: the panel opens its own Wi-Fi access point
+on first start, you enter your Wi-Fi and the address of this server (`http://raspberrypi.fritz.box:8765`)
+on its setup page, and the web app shows “A frame is calling in” → **Connect**.
+
+It follows the same schedule as the frame and shows the same photo, cut to its shape, without
+the information column. The firmware is not published yet; this is a first step.
+
 ## 3. Information beside the picture
 
 All of it is optional and set up in the web app under **Info**:
@@ -265,6 +275,10 @@ nach der Einstellung **Einstellungen › Language / Sprache**.
    (ein Name übersteht eine neue IP; mit der IP dem Pi im Router eine feste geben). Der Rahmen
    installiert die App und meldet sich; in der Web-App **Verbinden** tippen.
 4. Unter **Einstellungen › Rahmen** mit dem Testbild die Ausrichtung prüfen.
+
+   Versuchsweise geht auch ein Seeed reTerminal E1002 (800×480) mit der tafel-Firmware als zweites,
+   kleines Panel: auf seiner Einrichtungsseite WLAN und die Adresse dieses Servers eintragen, in der
+   Web-App **Verbinden** tippen. Es zeigt dieselben Bilder im selben Takt, ohne die Info-Spalte.
 
 5. Von unterwegs und „Teilen → rahmen“ unter Android: Tailscale Funnel auf dem Pi (siehe oben), zu
    Hause unter **Einstellungen › Zugang** einen Code holen, am Handy damit einen Passkey anlegen und
