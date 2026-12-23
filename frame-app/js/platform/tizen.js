@@ -84,12 +84,14 @@
       var d = getJSON(K.drift, null);
       return d && d.pct >= 0 ? d.pct : DRIFT_DEFAULT_PCT;
     }
-    // Launcher updates: the launcher downloads a newer package at a wake and installs it a
-    // few minutes later, restarting the app. A panel that went to sleep first cut the install
-    // short (14 Dec 2026, 08:30). When the install server offers a newer version, stay awake
-    // for it, at most twice per version.
-    var UPDATE_WAIT_MS = (cfg.updateWaitS || 600) * 1000;
-    var update = { pending: false, until: 0 };
+    // Launcher updates: the launcher downloads a newer package at a wake but installs it only
+    // once the panel sleeps, and its install screen stays part-drawn on the glass until the
+    // next wake (14 Dec and 23 Dec 2026; staying awake for it only delayed the install). So when
+    // the install server offers a newer version, sleep as usual but wake again soon, so the
+    // new version redraws the picture after minutes instead of at the next slot. At most
+    // twice per version, in case an install never lands.
+    var UPDATE_REWAKE_S = Math.max(cfg.updateRewakeS || 300, cfg.minDeepSleepS || 300);
+    var update = { pending: false };
 
     // Firmware 1061.0 has no webapis.deviced; Chromium's Battery Status API is
     // the fallback there. Its BatteryManager is live, so fetch it once.
@@ -217,12 +219,10 @@
         if (!m || !mine || !versionNewer(m[1], mine)) return null;
         var tries = getJSON(K.updateWait, {});
         var n = tries.ver === m[1] ? tries.n || 0 : 0;
-        if (n >= 2) { notes.push('update ' + m[1] + ' offered but not installed after 2 waits; not waiting again'); return null; }
+        if (n >= 2) { notes.push('update ' + m[1] + ' offered but not installed after 2 early wakes; not waking early again'); return null; }
         setJSON(K.updateWait, { ver: m[1], n: n + 1 });
         update.pending = true;
-        update.until = loadedAt + UPDATE_WAIT_MS;
-        call(function () { ep.setAutoSleepTime('20MIN'); });
-        notes.push('update: ' + mine + ' -> ' + m[1] + ' offered; staying awake up to ' + Math.round(UPDATE_WAIT_MS / 60000) + ' min for the launcher to install it');
+        notes.push('update: ' + mine + ' -> ' + m[1] + ' offered; the launcher installs it while the panel sleeps, waking again after ' + Math.round(UPDATE_REWAKE_S / 60) + ' min to redraw');
         return m[1];
       }, function () { return null; });
     }
@@ -267,8 +267,10 @@
           ' earlyBy=' + (boot.ok && Number(boot.value) && lastArmed ? Math.round((lastArmed - now()) / 1000) + 's' : '-') +
           ' lastClockSet=' + JSON.stringify(getJSON(K.clockSet, null)) +
           ' drift=' + JSON.stringify(getJSON(K.drift, null)) + ' aimPct=' + driftPct());
-        checkUpdate();
-        return Promise.resolve({ reason: boot.ok && Number(boot.value) ? 'scheduled-boot' : 'launch', fresh: true });
+        // The wake plan must know about a waiting update before it arms the next alarm.
+        var trigger = { reason: boot.ok && Number(boot.value) ? 'scheduled-boot' : 'launch', fresh: true };
+        var giveUp = new Promise(function (res) { setT(res, 10000); });
+        return Promise.race([checkUpdate(), giveUp]).then(function () { return trigger; });
       },
 
       identity: function () {
@@ -336,7 +338,7 @@
         // refresh to settle: the panel's own idle timer can switch it off during
         // that wait, and a panel that goes down unarmed sleeps until the next
         // daily screen refresh (lost the race on 2026-12-12 at 03:25).
-        var sleepS = Math.min(MAX_WAKE_S, plan.sleepS);
+        var sleepS = Math.min(MAX_WAKE_S, plan.sleepS, update.pending ? UPDATE_REWAKE_S : MAX_WAKE_S);
         // The panel's alarm clock runs fast while asleep: aim later so it rings on time.
         var aimS = Math.min(MAX_WAKE_S, Math.round(sleepS * (1 + driftPct() / 100)));
         var wakeAt = now() + (aimS + WAKE_LEAD_S) * 1000;
@@ -362,12 +364,6 @@
 
     /** The wake-up is already armed: put the panel into full sleep now. */
     function goDown(wakeAt, sleepS, wake) {
-      if (update.pending && now() < update.until) {
-        // The alarm is armed; stay up so the launcher can finish installing, then run a fresh cycle.
-        ui.status('update waiting to install; staying awake until ' + new Date(update.until).toISOString());
-        timer = setT(function () { timer = null; wake({ reason: 'update-wait' }); }, update.until - now());
-        return { mode: 'update-wait', until: update.until, wakeAt: wakeAt };
-      }
       var sb = call(function () { return ep.getNetworkStandby(); });
       if (!sb.ok || sb.value !== 'OFF') note('epaper.setNetworkStandby', call(function () { ep.setNetworkStandby('OFF'); }));
       // If a wake finds the app not started, the panel should not idle long.

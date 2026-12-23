@@ -1,6 +1,6 @@
 [package]
 name = "rahmen"
-version = "0.5.7"
+version = "0.5.8"
 edition = "2021"
 description = "Home server for a Samsung EM32DX colour e-paper photo frame"
 license = "MIT"
