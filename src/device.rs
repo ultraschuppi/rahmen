@@ -223,18 +223,13 @@ async fn small_frame(st: Shared, d: Device, panel: &'static Small, q: SmallQuery
     let res = tokio::task::spawn_blocking(move || -> anyhow::Result<(i64, Option<(String, Vec<u8>)>)> {
         let t = now();
         let sc = Sched::new(&st2.db);
-        let wake_at = sc.next_wake(t);
         if let Some(mv) = q.battery_mv.filter(|mv| (2000.0..6000.0).contains(mv)) {
             st2.db.conn().execute("INSERT INTO telemetry(device_id, at, battery_pct) VALUES(?,?,?)", params![d.device_id, t, panel.battery_pct(mv)])?;
         }
         let fw: Option<String> = q.fw.map(|f| f.chars().take(80).collect());
-        st2.db.conn().execute("UPDATE devices SET next_wake=?, fw_version=COALESCE(?, fw_version) WHERE device_id=?", params![wake_at, fw, d.device_id])?;
-        let Some(slot) = sc.frame_slot(t) else { return Ok((wake_at, None)) };
-        let Some(photo) = sc.photo_for(&slot, true).map(|p| sc.fresh_webcam(&st2.paths, &slot, p)) else { return Ok((wake_at, None)) };
-        let key = sc.ensure_small_render(&st2.paths, &photo, panel)?;
-        let frame = std::fs::read(st2.paths.renders.join(format!("{key}.bin")))?;
-        sc.mark_served(&slot, &photo);
-        Ok((wake_at, Some((key, frame))))
+        let shown = crate::pages::show(&sc, &st2.paths, &d.device_id, panel, t)?;
+        st2.db.conn().execute("UPDATE devices SET next_wake=?, fw_version=COALESCE(?, fw_version) WHERE device_id=?", params![shown.wake_at, fw, d.device_id])?;
+        Ok((shown.wake_at, shown.frame.map(|f| (f.key, f.bytes))))
     })
     .await;
     let (wake_at, picture) = match res {

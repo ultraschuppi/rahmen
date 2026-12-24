@@ -67,15 +67,41 @@ reported level as days left, bottom right.
 
 A device whose `kind` is listed there (so far `seeed_e1002`, 800×480, tafel firmware) pairs like
 the frame but uses only `discover` and `frame`: the frame request carries its telemetry as query
-and answers with the raw picture and `X-Sleep-Seconds`. It follows the one schedule and gets the
-slot's photo without information (`Sched::ensure_small_render`, files `<key>-e1002.bin`). The
-pages' `panel` in `/api/state` stays the large frame; `panels` lists all. Battery shown in the
-picture and its history are the large frame's only.
+and answers with the raw picture and `X-Sleep-Seconds`. Battery shown in the picture and its
+history are the large frame's only. The pages' `panel` in `/api/state` stays the large frame;
+`panels` lists all.
+
+What it shows is decided in `src/pages.rs` (`pages::show`): by default it mirrors the frame (the
+one schedule, the slot's photo without information, `Sched::ensure_small_render`, files
+`<key>-e1002.bin`). With `panel_config.mode = "own"` it has its own schedule, each time naming a
+page: a board of tiles or a photo with a strip of tiles (`src/board.rs`, drawn in pure inks;
+bump `board::VERSION` when drawing changes). Its photos are chosen with `Sched::choose` and kept
+in `panel_slots`. The large frame is not configured there; its settings format is untouched.
+
+## Tiles, tokens, operations
+
+- `src/tiles.rs`: a tile has a key, a label and a kind the server draws (number, list, status,
+  text). One vocabulary for every sender; add a kind there and in `board.rs`, never free layouts.
+  `rahmen.*` are built from the sources and not stored.
+- `src/tokens.rs`: access tokens with scope `values` < `tiles` < `all` and an optional key
+  prefix; `Actor` (person or token) is set by `auth::require`. Tokens reach an allowlist
+  (`auth::token_may`): `/api/op`, `/api/tiles`, `/mcp`, and with `all` a few routes that only
+  read and carry no secrets. Never settings (calendar links, stored passwords), installing,
+  updating, pairing or access; a new route is closed to tokens until it is listed there.
+  Tokens work from outside the LAN. Tiles belong to a token by its name; below `all` a token
+  reads only its own.
+- `src/ops.rs`: every operation is defined once in `ops::ALL` and is then reachable as
+  `POST /api/op/<name>`, as an MCP tool at `/mcp` and as `rahmen api <name>` (`src/cli.rs`, runs
+  before the database is opened). New abilities for scripts and agents go there, not into new
+  routes. Texts a person may see in the web app are `tr!` pairs; permission errors are English.
+- `src/oauth.rs`: the authorization server for MCP clients (metadata, registration, consent
+  page, token endpoint). What it issues are rows of `tokens` with an expiry and a refresh token.
 
 ## Web app (`web/app.js`)
 
 Tabs: Now, Schedule, Pictures, Info, Settings. Info and Settings are overviews with one row per
-area. Pages that change settings use `settingsPage()`. Pictures can be dropped on any page; Android
+area. Tiles (`#/kacheln`), a small panel's pages (`#/panel/<id>`) and the tokens in Settings ›
+Access use the operations (`op()`), not routes of their own. Pages that change settings use `settingsPage()`. Pictures can be dropped on any page; Android
 shares via the PWA share target (`/share`, needs HTTPS).
 
 ## Webcams (`src/webcam.rs`)

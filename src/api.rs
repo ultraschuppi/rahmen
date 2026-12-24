@@ -139,6 +139,7 @@ pub async fn state(State(st): State<Shared>) -> R {
                 "reported_at": tel.map(|t| t.2),
                 "missed_wake": d.missed_wake(t),
                 "model": crate::panels::small(d.kind.as_deref()).map(|s| s.name),
+                "own_pages": crate::panels::small(d.kind.as_deref()).is_some() && crate::pages::config(&st.db, &d.device_id).own(),
             })
         };
         // "panel" is the frame the pages talk about: the large one where there is one.
@@ -744,7 +745,16 @@ pub async fn info_untis_test(State(st): State<Shared>, Json(b): Json<UntisTestBo
         let sc = Sched::new(&st2.db);
         let mut kid = b.kid;
         if kid.password == crate::settings::PASSWORD_MASK {
-            kid.password = sc.s.info.untis.kids.iter().find(|o| o.user == kid.user.trim() && o.school == kid.school.trim()).map(|o| o.password.clone()).unwrap_or_default();
+            // only towards the server it is stored for: never to one a caller names
+            kid.password = sc
+                .s
+                .info
+                .untis
+                .kids
+                .iter()
+                .find(|o| o.user == kid.user.trim() && o.school == kid.school.trim() && o.server.trim().eq_ignore_ascii_case(kid.server.trim()))
+                .map(|o| o.password.clone())
+                .unwrap_or_default();
         }
         let today = sc.date_of(now());
         sources::untis::test(&kid, today)

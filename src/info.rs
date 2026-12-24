@@ -473,14 +473,14 @@ impl Inks {
     }
 }
 
-struct Pen<'a> {
-    img: &'a mut RgbImage,
+pub(crate) struct Pen<'a> {
+    pub(crate) img: &'a mut RgbImage,
     regular: FontRef<'static>,
     bold: FontRef<'static>,
 }
 
 impl<'a> Pen<'a> {
-    fn new(img: &'a mut RgbImage) -> Pen<'a> {
+    pub(crate) fn new(img: &'a mut RgbImage) -> Pen<'a> {
         Pen {
             img,
             regular: FontRef::try_from_slice(REGULAR).expect("Fira Sans Regular"),
@@ -506,12 +506,12 @@ impl<'a> Pen<'a> {
         (out, x)
     }
 
-    fn width(&self, bold: bool, size: f32, text: &str) -> f32 {
+    pub(crate) fn width(&self, bold: bool, size: f32, text: &str) -> f32 {
         self.glyphs(bold, size, text).1
     }
 
     /// Draws `text` with its baseline at `y`; returns the width.
-    fn text(&mut self, bold: bool, size: f32, x: f32, y: f32, color: [u8; 3], text: &str) -> f32 {
+    pub(crate) fn text(&mut self, bold: bool, size: f32, x: f32, y: f32, color: [u8; 3], text: &str) -> f32 {
         let (glyphs, w) = self.glyphs(bold, size, text);
         let font = if bold { self.bold.clone() } else { self.regular.clone() };
         let (iw, ih) = self.img.dimensions();
@@ -535,7 +535,7 @@ impl<'a> Pen<'a> {
     }
 
     /// Text that must fit into `max_w`: shrinks the size until it does (not below 60 %).
-    fn text_fit(&mut self, bold: bool, size: f32, x: f32, y: f32, max_w: f32, color: [u8; 3], text: &str) -> f32 {
+    pub(crate) fn text_fit(&mut self, bold: bool, size: f32, x: f32, y: f32, max_w: f32, color: [u8; 3], text: &str) -> f32 {
         let mut s = size;
         while s > size * 0.6 && self.width(bold, s, text) > max_w {
             s -= 2.0;
@@ -545,7 +545,7 @@ impl<'a> Pen<'a> {
 
     /// Breaks `text` into at most `max_lines` lines of `max_w` at this size, by words; the last
     /// line ends in "…" when the rest does not fit.
-    fn wrap(&self, bold: bool, size: f32, text: &str, max_w: f32, max_lines: usize) -> Vec<String> {
+    pub(crate) fn wrap(&self, bold: bool, size: f32, text: &str, max_w: f32, max_lines: usize) -> Vec<String> {
         let mut lines: Vec<String> = Vec::new();
         let mut cur = String::new();
         let words: Vec<&str> = text.split_whitespace().collect();
@@ -586,7 +586,7 @@ impl<'a> Pen<'a> {
         6.0 + 30.0 * n
     }
 
-    fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: [u8; 3]) {
+    pub(crate) fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: [u8; 3]) {
         self.round_rect(x, y, w, h, 0, color);
     }
 

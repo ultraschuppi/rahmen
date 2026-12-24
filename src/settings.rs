@@ -472,9 +472,11 @@ impl Info {
     pub fn unmask(&mut self, stored: &Info) {
         for k in &mut self.untis.kids {
             if k.password == PASSWORD_MASK {
-                // same user and school; else the same user alone (the school may have been retyped)
-                let same = |o: &&UntisKid| o.user == k.user.trim() && o.school == k.school.trim();
-                let user_only = |o: &&UntisKid| o.user == k.user.trim();
+                // same user and school; else the same user alone (the school may have been retyped).
+                // Always the same server: a stored password is never sent anywhere else.
+                let server = |o: &&UntisKid| o.server.trim().eq_ignore_ascii_case(k.server.trim());
+                let same = |o: &&UntisKid| server(o) && o.user == k.user.trim() && o.school == k.school.trim();
+                let user_only = |o: &&UntisKid| server(o) && o.user == k.user.trim();
                 k.password = stored
                     .untis
                     .kids
@@ -485,5 +487,28 @@ impl Info {
                     .unwrap_or_default();
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod stored_passwords {
+    use super::*;
+
+    #[test]
+    fn stay_with_the_server_they_were_entered_for() {
+        let kid = |server: &str, school: &str, password: &str| UntisKid { server: server.into(), school: school.into(), user: "kid".into(), password: password.into(), ..Default::default() };
+        let mut stored = Info::default();
+        stored.untis.kids = vec![kid("neilo.webuntis.com", "gym", "secret")];
+        let sent = |server: &str, school: &str| {
+            let mut i = Info::default();
+            i.untis.kids = vec![kid(server, school, PASSWORD_MASK)];
+            i.unmask(&stored);
+            i.untis.kids[0].password.clone()
+        };
+        assert_eq!(sent("neilo.webuntis.com", "gym"), "secret");
+        assert_eq!(sent("Neilo.WebUntis.com ", "gym retyped"), "secret");
+        // another server never gets it, whatever else matches
+        assert_eq!(sent("attacker.example", "gym"), "");
+        assert_eq!(sent("", "gym"), "");
     }
 }

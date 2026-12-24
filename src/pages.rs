@@ -1,0 +1,399 @@
+//! What a small panel shows and when: its pages and its schedule.
+//!
+//! A panel either mirrors the frame (the household's times, the slot's photo) or has its own
+//! schedule: a list of times, each naming a page. A page is a photo (optionally with a strip of
+//! tiles under it) or a board of tiles. The large frame is not configured here; its settings
+//! stay where they were.
+
+use anyhow::Result;
+use chrono::{Datelike, Days, NaiveDate, TimeZone};
+use chrono_tz::Tz;
+use image::{GrayImage, RgbImage};
+use rusqlite::{params, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+use crate::board::{self, Slot};
+use crate::db::{now, Db, Photo};
+use crate::library::Paths;
+use crate::panels::Small;
+use crate::render;
+use crate::sched::Sched;
+use crate::settings::PURE;
+use crate::tiles::{self, Tile};
+
+pub const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS panel_config (device_id TEXT PRIMARY KEY, json TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS panel_slots (
+    device_id TEXT NOT NULL,
+    ts        INTEGER NOT NULL,
+    photo_id  INTEGER,
+    PRIMARY KEY(device_id, ts)
+);
+"#;
+
+const MAX_PAGES: usize = 12;
+const MAX_ENTRIES: usize = 24;
+/// A refresh takes half a minute and flickers: no page changes more often than this.
+const MIN_EVERY: u32 = 5;
+const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Page {
+    /// "photo" (a picture from the library; tiles become a strip under it) or "board" (tiles only).
+    pub kind: String,
+    /// Heading of a board.
+    pub title: String,
+    /// Keys of the tiles, in reading order: up to 6 on a board, up to 3 under a photo.
+    pub tiles: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Entry {
+    /// "mon" … "sun"; every day when empty.
+    pub days: Vec<String>,
+    /// "HH:MM": when the page is shown, or the first time when it repeats.
+    pub from: String,
+    /// With `every_minutes`: the last time of the day, "HH:MM".
+    pub until: Option<String>,
+    /// Show the page again every so many minutes until `until` (it only refreshes when it changed).
+    pub every_minutes: Option<u32>,
+    /// Name of the page.
+    pub page: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PanelConfig {
+    /// "mirror": the frame's times and photos. "own": the schedule below.
+    pub mode: String,
+    pub pages: BTreeMap<String, Page>,
+    pub schedule: Vec<Entry>,
+}
+
+impl Default for PanelConfig {
+    fn default() -> Self {
+        PanelConfig { mode: "mirror".into(), pages: BTreeMap::new(), schedule: Vec::new() }
+    }
+}
+
+fn seconds(hhmm: &str) -> Option<u32> {
+    let (h, m) = hhmm.trim().split_once(':')?;
+    let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
+    (h < 24 && m < 60).then_some(h * 3600 + m * 60)
+}
+
+impl PanelConfig {
+    pub fn own(&self) -> bool {
+        self.mode == "own" && !self.schedule.is_empty()
+    }
+
+    /// Checks everything and tidies what is harmless (case of days, spaces).
+    pub fn validate(&mut self) -> Result<(), String> {
+        if !["mirror", "own"].contains(&self.mode.as_str()) {
+            return Err(tr!("Mode: mirror or own.", "Modus: mirror oder own."));
+        }
+        if self.pages.len() > MAX_PAGES || self.schedule.len() > MAX_ENTRIES {
+            return Err(tr!("At most {MAX_PAGES} pages and {MAX_ENTRIES} times.", "Höchstens {MAX_PAGES} Seiten und {MAX_ENTRIES} Zeiten."));
+        }
+        for (name, page) in &mut self.pages {
+            if !tiles::valid_key(name) {
+                return Err(tr!("Page name “{name}”: 1 to 64 of a-z, 0-9, '.', '_', '-'.", "Seitenname „{name}“: 1 bis 64 Zeichen aus a-z, 0-9, '.', '_', '-'."));
+            }
+            let max = match page.kind.as_str() {
+                "board" => board::MAX_BOARD,
+                "photo" => board::MAX_STRIP,
+                other => return Err(tr!("Page “{name}”: kind “{other}” is neither photo nor board.", "Seite „{name}“: Art „{other}“ ist weder photo noch board.")),
+            };
+            if page.tiles.len() > max {
+                return Err(tr!("Page “{name}” takes at most {max} tiles.", "Seite „{name}“ fasst höchstens {max} Kacheln."));
+            }
+            if let Some(bad) = page.tiles.iter().find(|k| !tiles::valid_key(k)) {
+                return Err(tr!("Page “{name}”: “{bad}” is not the name of a tile.", "Seite „{name}“: „{bad}“ ist kein Kachelname."));
+            }
+            page.title = page.title.trim().chars().take(40).collect();
+        }
+        for (i, e) in self.schedule.iter_mut().enumerate() {
+            let n = i + 1;
+            if !self.pages.contains_key(&e.page) {
+                let page = &e.page;
+                return Err(tr!("Time {n}: there is no page “{page}”.", "Zeit {n}: Es gibt keine Seite „{page}“."));
+            }
+            e.days = e.days.iter().map(|d| d.trim().to_lowercase().chars().take(3).collect()).collect();
+            if let Some(bad) = e.days.iter().find(|d| !DAYS.contains(&d.as_str())) {
+                return Err(tr!("Time {n}: “{bad}” is not a day (mon … sun).", "Zeit {n}: „{bad}“ ist kein Tag (mon … sun)."));
+            }
+            let from = seconds(&e.from).ok_or_else(|| tr!("Time {n}: the time must be HH:MM.", "Zeit {n}: Die Uhrzeit muss HH:MM sein."))?;
+            match (e.every_minutes, &e.until) {
+                (None, None) => {}
+                (Some(every), Some(until)) => {
+                    if every < MIN_EVERY {
+                        return Err(tr!("Time {n}: at least {MIN_EVERY} minutes between two looks.", "Zeit {n}: mindestens {MIN_EVERY} Minuten zwischen zweimal Nachsehen."));
+                    }
+                    let until = seconds(until).ok_or_else(|| tr!("Time {n}: “until” must be HH:MM.", "Zeit {n}: „bis“ muss HH:MM sein."))?;
+                    if until < from {
+                        return Err(tr!("Time {n}: it ends before it starts.", "Zeit {n}: Das Ende liegt vor dem Anfang."));
+                    }
+                }
+                _ => return Err(tr!("Time {n}: “every … minutes” and “until” go together.", "Zeit {n}: „alle … Minuten“ und „bis“ gehören zusammen.")),
+            }
+        }
+        if self.mode == "own" && self.schedule.is_empty() {
+            return Err(tr!("Its own pages need at least one time in the schedule.", "Eigene Seiten brauchen mindestens eine Zeit im Zeitplan."));
+        }
+        Ok(())
+    }
+
+    /// The times of one day with their pages, in order. Where two entries name the same time the
+    /// later entry counts.
+    fn slots_on(&self, tz: Tz, date: NaiveDate) -> Vec<(i64, &str)> {
+        let day = DAYS[date.weekday().num_days_from_monday() as usize];
+        let mut at: BTreeMap<u32, &str> = BTreeMap::new();
+        for e in self.schedule.iter().filter(|e| e.days.is_empty() || e.days.iter().any(|d| d == day)) {
+            let Some(from) = seconds(&e.from) else { continue };
+            let (until, every) = match (e.until.as_deref().and_then(seconds), e.every_minutes) {
+                (Some(u), Some(m)) if m > 0 => (u, m * 60),
+                _ => (from, 86_400),
+            };
+            let mut s = from;
+            while s <= until {
+                at.insert(s, &e.page);
+                s += every;
+            }
+        }
+        at.into_iter()
+            .filter_map(|(s, page)| {
+                let local = date.and_hms_opt(s / 3600, s % 3600 / 60, 0)?;
+                Some((tz.from_local_datetime(&local).earliest()?.timestamp(), page))
+            })
+            .collect()
+    }
+
+    /// The time and page that are on now, and when the next one starts.
+    pub fn plan(&self, tz: Tz, t: i64) -> (Option<(i64, &str)>, Option<i64>) {
+        let today = tz.timestamp_opt(t, 0).single().map(|d| d.date_naive()).unwrap_or_default();
+        let current = (0..8u64).find_map(|back| self.slots_on(tz, today - Days::new(back)).into_iter().rfind(|(ts, _)| *ts <= t));
+        let next = (0..8u64).find_map(|ahead| self.slots_on(tz, today + Days::new(ahead)).into_iter().find(|(ts, _)| *ts > t)).map(|(ts, _)| ts);
+        (current, next)
+    }
+}
+
+pub fn config(db: &Db, device_id: &str) -> PanelConfig {
+    let json: Option<String> = db.conn().query_row("SELECT json FROM panel_config WHERE device_id=?", [device_id], |r| r.get(0)).optional().ok().flatten();
+    json.and_then(|j| serde_json::from_str(&j).ok()).unwrap_or_default()
+}
+
+pub fn save_config(db: &Db, device_id: &str, cfg: &mut PanelConfig) -> Result<(), String> {
+    cfg.validate()?;
+    let json = serde_json::to_string(cfg).map_err(|e| e.to_string())?;
+    db.conn()
+        .execute("INSERT INTO panel_config(device_id, json) VALUES(?,?) ON CONFLICT(device_id) DO UPDATE SET json=excluded.json", params![device_id, json])
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// A picture for a panel: its fingerprint and the bytes the panel paints.
+pub struct Frame {
+    pub key: String,
+    pub bytes: Vec<u8>,
+}
+
+pub struct Shown {
+    pub wake_at: i64,
+    pub frame: Option<Frame>,
+}
+
+/// The photo a panel with its own schedule shows at `ts`: chosen once, then kept.
+fn own_photo(sc: &Sched, device_id: &str, ts: i64, store: bool) -> Option<Photo> {
+    let kept: Option<i64> = sc.db.conn().query_row("SELECT photo_id FROM panel_slots WHERE device_id=? AND ts=?", params![device_id, ts], |r| r.get(0)).optional().ok().flatten();
+    if let Some(p) = kept.and_then(|id| sc.db.photo(id)).filter(|p| p.deleted_at.is_none()) {
+        return Some(p);
+    }
+    // not the one from before, where there is a choice
+    let last: Option<i64> =
+        sc.db.conn().query_row("SELECT photo_id FROM panel_slots WHERE device_id=? AND ts<? ORDER BY ts DESC LIMIT 1", params![device_id, ts], |r| r.get(0)).optional().ok().flatten();
+    let p = sc.choose(ts, &last.into_iter().collect::<Vec<_>>()).or_else(|| sc.choose(ts, &[]))?;
+    if store {
+        let c = sc.db.conn();
+        let _ = c.execute("INSERT OR REPLACE INTO panel_slots(device_id, ts, photo_id) VALUES(?,?,?)", params![device_id, ts, p.id]);
+        let _ = c.execute("DELETE FROM panel_slots WHERE ts < ?", [now() - 30 * 86400]);
+    }
+    Some(p)
+}
+
+/// The panel's battery for a board's footer, in steps of ten so that it rarely repaints.
+fn battery_line(db: &Db, device_id: &str) -> String {
+    let pct: Option<f64> =
+        db.conn().query_row("SELECT battery_pct FROM telemetry WHERE device_id=? AND battery_pct IS NOT NULL ORDER BY at DESC LIMIT 1", [device_id], |r| r.get(0)).optional().ok().flatten();
+    match pct.map(|p| ((p / 10.0).round() * 10.0) as i64) {
+        Some(p) => trh!("Battery {p} %", "Akku {p} %"),
+        None => String::new(),
+    }
+}
+
+fn sha(bytes: &[u8]) -> String {
+    sha1_smol::Sha1::from(bytes).digest().to_string()[..16].to_string()
+}
+
+/// Draws a page. `None` when it is a photo page and the library is empty.
+fn render_page(sc: &Sched, paths: &Paths, device_id: &str, panel: &Small, page: &Page, ts: i64, store: bool) -> Result<Option<Frame>> {
+    let t = now();
+    // the server's own tiles cost a look at the sources: only when the page asks for one
+    let all: Vec<Tile> = if page.tiles.iter().any(|k| k.starts_with(tiles::BUILT_IN)) { tiles::all(sc) } else { tiles::list(sc.db, false) };
+    let slots: Vec<Slot> = page.tiles.iter().map(|k| Slot { key: k, tile: all.iter().find(|t| &t.key == k) }).collect();
+    if page.kind == "board" {
+        let img = board::draw(panel.w, panel.h, &page.title, &slots, &battery_line(sc.db, device_id), t, sc.tz);
+        let bytes = panel.pack(&render::quantize(&img, &PURE, false));
+        return Ok(Some(Frame { key: format!("b{}-{}", board::VERSION, sha(&bytes)), bytes }));
+    }
+    let Some(photo) = own_photo(sc, device_id, ts, store) else { return Ok(None) };
+    if slots.is_empty() {
+        let key = sc.ensure_small_render(paths, &photo, panel)?;
+        let bytes = std::fs::read(paths.renders.join(format!("{key}.bin")))?;
+        return Ok(Some(Frame { key, bytes }));
+    }
+    // photo above, strip below: the strip is drawn on its own and laid over the dithered photo
+    let mut band = RgbImage::from_pixel(panel.w, panel.h, image::Rgb(PURE[1]));
+    board::strip(&mut band, &slots, t);
+    let band = render::quantize(&band, &PURE, false);
+    let key = format!("{}-{}-s{}-{}", sc.render_key(&photo), panel.key, board::VERSION, sha(band.as_raw()));
+    let file = paths.renders.join(format!("{key}.bin"));
+    if let Ok(bytes) = std::fs::read(&file) {
+        return Ok(Some(Frame { key, bytes }));
+    }
+    let photo_h = panel.h - board::STRIP_H;
+    let top = panel.canvas(&paths.original(&photo), photo.crop_for(false), photo.fit_for(false), panel.w, photo_h, &sc.s.display, &sc.s.tone)?;
+    let top = render::quantize(&top, &sc.s.tone.measured, sc.s.tone.dither != "none");
+    let idx = GrayImage::from_fn(panel.w, panel.h, |x, y| if y < photo_h { *top.get_pixel(x, y) } else { *band.get_pixel(x, y) });
+    let bytes = panel.pack(&idx);
+    std::fs::write(&file, &bytes)?;
+    Ok(Some(Frame { key, bytes }))
+}
+
+/// What the panel gets when it asks now, and when it should ask again.
+pub fn show(sc: &Sched, paths: &Paths, device_id: &str, panel: &'static Small, t: i64) -> Result<Shown> {
+    let cfg = config(sc.db, device_id);
+    if cfg.own() {
+        let (current, next) = cfg.plan(sc.tz, t);
+        let wake_at = next.unwrap_or(t + 86_400);
+        let frame = match current.and_then(|(ts, name)| cfg.pages.get(name).map(|p| (ts, p))) {
+            Some((ts, page)) => render_page(sc, paths, device_id, panel, page, ts, true)?,
+            None => None,
+        };
+        return Ok(Shown { wake_at, frame });
+    }
+    let wake_at = sc.next_wake(t);
+    let Some(slot) = sc.frame_slot(t) else { return Ok(Shown { wake_at, frame: None }) };
+    let Some(photo) = sc.photo_for(&slot, true).map(|p| sc.fresh_webcam(paths, &slot, p)) else { return Ok(Shown { wake_at, frame: None }) };
+    let key = sc.ensure_small_render(paths, &photo, panel)?;
+    let bytes = std::fs::read(paths.renders.join(format!("{key}.bin")))?;
+    sc.mark_served(&slot, &photo);
+    Ok(Shown { wake_at, frame: Some(Frame { key, bytes }) })
+}
+
+/// How a frame will roughly look on the glass, as a PNG.
+fn simulated(sc: &Sched, panel: &Small, frame: &Frame) -> Result<Vec<u8>> {
+    let sim = render::simulate(&panel.unpack(&frame.bytes), &sc.s.tone.measured, panel.w.max(panel.h));
+    let mut out = std::io::Cursor::new(Vec::new());
+    sim.write_to(&mut out, image::ImageFormat::Png)?;
+    Ok(out.into_inner())
+}
+
+/// A preview of one of the panel's pages (by name, or as given), or of what it shows now.
+/// Nothing is stored: looking does not change what the panel will get.
+pub fn preview(sc: &Sched, paths: &Paths, device_id: &str, panel: &'static Small, page: Option<&Page>, name: Option<&str>) -> Result<Option<Vec<u8>>> {
+    let t = now();
+    let cfg = config(sc.db, device_id);
+    let named = name.and_then(|n| cfg.pages.get(n));
+    if name.is_some() && named.is_none() {
+        anyhow::bail!("there is no page '{}'", name.unwrap_or_default());
+    }
+    let frame = match page.or(named) {
+        Some(page) => render_page(sc, paths, device_id, panel, page, t, false)?,
+        None if cfg.own() => match cfg.plan(sc.tz, t).0.and_then(|(ts, n)| cfg.pages.get(n).map(|p| (ts, p))) {
+            Some((ts, page)) => render_page(sc, paths, device_id, panel, page, ts, false)?,
+            None => None,
+        },
+        None => match sc.frame_slot(t).and_then(|slot| sc.photo_for(&slot, false)) {
+            Some(photo) => {
+                let key = sc.ensure_small_render(paths, &photo, panel)?;
+                Some(Frame { bytes: std::fs::read(paths.renders.join(format!("{key}.bin")))?, key })
+            }
+            None => None,
+        },
+    };
+    frame.map(|f| simulated(sc, panel, &f)).transpose()
+}
+
+/// One tile alone on a board, to see how it will look.
+pub fn tile_preview(sc: &Sched, panel: &Small, tile: &Tile) -> Result<Vec<u8>> {
+    let img = board::draw(panel.w, panel.h, "", &[Slot { key: &tile.key, tile: Some(tile) }], "", now(), sc.tz);
+    let bytes = panel.pack(&render::quantize(&img, &PURE, false));
+    simulated(sc, panel, &Frame { key: String::new(), bytes })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TZ: Tz = chrono_tz::Europe::Berlin;
+
+    fn at(text: &str) -> i64 {
+        let local = chrono::NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M").unwrap();
+        TZ.from_local_datetime(&local).unwrap().timestamp()
+    }
+
+    fn desk() -> PanelConfig {
+        serde_json::from_value(serde_json::json!({
+            "mode": "own",
+            "pages": {
+                "work": { "kind": "board", "title": "Work", "tiles": ["work.open", "work.build"] },
+                "evening": { "kind": "photo" },
+            },
+            "schedule": [
+                { "days": ["Mon", "tue", "wed", "thu", "fri"], "from": "08:00", "until": "17:00", "every_minutes": 30, "page": "work" },
+                { "from": "19:00", "page": "evening" },
+            ],
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn schedule_names_the_page_for_every_moment() {
+        let mut cfg = desk();
+        cfg.validate().unwrap();
+        // 2026-12-23 is a Wednesday
+        let (cur, next) = cfg.plan(TZ, at("2026-12-23 08:10"));
+        assert_eq!((cur, next), (Some((at("2026-12-23 08:00"), "work")), Some(at("2026-12-23 08:30"))));
+        let (cur, next) = cfg.plan(TZ, at("2026-12-23 17:20"));
+        assert_eq!((cur.unwrap().1, next), ("work", Some(at("2026-12-23 19:00"))));
+        let (cur, next) = cfg.plan(TZ, at("2026-12-23 23:00"));
+        assert_eq!((cur.unwrap().1, next), ("evening", Some(at("2026-12-24 08:00"))));
+        // Saturday: only the evening photo, the board is back on Monday
+        let (cur, next) = cfg.plan(TZ, at("2026-12-26 20:00"));
+        assert_eq!((cur, next), (Some((at("2026-12-26 19:00"), "evening")), Some(at("2026-12-27 19:00"))));
+    }
+
+    #[test]
+    fn config_is_checked() {
+        let bad = |change: fn(&mut PanelConfig)| {
+            let mut c = desk();
+            change(&mut c);
+            c.validate().is_err()
+        };
+        assert!(bad(|c| c.mode = "sometimes".into()));
+        assert!(bad(|c| c.schedule[0].page = "nowhere".into()));
+        assert!(bad(|c| c.schedule[0].every_minutes = Some(1)));
+        assert!(bad(|c| c.schedule[0].until = None));
+        assert!(bad(|c| c.schedule[1].from = "25:00".into()));
+        assert!(bad(|c| c.schedule[0].days.push("someday".into())));
+        assert!(bad(|c| c.pages.get_mut("evening").unwrap().tiles = vec!["a".into(); 4]));
+        assert!(bad(|c| c.pages.get_mut("work").unwrap().kind = "collage".into()));
+        assert!(bad(|c| c.schedule.clear()));
+        assert!(serde_json::from_value::<PanelConfig>(serde_json::json!({ "moed": "own" })).is_err());
+        // a panel nobody configured mirrors the frame
+        assert!(!PanelConfig::default().own());
+    }
+}

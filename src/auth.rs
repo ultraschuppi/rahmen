@@ -26,7 +26,7 @@ use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
 
-const COOKIE: &str = "rahmen_session";
+pub(crate) const COOKIE: &str = "rahmen_session";
 /// Chrome caps cookie lifetimes at 400 days.
 const SESSION_SECS: i64 = 400 * 86400;
 const CODE_SECS: i64 = 10 * 60;
@@ -249,7 +249,70 @@ fn normalize_code(c: &str) -> String {
 #[derive(Clone)]
 pub struct Who(pub String);
 
+/// True when the request carries a valid session of a person.
+pub fn signed_in(st: &Shared, addr: SocketAddr, h: &HeaderMap) -> bool {
+    let o = origin(addr, h);
+    session(st, h).is_some_and(|s| valid(&s, &o))
+}
+
+/// The secret of an access token, when the request carries one.
+fn bearer(h: &HeaderMap) -> Option<&str> {
+    let v = h.get(header::AUTHORIZATION)?.to_str().ok()?;
+    v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")).map(str::trim)
+}
+
+/// What a token reaches: the operations, the tiles and `/mcp`; with scope `all` also a short
+/// list of routes that only read and carry no secrets. Never the rest of the web app's API:
+/// settings hold calendar links and can make the server use stored passwords, and installing
+/// the frame app, updating the server or pairing a device are a person's business.
+fn token_may(scope: crate::tokens::Scope, method: &axum::http::Method, path: &str) -> bool {
+    if path == "/api/op" || path.starts_with("/api/op/") || path == "/api/tiles" || path.starts_with("/api/tiles/") || path == "/mcp" {
+        return true;
+    }
+    if scope != crate::tokens::Scope::All || method != axum::http::Method::GET {
+        return false;
+    }
+    const READ: [&str; 5] = ["/api/state", "/api/programme", "/api/photos", "/api/log", "/api/battery"];
+    let picture = path.strip_prefix("/photos/").and_then(|r| r.split_once('/')).is_some_and(|(id, what)| id.parse::<i64>().is_ok() && ["thumb", "image", "preview"].contains(&what));
+    READ.contains(&path) || picture || path.strip_prefix("/previews/").is_some_and(|n| !n.contains('/'))
+}
+
+/// A request with an access token (`tokens.rs`), from home or from outside: scripts and agents
+/// often run elsewhere.
+async fn with_token(st: &Shared, addr: SocketAddr, secret: &str, mut req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_string();
+    let Some(t) = crate::tokens::check(&st.db, secret) else {
+        let mut r = err(StatusCode::UNAUTHORIZED, "this token is unknown, revoked or expired");
+        if path == "/mcp" {
+            if let Ok(v) = format!("{}, error=\"invalid_token\"", crate::oauth::challenge(addr, req.headers())).parse() {
+                r.headers_mut().insert(header::WWW_AUTHENTICATE, v);
+            }
+        }
+        return r;
+    };
+    if !crate::tokens::within_rate(t.id) {
+        return err(StatusCode::TOO_MANY_REQUESTS, "too many calls with this token in this hour");
+    }
+    if !token_may(t.scope, req.method(), &path) {
+        return err(StatusCode::FORBIDDEN, "tokens reach the operations (/api/op), the tiles and /mcp; this is done signed in to the web app");
+    }
+    req.extensions_mut().insert(crate::tokens::Actor::Token(t));
+    next.run(req).await
+}
+
 pub async fn require(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, mut req: Request, next: Next) -> Response {
+    if let Some(secret) = bearer(req.headers()).map(str::to_string) {
+        return with_token(&st, addr, &secret, req, next).await;
+    }
+    if req.uri().path() == "/mcp" {
+        // applications sign in with OAuth: tell them where to start
+        let mut r = err(StatusCode::UNAUTHORIZED, "sign in with OAuth or send an access token");
+        if let Ok(v) = crate::oauth::challenge(addr, req.headers()).parse() {
+            r.headers_mut().insert(header::WWW_AUTHENTICATE, v);
+        }
+        return r;
+    }
+    req.extensions_mut().insert(crate::tokens::Actor::Person);
     let o = origin(addr, req.headers());
     match session(&st, req.headers()) {
         Some(s) if valid(&s, &o) => {
