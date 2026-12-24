@@ -49,7 +49,24 @@ If-None-Match: "<fingerprint of the picture the panel shows>"
 - `X-Firmware: <build>`: the server holds a newer firmware. The panel fetches it from
   `GET /api/v1/device/<device_id>/firmware` into its other firmware slot and restarts into it.
   A firmware that does not reach the server after its first start is rolled back by the
-  bootloader and not tried again.
+  bootloader and not tried again; a download that fails is tried three times. The file the
+  server offers is the application image (`rahmen-firmware-<board>.bin`), not the `-full.bin`.
+
+### What this trusts
+
+The panel trusts the home network, as the frame does:
+
+- Firmware over Wi-Fi is not signed and comes over plain HTTP, like the pictures. The server
+  itself only takes images whose checksum its release lists.
+- Whoever answers the panel's `rahmen?` first is taken as the server. When the server stops
+  answering, the panel asks again, keeps the new address and sends its token there. A device
+  on the same network could pose as the server this way, show its own pictures and offer its
+  own firmware (which could read the stored Wi-Fi password). Do not run panels on a network
+  you share with strangers; an address entered in the setup is replaced in the same way.
+  Tying a panel to the server it was connected to is an open idea (see the issues).
+
+The panel's own texts (setup page, hints on the screen) are English only so far: it has no
+language setting before it knows a server.
 
 ## Build
 
@@ -74,8 +91,9 @@ server offers its image only to panels with a lower number.
 without setup. The log is on the USB serial line at 115200 baud (`espflash monitor`).
 
 To try the web installer with a local build: copy `installer/index.html`, `out/<board>.json` and
-`out/…-full.bin` into one folder and serve it on `localhost` (browsers allow USB access only
-there or with https).
+`out/…-full.bin` into one folder, run `installer/tools.sh <folder>` (it adds ESP Web Tools in
+the pinned version) and serve the folder on `localhost` (browsers allow USB access only there
+or with https).
 
 ## Adding a board
 

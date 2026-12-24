@@ -9,10 +9,12 @@
 //! hand is left alone.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::SystemTime;
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, Result};
+use axum::body::Bytes;
 use sha2::{Digest, Sha256};
 
 use crate::library::Paths;
@@ -20,8 +22,15 @@ use crate::update;
 
 /// Must match `BUILD_MARKER` in `firmware/src/ota.rs`.
 const MARKER: &[u8] = b"rahmen-fw-build:";
-/// First byte of every ESP application image.
+/// First byte of every ESP image, bootloaders included.
 const IMAGE_MAGIC: u8 = 0xE9;
+/// What an application image carries behind its two headers (`ESP_APP_DESC_MAGIC_WORD`). The
+/// full image for a first install starts with the bootloader and has something else there; a
+/// panel could never install it over Wi-Fi.
+const APP_MAGIC: [u8; 4] = [0x32, 0x54, 0xCD, 0xAB];
+const APP_MAGIC_AT: usize = 32;
+/// kv: the version whose release has no firmware, so GitHub is not asked for it again.
+const KV_NONE: &str = "firmware.none";
 /// The two firmware slots of a panel hold 4 MB each.
 const MAX_IMAGE: u64 = 4 * 1024 * 1024;
 
@@ -35,7 +44,13 @@ pub fn installer_url() -> String {
 pub struct Image {
     /// E.g. `0.6.1-b1766500000`; what a panel running this image reports as `fw`.
     pub build: String,
-    pub bytes: Arc<Vec<u8>>,
+    pub bytes: Bytes,
+}
+
+/// The build's name, if these bytes are an application image a panel can install.
+fn application(bytes: &[u8]) -> Option<String> {
+    let app = bytes.first() == Some(&IMAGE_MAGIC) && bytes.get(APP_MAGIC_AT..APP_MAGIC_AT + 4) == Some(&APP_MAGIC[..]);
+    build_name(bytes).filter(|_| app)
 }
 
 pub fn path(paths: &Paths, kind: &str) -> PathBuf {
@@ -55,11 +70,11 @@ pub fn image(paths: &Paths, kind: &str) -> Option<Image> {
         return image.clone();
     }
     let image = (len <= MAX_IMAGE).then(|| std::fs::read(&file).ok()).flatten().and_then(|bytes| {
-        let build = build_name(&bytes).filter(|_| bytes.first() == Some(&IMAGE_MAGIC))?;
-        Some(Image { build, bytes: Arc::new(bytes) })
+        let build = application(&bytes)?;
+        Some(Image { build, bytes: bytes.into() })
     });
     if image.is_none() {
-        tracing::warn!("{} is not a firmware image", file.display());
+        tracing::warn!("{} is not a firmware image for updates (the -full.bin is for a first install)", file.display());
     }
     cache.retain(|(p, ..)| *p != file);
     cache.push((file, changed, len, image.clone()));
@@ -86,19 +101,63 @@ pub fn offer(paths: &Paths, kind: &str, running: Option<&str>) -> Option<String>
 }
 
 /// Fetches the images that belong to this server's version from its release, for the kinds
-/// given, unless they are here already. Only a server from a release does this.
-pub fn keep_current(paths: &Paths, kinds: &[&str]) -> Result<()> {
-    if update::ASSET.is_none() {
-        return Ok(());
-    }
+/// given, unless they are here already. Only a server from a release does this. Runs on a
+/// thread of its own, one at a time: a slow download must not hold up the worker.
+pub fn keep_current(st: &crate::Shared, kinds: Vec<&'static str>) {
+    let (db, paths) = (&st.db, &st.paths);
+    static BUSY: AtomicBool = AtomicBool::new(false);
     let version = update::CURRENT;
-    let missing: Vec<&str> = kinds.iter().copied().filter(|k| image(paths, k).is_none_or(|i| !i.build.starts_with(&format!("{version}-b")))).collect();
-    if missing.is_empty() {
-        return Ok(());
+    if update::ASSET.is_none() || kinds.is_empty() || db.get_kv(KV_NONE).as_deref() == Some(version) {
+        return;
     }
+    let missing: Vec<&str> = kinds.into_iter().filter(|k| image(paths, k).is_none_or(|i| !i.build.starts_with(&format!("{version}-b")))).collect();
+    if missing.is_empty() || BUSY.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let st = st.clone();
+    std::thread::spawn(move || {
+        let db = &st.db;
+        match fetch(&st.paths, &missing) {
+            Ok(()) => {}
+            // A release may come without firmware (its build is allowed to fail): say so once.
+            Err(Fetch::NotInRelease) => {
+                let _ = db.set_kv(KV_NONE, version);
+                db.event(
+                    "warn",
+                    &trh!(
+                        "Version {version} came without firmware for small panels; they keep the one they have.",
+                        "Version {version} kam ohne Firmware für kleine Panels; sie behalten ihre bisherige."
+                    ),
+                    None,
+                );
+            }
+            // Anything else may be the network: the next hour tries again.
+            Err(Fetch::Failed(e)) => tracing::warn!("panel firmware not fetched: {e:#}"),
+        }
+        BUSY.store(false, Ordering::SeqCst);
+    });
+}
+
+enum Fetch {
+    NotInRelease,
+    Failed(anyhow::Error),
+}
+
+impl<E: Into<anyhow::Error>> From<E> for Fetch {
+    fn from(e: E) -> Self {
+        Fetch::Failed(e.into())
+    }
+}
+
+fn fetch(paths: &Paths, missing: &[&str]) -> Result<(), Fetch> {
+    let version = update::CURRENT;
     let base = format!("https://github.com/{}/releases/download/v{version}", update::REPO);
-    let sums = String::from_utf8(update::download(&format!("{base}/SHA256SUMS-firmware"), 64 * 1024)?)?;
-    for kind in missing {
+    let sums = match update::download(&format!("{base}/SHA256SUMS-firmware"), 64 * 1024) {
+        Ok(bytes) => String::from_utf8(bytes)?,
+        Err(e) if not_found(&e) => return Err(Fetch::NotInRelease),
+        Err(e) => return Err(e.into()),
+    };
+    for &kind in missing {
         let asset = format!("rahmen-firmware-{kind}.bin");
         let want = sums
             .lines()
@@ -107,32 +166,72 @@ pub fn keep_current(paths: &Paths, kinds: &[&str]) -> Result<()> {
                 let (h, n) = (p.next()?, p.next()?);
                 (n.trim_start_matches('*') == asset).then(|| h.to_lowercase())
             })
-            .ok_or_else(|| anyhow!("{asset} is missing in version {version}"))?;
+            .ok_or(Fetch::NotInRelease)?;
         let bytes = update::download(&format!("{base}/{asset}"), MAX_IMAGE)?;
         let got = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect::<String>();
         if got != want {
-            bail!("{asset}: checksum does not match");
+            return Err(anyhow!("{asset}: checksum does not match").into());
         }
-        if bytes.first() != Some(&IMAGE_MAGIC) || build_name(&bytes).is_none() {
-            bail!("{asset} is not a firmware image");
-        }
+        let Some(build) = application(&bytes) else {
+            return Err(anyhow!("{asset} is not a firmware image").into());
+        };
         let file = path(paths, kind);
         std::fs::create_dir_all(file.parent().unwrap())?;
         let part = file.with_extension("part");
         std::fs::write(&part, &bytes)?;
         std::fs::rename(&part, &file)?;
-        tracing::info!("firmware for {kind} fetched: {}", build_name(&bytes).unwrap_or_default());
+        tracing::info!("firmware for {kind} fetched: {build}");
     }
     Ok(())
+}
+
+/// Whether a download failed because the file is not there (and not the network).
+fn not_found(e: &anyhow::Error) -> bool {
+    matches!(e.downcast_ref::<ureq::Error>(), Some(ureq::Error::StatusCode(404)))
+}
+
+/// Whether the installer page is published (GitHub Pages has to be switched on for the
+/// repository). Asked once an hour until it is there; the web app links to it only then.
+pub fn installer_published() -> bool {
+    static THERE: AtomicBool = AtomicBool::new(false);
+    static ASKED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+    if THERE.load(Ordering::Relaxed) {
+        return true;
+    }
+    let mut asked = ASKED.lock().unwrap_or_else(|e| e.into_inner());
+    if asked.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(3600)) {
+        *asked = Some(std::time::Instant::now());
+        std::thread::spawn(|| {
+            if update::download(&installer_url(), 256 * 1024).is_ok() {
+                THERE.store(true, Ordering::Relaxed);
+            }
+        });
+    }
+    false
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// As much of an application image as the server looks at.
+    fn app(build: &str) -> Vec<u8> {
+        let mut image = vec![0u8; APP_MAGIC_AT];
+        image[0] = IMAGE_MAGIC;
+        image.extend(APP_MAGIC);
+        image.extend(format!("..rahmen-fw-build:{build}\0..").bytes());
+        image
+    }
+
     #[test]
     fn finds_the_build_name() {
         assert_eq!(build_name(b"\xE9..rahmen-fw-build:0.6.1-b17\0..").as_deref(), Some("0.6.1-b17"));
+        assert_eq!(application(&app("0.6.1-b17")).as_deref(), Some("0.6.1-b17"));
+        // the full image for a first install starts with the bootloader
+        let mut full = app("0.6.1-b17");
+        full[APP_MAGIC_AT] = 0x50;
+        assert_eq!(application(&full), None);
+        assert_eq!(application(b"\xE9"), None);
         assert_eq!(build_name(b"\xE9 no marker here"), None);
         assert_eq!(build_name(b"rahmen-fw-build:never ends"), None);
         assert_eq!(build_name(b"rahmen-fw-build:bad name\r\n\0"), None);
@@ -144,7 +243,7 @@ mod tests {
         let paths = Paths::new(&dir).unwrap();
         assert_eq!(offer(&paths, "seeed_e1002", Some("0.6.0-b100")), None);
         std::fs::create_dir_all(dir.join("firmware")).unwrap();
-        std::fs::write(path(&paths, "seeed_e1002"), b"\xE9..rahmen-fw-build:0.6.1-b200\0..").unwrap();
+        std::fs::write(path(&paths, "seeed_e1002"), app("0.6.1-b200")).unwrap();
         assert_eq!(offer(&paths, "seeed_e1002", Some("0.6.0-b100")).as_deref(), Some("0.6.1-b200"));
         // the same build, a newer one flashed by hand, or a panel that does not say: nothing
         assert_eq!(offer(&paths, "seeed_e1002", Some("0.6.1-b200")), None);

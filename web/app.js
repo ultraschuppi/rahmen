@@ -794,7 +794,9 @@ routes.rahmen = async () => {
     </section>
     <section class="card"><h2>${t('Add a small panel', 'Ein kleines Panel hinzufügen')}</h2>
       <p class="small muted">${t('A small e-paper panel (so far the Seeed reTerminal E1002) gets its firmware and your Wi-Fi from a web page: plug it into a computer by USB and open the installer in Chrome or Edge. The panel then finds this server by itself and shows up here to connect. Later it updates itself from this server.', 'Ein kleines E-Paper-Panel (bisher das Seeed reTerminal E1002) bekommt seine Firmware und euer WLAN von einer Webseite: per USB an einen Computer stecken und den Installer in Chrome oder Edge öffnen. Das Panel findet diesen Server dann selbst und erscheint hier zum Verbinden. Später aktualisiert es sich von diesem Server.')}</p>
-      <a class="btn" href="${esc(st.panel_installer)}" target="_blank" rel="noopener">${t('Open the installer', 'Installer öffnen')}</a>
+      ${st.panel_installer
+        ? `<a class="btn" href="${esc(st.panel_installer)}" target="_blank" rel="noopener">${t('Open the installer', 'Installer öffnen')}</a>`
+        : `<p class="small muted">${t('The installer page cannot be reached right now. A panel that already runs the firmware can be set up with a phone: its screen says how.', 'Die Installer-Seite ist gerade nicht erreichbar. Ein Panel, auf dem die Firmware schon läuft, lässt sich mit dem Handy einrichten: auf seinem Bildschirm steht, wie.')}</p>`}
     </section>`;
   view.innerHTML = html;
   $('#mount').onchange = (e) => { s.display.mount = e.target.value; $('#save').disabled = false; };

@@ -167,7 +167,7 @@ pub async fn state(State(st): State<Shared>) -> R {
             "now": t,
             "current": cur, "next": next,
             "panel": panel, "panels": panels, "pending": pending,
-            "panel_installer": crate::firmware::installer_url(),
+            "panel_installer": crate::firmware::installer_published().then(crate::firmware::installer_url),
             "photos": { "pool": count("enabled=1 AND deleted_at IS NULL"), "all": count("deleted_at IS NULL"), "trash": count("deleted_at IS NOT NULL") },
             "paused": sc.s.schedule.paused,
             "portrait": sc.s.display.portrait(),

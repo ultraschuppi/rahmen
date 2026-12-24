@@ -325,10 +325,9 @@ fn worker(st: Shared) {
                     library::purge_trash(&st2.db, &st2.paths);
                     tiles::purge_trash(&st2.db);
                     // the firmware that belongs to this version, for the kinds of panels here
-                    let kinds: Vec<&str> = panels::ALL.iter().map(|p| p.kind).filter(|k| st2.db.devices().iter().any(|d| d.kind.as_deref() == Some(k))).collect();
-                    if let Err(e) = firmware::keep_current(&st2.paths, &kinds) {
-                        tracing::warn!("panel firmware not fetched: {e:#}");
-                    }
+                    let devices = st2.db.devices();
+                    let kinds = panels::ALL.iter().map(|p| p.kind).filter(|k| devices.iter().any(|d| d.approved && d.kind.as_deref() == Some(k))).collect();
+                    firmware::keep_current(&st2, kinds);
                     sc.prune_renders(&st2.paths);
                 }
                 if update::nightly(&st2.db, &st2.paths.data, sc.tz) {

@@ -19,6 +19,8 @@ const KEY_PASSWORD: &str = "pass";
 const KEY_SERVER: &str = "server";
 const KEY_ETAG: &str = "etag";
 const KEY_FRESH: &str = "fresh";
+/// How often a build is downloaded before the panel leaves it alone.
+const FIRMWARE_TRIES: u32 = 3;
 const KEY_TRIED_FIRMWARE: &str = "fwtried";
 const KEY_TOKEN: &str = "token";
 const KEY_WAITS: &str = "waits";
@@ -140,11 +142,30 @@ impl Store {
         Ok(())
     }
 
-    /// The last build installed over the air, whether it survived or not.
-    pub fn tried_firmware(&self) -> String {
-        self.get(KEY_TRIED_FIRMWARE).unwrap_or_default()
+    /// Whether to try installing this build: not when it was installed before (and did not
+    /// stay), and not after [`FIRMWARE_TRIES`] downloads of it failed. Stored as the build's
+    /// name once it was installed, or as name, space and the number of failed tries.
+    pub fn may_try_firmware(&self, build: &str) -> bool {
+        self.firmware_tries(build).is_some_and(|n| n < FIRMWARE_TRIES)
     }
 
+    /// Failed tries for this build so far; `None` once it was installed.
+    fn firmware_tries(&self, build: &str) -> Option<u32> {
+        let stored = self.get(KEY_TRIED_FIRMWARE).unwrap_or_default();
+        if stored == build {
+            return None;
+        }
+        Some(stored.strip_prefix(build).and_then(|r| r.strip_prefix(' ')).and_then(|n| n.parse().ok()).unwrap_or(0))
+    }
+
+    /// Counts a try before it starts, so one that ends in a crash counts too.
+    pub fn count_firmware_try(&self, build: &str) -> Result<()> {
+        let n = self.firmware_tries(build).unwrap_or(FIRMWARE_TRIES);
+        self.nvs.set_str(KEY_TRIED_FIRMWARE, &format!("{build} {}", n + 1))?;
+        Ok(())
+    }
+
+    /// The build was written and is started next: never install it a second time.
     pub fn set_tried_firmware(&self, build: &str) -> Result<()> {
         self.nvs.set_str(KEY_TRIED_FIRMWARE, build)?;
         Ok(())

@@ -66,7 +66,8 @@
   <span lang="de">Kein Computer zur Hand? Ein Panel, auf dem die Firmware schon läuft, öffnet sein eigenes WLAN „rahmen-setup“, wenn es keines kennt; auf dem Bildschirm steht, wie es mit dem Handy weitergeht. Das WLAN-Passwort, das ihr hier eingebt, geht über das Kabel ans Panel und nirgendwohin sonst.</span>
 </p>
 
-<script type="module" src="https://unpkg.com/esp-web-tools@10/dist/web/install-button.js?module"></script>
+<!-- ESP Web Tools, put next to this page by tools.sh in a fixed, checked version -->
+<script type="module" src="esp-web-tools/install-button.js"></script>
 <script>
   const html = document.documentElement, link = document.getElementById('lang');
   const set = (de) => { html.classList.toggle('de', de); html.lang = de ? 'de' : 'en'; link.textContent = de ? 'English' : 'Deutsch'; };

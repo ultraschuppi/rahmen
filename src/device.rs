@@ -277,12 +277,15 @@ pub async fn firmware(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<S
         Ok(d) => d,
         Err(r) => return r,
     };
-    let Some(image) = panels::small(d.kind.as_deref()).and_then(|p| crate::firmware::image(&st.paths, p.kind)) else {
+    // the first request after the file changed reads it from disk
+    let st2 = st.clone();
+    let image = tokio::task::spawn_blocking(move || panels::small(d.kind.as_deref()).and_then(|p| crate::firmware::image(&st2.paths, p.kind))).await;
+    let Ok(Some(image)) = image else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let build = &image.build;
     st.db.event("info", &trh!("Panel fetches firmware {build}", "Panel holt Firmware {build}"), Some(&id));
-    ([("content-type", "application/octet-stream")], image.bytes.as_ref().clone()).into_response()
+    ([("content-type", "application/octet-stream")], image.bytes).into_response()
 }
 
 pub async fn status(

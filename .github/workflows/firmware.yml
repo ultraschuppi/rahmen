@@ -22,7 +22,7 @@ jobs:
         board: [seeed_e1002]
     steps:
       - uses: actions/checkout@v7
-      - uses: esp-rs/xtensa-toolchain@v1.6
+      - uses: esp-rs/xtensa-toolchain@67649b28a0139171102259d9982f93106aa2b54a # v1.6
         with:
           default: true
           buildtargets: esp32s3
@@ -30,7 +30,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: firmware
-      - uses: taiki-e/install-action@v2
+      - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2
         with:
           tool: espflash
       - run: firmware/build.sh ${{ matrix.board }}

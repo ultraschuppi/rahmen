@@ -176,12 +176,16 @@ fn fetch_and_show(mut wifi: BlockingWifi<EspWifi<'static>>, settings: &Settings,
         // Wi-Fi and server work with this firmware: keep it.
         ota::confirm_running();
         if let Some(offered) = http.header("X-Firmware").map(str::to_owned) {
-            if store.tried_firmware() == offered {
-                log::warn!("update: {offered} was installed before and did not stay, not trying again");
+            if !store.may_try_firmware(&offered) {
+                log::warn!("update: {offered} did not install or did not stay, not trying again");
             } else {
                 drop(http);
+                store.count_firmware_try(&offered)?;
                 // Restarts into the new firmware; the picture follows after that.
-                match ota::install(&server, &id, &token, &offered, store)? {}
+                let Err(e) = ota::install(&server, &id, &token, &offered, store);
+                // It did not work: the running firmware is untouched, go on with the picture.
+                log::warn!("update: {e:#}");
+                http = ask(&server)?;
             }
         }
     }

@@ -26,7 +26,9 @@ pub async fn serve(listen: SocketAddr) {
     if listen.ip().is_loopback() {
         return;
     }
-    let socket = match tokio::net::UdpSocket::bind((listen.ip(), PORT)).await {
+    // On every address: a socket bound to one address does not get broadcasts.
+    let any: std::net::IpAddr = if listen.is_ipv6() { std::net::Ipv6Addr::UNSPECIFIED.into() } else { std::net::Ipv4Addr::UNSPECIFIED.into() };
+    let socket = match tokio::net::UdpSocket::bind((any, PORT)).await {
         Ok(s) => s,
         Err(e) => {
             tracing::warn!("panels cannot find this server by themselves (UDP port {PORT}: {e}); enter its address in their setup");
