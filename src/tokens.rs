@@ -6,6 +6,10 @@
 //! tokens): a leaked token must stay revocable. `values` and `tiles` only reach the token's own
 //! tiles; a prefix (`work.`) narrows any token to keys that start with it.
 //!
+//! `upload` stands outside that ladder: it only adds pictures (`POST /api/photos`), for a key
+//! that lives on a phone (the iPhone Shortcut, docs/iphone-shortcut.md). It sorts below
+//! `values`, so every `scope >= …` check leaves it out; OAuth never issues it.
+//!
 //! Tokens made by the OAuth flow (`oauth.rs`) are rows of the same table that expire and can be
 //! renewed with a refresh token.
 
@@ -43,6 +47,8 @@ pub const MAX_BODY: usize = 16 * 1024;
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Scope {
+    /// Adding pictures and nothing else; first, so it is below every other scope.
+    Upload,
     Values,
     Tiles,
     All,
@@ -51,6 +57,7 @@ pub enum Scope {
 impl Scope {
     pub fn parse(s: &str) -> Option<Scope> {
         match s {
+            "upload" => Some(Scope::Upload),
             "values" => Some(Scope::Values),
             "tiles" => Some(Scope::Tiles),
             "all" => Some(Scope::All),
@@ -59,6 +66,7 @@ impl Scope {
     }
     pub fn name(self) -> &'static str {
         match self {
+            Scope::Upload => "upload",
             Scope::Values => "values",
             Scope::Tiles => "tiles",
             Scope::All => "all",
@@ -86,7 +94,8 @@ impl Token {
         Ok(Token {
             id: r.get("id")?,
             name: r.get("name")?,
-            scope: Scope::parse(&scope).unwrap_or(Scope::Values),
+            // a scope this build does not know (written by a newer one) reaches as little as possible
+            scope: Scope::parse(&scope).unwrap_or(Scope::Upload),
             prefix: r.get("prefix")?,
             created_at: r.get("created_at")?,
             last_used: r.get("last_used")?,
@@ -133,7 +142,7 @@ impl Actor {
     pub fn may_read(&self, key: &str, owner: Option<&str>) -> bool {
         match self {
             Actor::Person => true,
-            Actor::Token(t) => self.in_prefix(key) && (t.scope == Scope::All || owner == Some(t.name.as_str())),
+            Actor::Token(t) => t.scope != Scope::Upload && self.in_prefix(key) && (t.scope == Scope::All || owner == Some(t.name.as_str())),
         }
     }
     /// May fill or change this tile. `owner` is the tile's, `None` for a tile that does not exist.
@@ -143,6 +152,7 @@ impl Actor {
             return Err(format!("this token only reaches keys starting with '{}'", t.prefix));
         }
         match t.scope {
+            Scope::Upload => Err("this key only adds pictures".into()),
             Scope::All => Ok(()),
             _ if exists && owner != Some(t.name.as_str()) => Err("this tile belongs to someone else; a token with scope 'all' can change it".into()),
             Scope::Values if !exists => Err("this token may only update tiles that exist (scope 'values'); creating needs 'tiles'".into()),
@@ -279,7 +289,7 @@ pub fn within_rate(id: i64) -> bool {
 pub fn cli(db: &Db, cmd: &crate::TokenCmd) -> Result<()> {
     match cmd {
         crate::TokenCmd::Create { name, scope, prefix } => {
-            let scope = Scope::parse(scope).ok_or_else(|| anyhow::anyhow!("scope: values, tiles or all"))?;
+            let scope = Scope::parse(scope).ok_or_else(|| anyhow::anyhow!("scope: upload, values, tiles or all"))?;
             let (t, secret) = create(db, name, scope, prefix).map_err(anyhow::Error::msg)?;
             let name = &t.name;
             db.event("info", &trh!("Access token “{name}” created on the server", "Zugangs-Token „{name}“ am Server angelegt"), None);
@@ -322,7 +332,17 @@ mod tests {
     }
 
     #[test]
-    fn scopes_reach_only_so_far() {
+    fn an_upload_key_sits_below_everything() {
+        assert!(Scope::Upload < Scope::Values && Scope::parse("upload") == Some(Scope::Upload) && Scope::Upload.name() == "upload");
+        let key = Actor::Token(Token {
+            id: 1, name: "iPhone".into(), scope: Scope::Upload, prefix: String::new(), created_at: 0, last_used: None, revoked_at: None, expires_at: None, client_id: None,
+        });
+        assert!(!key.all() && !key.may_manage() && !key.may_read("x.y", Some("iPhone")));
+        assert!(key.may_write("x.y", false, None).is_err() && key.may_write("x.y", true, Some("iPhone")).is_err());
+    }
+
+    #[test]
+        fn scopes_reach_only_so_far() {
         let token = |scope, prefix: &str| Actor::Token(Token {
             id: 1, name: "laptop".into(), scope, prefix: prefix.into(), created_at: 0, last_used: None, revoked_at: None, expires_at: None, client_id: None,
         });

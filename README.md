@@ -328,6 +328,10 @@ home screen › Install**. After that **rahmen** appears in the share menu of Go
 gallery; shared pictures land in the library with the passkey's name, and the app says when a
 picture was there already.
 
+**iPhone**: Safari offers no share target for web apps, so an Apple Shortcut sends the picture
+instead. **Settings › Access › Share from iPhone** makes a key that can only add pictures and shows
+the address to post to; the steps are in [docs/iphone-shortcut.md](docs/iphone-shortcut.md).
+
 ## Building
 
 ```sh
@@ -394,6 +398,8 @@ nach der Einstellung **Einstellungen › Language / Sprache**.
 5. Von unterwegs und „Teilen → rahmen“ unter Android: Tailscale Funnel auf dem Pi (siehe oben), zu
    Hause unter **Einstellungen › Zugang** einen Code holen, am Handy damit einen Passkey anlegen und
    die Web-App installieren.
+   iPhone: **Einstellungen › Zugang › Vom iPhone teilen** und ein Kurzbefehl, siehe
+   [docs/iphone-shortcut.md](docs/iphone-shortcut.md).
 
 Updates: **Einstellungen › Version und Updates** oder `sudo rahmen update`. Passwort vergessen:
 `sudo rahmen set-password`. Viele Bilder auf einmal: `sudo -u rahmen rahmen import <ordner>`.

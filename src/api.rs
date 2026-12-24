@@ -287,8 +287,10 @@ pub async fn photo(State(st): State<Shared>, Path(id): Path<i64>) -> R {
     Ok(Json(v).into_response())
 }
 
-pub async fn upload(State(st): State<Shared>, who: Option<axum::Extension<crate::auth::Who>>, mut mp: Multipart) -> R {
-    let (added, existing, errors) = receive(&st, &mut mp, who.map(|w| w.0 .0)).await?;
+pub async fn upload(State(st): State<Shared>, who: Option<axum::Extension<crate::auth::Who>>, actor: Option<axum::Extension<crate::tokens::Actor>>, mut mp: Multipart) -> R {
+    // the passkey's name, or the token's ("Kim's iPhone" for the share Shortcut)
+    let who = who.map(|w| w.0 .0).or_else(|| actor.and_then(|a| a.0.owner().map(str::to_string)));
+    let (added, existing, errors) = receive(&st, &mut mp, who).await?;
     Ok(Json(json!({ "added": added, "existing": existing, "errors": errors })).into_response())
 }
 

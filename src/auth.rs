@@ -268,6 +268,10 @@ fn bearer(h: &HeaderMap) -> Option<&str> {
 /// device are a person's business. What an agent may know or change of those are operations
 /// that leave the secrets out (`ops.rs`).
 fn token_may(scope: crate::tokens::Scope, method: &axum::http::Method, path: &str) -> bool {
+    // an upload key (a phone's share sheet) adds pictures and reaches nothing else
+    if scope == crate::tokens::Scope::Upload {
+        return method == axum::http::Method::POST && path == "/api/photos";
+    }
     if path == "/api/op" || path.starts_with("/api/op/") || path == "/api/tiles" || path.starts_with("/api/tiles/") || path == "/mcp" {
         return true;
     }

@@ -1,0 +1,66 @@
+# Sharing pictures from an iPhone
+
+Safari offers no share target for web apps, so on an iPhone a Shortcut (the Shortcuts app) sends
+the pictures to rahmen. It uses a key that can only add pictures. The key cannot see pictures,
+settings, tiles or anything else, so a phone that gets lost or synced to iCloud gives nothing away.
+Revoke the key in the web app and it stops working at once.
+
+## 1. Make the key
+
+In the web app, open **Settings › Access** and press **Share from iPhone**. You can first type a
+name such as "Kim's iPhone" into the name field: pictures sent with the key show that name as the
+giver. The key is shown **only once**, together with the address the Shortcut posts to:
+
+- `https://<your-pi>.<tailnet>.ts.net/api/photos` if Tailscale Funnel is set up (works at home and away),
+- otherwise the address of the page, e.g. `http://raspberrypi.fritz.box:8765/api/photos`
+  (home Wi-Fi only).
+
+Copy the key into a note on the iPhone for the next step. Delete the note afterwards.
+
+## 2. Build the Shortcut
+
+In the **Shortcuts** app: **+** (new shortcut), then:
+
+1. Tap **ⓘ** (details) › switch on **Show in Share Sheet**. Under *Receive*, choose **Images** only.
+2. Add **Repeat with Each** and choose **Shortcut Input**. Everything below goes inside the repeat,
+   so several pictures can be shared at once.
+3. Add **Convert Image**: *Repeat Item* to **JPEG** (rahmen does not read the iPhone's HEIC
+   format). Leave *Preserve Metadata* on, so the date the picture was taken is kept.
+4. Add **Get Contents of URL** with the address from step 1. Tap **Show More**:
+   - *Method*: **POST**
+   - *Headers*: add one with the key `Authorization` and the value `Bearer `, a space, then the key.
+   - *Request Body*: **Form**. Add a field of type **File** with the key `file` and the value
+     *Converted Image*.
+5. Optional: add **Show Notification** with *Contents of URL*. The answer is
+   `{"added":[12],…}` for a new picture, or `"existing"` when rahmen has it already.
+
+Name the Shortcut "rahmen". It now shows up in the share sheet of the Photos app.
+
+## 3. Use it
+
+In Photos: select one or more pictures › Share › **rahmen**. The pictures land in the library
+like uploaded ones, with the key's name as the giver.
+
+If it fails:
+
+- **401**: the key is wrong, or it was revoked. Check the space after `Bearer`.
+- **403**: the address is not `/api/photos`, or the method is not POST.
+- **No connection** away from home: the `ts.net` address needs Tailscale Funnel on the server.
+  The home address only works on the home Wi-Fi.
+
+---
+
+## Kurz auf Deutsch
+
+1. Web-App: **Einstellungen › Zugang › Vom iPhone teilen**, vorher gern einen Namen eintragen
+   („Kims iPhone“). Schlüssel und Adresse werden nur einmal gezeigt.
+2. App **Kurzbefehle**: neuer Kurzbefehl, **ⓘ › Im Share-Sheet anzeigen**, Eingabe nur **Bilder**.
+3. **Wiederholen mit jedem** Element der *Kurzbefehleingabe*, darin:
+   - **Bild konvertieren**: *Wiederholungsobjekt* in **JPEG**.
+   - **Inhalte von URL abrufen**: die Adresse, Methode **POST**, Header `Authorization` =
+     `Bearer ` + Schlüssel, Anfragetext **Formular** mit einem Feld vom Typ **Datei**, Schlüssel
+     `file`, Wert *Konvertiertes Bild*.
+4. Kurzbefehl „rahmen“ nennen. In Fotos: Bilder auswählen › Teilen › **rahmen**.
+
+Der Schlüssel kann nur Bilder hinzufügen. Geht das Handy verloren, unter Einstellungen › Zugang
+widerrufen.

@@ -51,7 +51,7 @@ type Res = Result<Out, OpErr>;
 /// Who may call an operation.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Needs {
-    /// Any token.
+    /// Any token but an upload key.
     Any,
     /// Scope `tiles` or `all`.
     Tiles,
@@ -75,7 +75,7 @@ pub struct Op {
 impl Op {
     pub fn allowed(&self, a: &Actor) -> bool {
         match self.needs {
-            Needs::Any => true,
+            Needs::Any => !matches!(a, Actor::Token(t) if t.scope == Scope::Upload),
             Needs::Tiles => a.may_manage(),
             Needs::All => a.all(),
             Needs::Person => a.is_person(),
@@ -311,10 +311,10 @@ pub const ALL: &[Op] = &[
     },
     Op {
         name: "tokens_create",
-        about: "Makes an access token; its secret is in the answer once and cannot be shown again. scope: values (update tiles of its own), tiles (also create and delete them), all (everything except managing access). prefix narrows it to keys starting with it.",
+        about: "Makes an access token; its secret is in the answer once and cannot be shown again. scope: upload (only adds pictures with POST /api/photos, for a phone), values (update tiles of its own), tiles (also create and delete them), all (everything except managing access). prefix narrows it to keys starting with it.",
         needs: Needs::Person,
         reads: false,
-        args: schema!(r#""name": {"type": "string"}, "scope": {"type": "string", "enum": ["values", "tiles", "all"]}, "prefix": {"type": "string"}"#, r#"["name", "scope"]"#),
+        args: schema!(r#""name": {"type": "string"}, "scope": {"type": "string", "enum": ["upload", "values", "tiles", "all"]}, "prefix": {"type": "string"}"#, r#"["name", "scope"]"#),
         run: tokens_create,
     },
     Op {
@@ -687,7 +687,7 @@ fn settings_set(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
 // -- tokens ------------------------------------------------------------------------------
 
 fn tokens_create(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
-    let scope = Scope::parse(text(v, "scope")?).ok_or_else(|| bad("scope: values, tiles or all"))?;
+    let scope = Scope::parse(text(v, "scope")?).ok_or_else(|| bad("scope: upload, values, tiles or all"))?;
     let prefix = v.get("prefix").and_then(Value::as_str).unwrap_or("");
     let (t, secret) = tokens::create(&st.db, text(v, "name")?, scope, prefix).map_err(bad)?;
     let (name, scope) = (&t.name, t.scope.name());
@@ -1138,6 +1138,94 @@ mod through_the_router {
         let r = tool(&st, &agent, "panels_configure", json!({ "id": "e1002_ddeeff", "mode": "mirror" })).await;
         assert!(r["content"][0]["text"].as_str().unwrap().contains("\"desk\""));
         assert_eq!(send(&st, "GET", "/api/v1/device/e1002_ddeeff/frame", &[("authorization", &auth)], String::new()).await.0, 204);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The iPhone Shortcut's key: it adds pictures, named after the phone, and reaches nothing else.
+    #[tokio::test]
+    async fn an_upload_key_only_adds_pictures() {
+        let (st, dir) = state();
+        let (_, key) = tokens::create(&st.db, "Kim's iPhone", Scope::Upload, "").unwrap();
+        let mut jpg = vec![];
+        image::RgbImage::from_fn(640, 360, |x, y| image::Rgb([(x / 3) as u8, (y / 2) as u8, 90])).write_to(&mut std::io::Cursor::new(&mut jpg), image::ImageFormat::Jpeg).unwrap();
+        let boundary = "rahmen-test-boundary";
+        let form = |by: Option<&str>| {
+            let mut b: Vec<u8> = vec![];
+            if let Some(by) = by {
+                b.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"by\"\r\n\r\n{by}\r\n").as_bytes());
+            }
+            b.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"IMG_0001.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n").as_bytes());
+            b.extend(&jpg);
+            b.extend(format!("\r\n--{boundary}--\r\n").as_bytes());
+            b
+        };
+        let post = |body: Vec<u8>| {
+            let st = st.clone();
+            let bearer = format!("Bearer {key}");
+            async move {
+                let mut req = Request::builder()
+                    .method("POST")
+                    .uri("/api/photos")
+                    .header("host", "192.168.1.10:8765")
+                    .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+                    .header("authorization", bearer)
+                    .body(Body::from(body))
+                    .unwrap();
+                req.extensions_mut().insert(ConnectInfo("192.168.1.50:40000".parse::<SocketAddr>().unwrap()));
+                let resp = app(st).oneshot(req).await.unwrap();
+                let code = resp.status().as_u16();
+                (code, serde_json::from_slice::<Value>(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap_or(Value::Null))
+            }
+        };
+        let (code, v) = post(form(None)).await;
+        assert_eq!(code, 200, "{v}");
+        let id = v["added"][0].as_i64().expect("one picture added");
+        assert_eq!(st.db.photo(id).unwrap().added_by.as_deref(), Some("Kim's iPhone"));
+        // the same picture again is no new one
+        let (code, v) = post(form(None)).await;
+        assert_eq!((code, v["existing"][0].as_i64()), (200, Some(id)));
+
+        let picture = format!("/photos/{id}/image");
+        for (method, path) in [
+            ("GET", "/api/photos"),
+            ("GET", picture.as_str()),
+            ("GET", "/api/battery"),
+            ("GET", "/api/tiles"),
+            ("PUT", "/api/tiles/x.y"),
+            ("POST", "/api/op/photos_list"),
+            ("POST", "/api/op/tiles_list"),
+            ("POST", "/mcp"),
+            ("DELETE", "/api/photos/1"),
+            ("GET", "/api/settings"),
+        ] {
+            assert_eq!(call(&st, method, path, &key, json!({})).await.0, 403, "{method} {path}");
+        }
+        // and should a route ever let it through, no operation runs for it
+        let actor = Actor::Token(tokens::check(&st.db, &key).unwrap());
+        assert!(ALL.iter().all(|op| !op.allowed(&actor)), "an operation admits an upload key");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// OAuth never hands out an upload key, even when asked for one.
+    #[tokio::test]
+    async fn oauth_never_issues_an_upload_key() {
+        let (st, dir) = state();
+        let session = "test-session";
+        let hash: String = Sha256::digest(session.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+        st.db.conn().execute("INSERT INTO sessions(token_hash, via, created_at, last_seen) VALUES(?,'password',?,?)", rusqlite::params![hash, now(), now()]).unwrap();
+        let cookie = format!("{}={session}", crate::auth::COOKIE);
+        let (_, v) = call(&st, "POST", "/oauth/register", "", json!({ "client_name": "Phone app", "redirect_uris": ["http://localhost/callback"] })).await;
+        let client = v["client_id"].as_str().unwrap().to_string();
+        let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(b"a-verifier-that-is-long-enough-to-be-a-pkce-verifier-0123456789"));
+        let ask = format!("/oauth/authorize?response_type=code&client_id={client}&redirect_uri=http%3A%2F%2Flocalhost%3A5555%2Fcallback&state=xyz&code_challenge={challenge}&code_challenge_method=S256&scope=upload&resource=http%3A%2F%2F192.168.1.10%3A8765%2Fmcp");
+        let (code, _, body) = send(&st, "GET", &ask, &[("cookie", &cookie)], String::new()).await;
+        let html = String::from_utf8(body).unwrap();
+        assert_eq!(code, 200);
+        assert!(!html.contains("value=\"upload\""), "the page offers no upload key");
+        let id = html.split("name=\"id\" value=\"").nth(1).unwrap().split('"').next().unwrap().to_string();
+        let form = [("content-type", "application/x-www-form-urlencoded"), ("origin", "http://192.168.1.10:8765"), ("cookie", cookie.as_str())];
+        assert_eq!(send(&st, "POST", "/oauth/authorize", &form, format!("id={id}&decision=allow&scope=upload")).await.0, 400);
+        assert!(tokens::list(&st.db).is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 
