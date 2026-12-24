@@ -1,0 +1,6 @@
+/target
+/.embuild
+/out
+/sdkconfig
+/sdkconfig.old
+local.cfg

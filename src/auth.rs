@@ -91,7 +91,7 @@ pub(crate) fn is_tailnet(ip: IpAddr) -> bool {
     }
 }
 
-fn private(ip: IpAddr) -> bool {
+pub(crate) fn private(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v) => {
             let o = v.octets();

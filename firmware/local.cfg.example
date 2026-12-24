@@ -1,0 +1,10 @@
+# Optional, for working on the firmware: copy to local.cfg (not in Git) and fill in.
+# A panel built with these joins that Wi-Fi without its setup. Read when the firmware is built.
+# One `key = value` per line, no quotes. Release builds have none of this.
+
+# The Wi-Fi the panel joins (2.4 GHz; the ESP32-S3 has no 5 GHz).
+wifi_ssid =
+wifi_password =
+
+# Where rahmen runs, as seen from the panel. No trailing slash. Empty: the panel looks for it.
+server_url =

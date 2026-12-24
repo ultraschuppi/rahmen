@@ -151,16 +151,30 @@ need Tizen Studio or any developer tools.
 6. Under **Settings › Frame**, switch on the **test pattern** and check that the arrow on the wall
    points up. If not, change the orientation.
 
-### A small second panel: reTerminal E1002 (experimental)
+### A small panel: reTerminal E1002
 
-rahmen can also feed a Seeed reTerminal E1002 (7.3" Spectra 6, 800×480) that runs the tafel
-firmware. There is no certificate and no app to sign: the panel opens its own Wi-Fi access point
-on first start, you enter your Wi-Fi and the address of this server (`http://raspberrypi.fritz.box:8765`)
-on its setup page, and the web app shows “A frame is calling in” → **Connect**.
+rahmen can also feed a Seeed reTerminal E1002 (7.3" Spectra 6, 800×480, battery), next to the
+frame or on its own. It runs rahmen's own firmware ([`firmware/`](firmware/README.md)); there
+is no certificate and no app to sign.
 
-It follows the same schedule as the frame and shows the same photo, cut to its shape, without
-the information column, until you give it pages of its own (next section). The firmware is not
-published yet; this is a first step.
+1. Open the [installer](https://ultraschuppi.github.io/rahmen/) in Chrome or Edge on a
+   computer (the web app links to it under **Settings › Frame**), plug the panel in by USB and
+   press **Install**.
+2. The page then asks for your Wi-Fi. The panel joins it and finds the server on your network
+   by itself.
+3. The web app shows “A frame is calling in” → **Connect**. The panel shows a code that leads
+   there.
+
+Without a computer, a panel that already has the firmware opens its own Wi-Fi `rahmen-setup`
+and shows a code to scan; a page there asks for your Wi-Fi. If the panel cannot find the
+server (some networks keep devices apart), enter the address on that page
+(`http://raspberrypi.fritz.box:8765`). Hold a white button while pressing the green one to get
+back to the setup.
+
+The panel follows the same schedule as the frame and shows the same photo, cut to its shape,
+without the information column, until you give it pages of its own (next section). A server
+installed from a release fetches the firmware that belongs to its version and updates its
+panels over Wi-Fi when they wake.
 
 ### Pages of its own, tiles, scripts and assistants
 
@@ -347,9 +361,10 @@ nach der Einstellung **Einstellungen › Language / Sprache**.
    installiert die App und meldet sich; in der Web-App **Verbinden** tippen.
 4. Unter **Einstellungen › Rahmen** mit dem Testbild die Ausrichtung prüfen.
 
-   Versuchsweise geht auch ein Seeed reTerminal E1002 (800×480) mit der tafel-Firmware als zweites,
-   kleines Panel: auf seiner Einrichtungsseite WLAN und die Adresse dieses Servers eintragen, in der
-   Web-App **Verbinden** tippen. Es zeigt dieselben Bilder im selben Takt, ohne die Info-Spalte.
+   Auch ein Seeed reTerminal E1002 (800×480) geht als kleines Panel, neben dem Rahmen oder allein:
+   den [Installer](https://ultraschuppi.github.io/rahmen/) in Chrome oder Edge öffnen, das Panel per
+   USB anstecken, **Installieren** drücken und das WLAN eingeben. Das Panel findet den Server selbst;
+   in der Web-App **Verbinden** tippen. Es zeigt dieselben Bilder im selben Takt, ohne die Info-Spalte.
    Unter **Einstellungen › Rahmen › Seiten und Zeitplan** bekommt es eigene Seiten: Kacheln (Zahl,
    Liste, Status, Text) oder ein Foto, jeweils zu eigenen Zeiten. Kacheln füllt ihr unter
    **Infos › Kacheln** oder lasst sie von einem Skript oder KI-Assistenten füllen: Zugangs-Token

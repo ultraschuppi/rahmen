@@ -1,0 +1,96 @@
+# Firmware for small panels
+
+What runs on a small e-paper panel that shows what a rahmen server sends. So far one board is
+supported: the **Seeed reTerminal E1002** (ESP32-S3, 7.3" Spectra 6, 800×480, battery).
+
+The device stays simple: it wakes, asks the server for its picture, paints it if it changed, and
+sleeps for as long as the server said. Everything that decides what is shown lives on the server.
+
+Most people never build this: the [web installer](https://ultraschuppi.github.io/rahmen/) puts a
+released firmware on a panel, and a rahmen server keeps its panels up to date over Wi-Fi.
+
+## How a panel gets going
+
+1. **Firmware.** The web installer flashes it over USB (Chrome or Edge on a computer).
+2. **Wi-Fi.** Right after flashing, the installer page asks for the Wi-Fi and sends it over the
+   cable ([Improv](https://www.improv-wifi.com/serial/), `src/improv.rs`). Without a computer:
+   a panel that has no Wi-Fi to join opens its own, `rahmen-setup`, and shows its password and a
+   code to scan; a page opens there that asks for the Wi-Fi (`src/setup.rs`).
+3. **Server.** The panel shouts `rahmen?` into the network and takes the server that answers
+   (`src/find.rs`, the server's `src/discover.rs`). An address can be typed on the setup page
+   instead, for networks where that does not get through. If the server later stops answering
+   at its address, the panel looks for it again.
+4. **Connect.** The panel announces itself and shows a code that leads to the server's web app,
+   where somebody presses *Connect* (Settings › Frame). From then on it has a token of its own.
+
+## How panel and server talk
+
+```
+POST /api/v1/device/discover
+{"device_id": "e1002_<last six of the MAC>", "mac": "…", "kind": "seeed_e1002", "name": "…", "fw_version": "<build>"}
+```
+
+Answers `{"registered": true, "device_token": "…"}` once somebody connected the panel. Until
+then the panel asks again every minute (after half an hour: every half hour).
+
+```
+GET /api/v1/device/<device_id>/frame?battery_mv=<mV>&fw=<build>
+Authorization: Bearer <device_token>
+If-None-Match: "<fingerprint of the picture the panel shows>"
+```
+
+- `200`: the body is the raw frame, for this board 192 000 bytes: 4 bits per pixel, two pixels
+  per byte, left pixel in the high nibble, rows top to bottom, values are the panel's ink codes
+  (0 black, 1 white, 2 yellow, 3 red, 5 blue, 6 green). `ETag` is its fingerprint.
+- `304`: the panel already shows this picture and must not refresh (a refresh flickers for 20–30 s).
+- `204`: the server has no picture yet. `401`: the server does not know the token (any more);
+  the panel forgets it and announces itself again.
+- `X-Sleep-Seconds`: how long to sleep before asking again.
+- `X-Firmware: <build>`: the server holds a newer firmware. The panel fetches it from
+  `GET /api/v1/device/<device_id>/firmware` into its other firmware slot and restarts into it.
+  A firmware that does not reach the server after its first start is rolled back by the
+  bootloader and not tried again.
+
+## Build
+
+Needs the ESP Rust toolchain ([espup](https://github.com/esp-rs/espup)) and
+[espflash](https://github.com/esp-rs/espflash).
+
+```sh
+./build.sh seeed_e1002              # Linux, macOS; writes out/
+```
+```powershell
+.\build.ps1                         # Windows; -Flash also flashes over USB (-Port COM5)
+```
+
+`out/rahmen-firmware-<board>.bin` is the application. Copy it to `firmware/<board>.bin` in a
+server's data folder and that server offers it to its panels. `…-full.bin` contains bootloader
+and partition table as well, for a first install (`espflash write-bin 0x0 …` or the web installer).
+
+Every build has a name such as `0.6.1-b1766500000`: rahmen's version and a build number. A
+server offers its image only to panels with a lower number.
+
+`local.cfg` (see `local.cfg.example`, not in Git) can give a development build a Wi-Fi to join
+without setup. The log is on the USB serial line at 115200 baud (`espflash monitor`).
+
+To try the web installer with a local build: copy `installer/index.html`, `out/<board>.json` and
+`out/…-full.bin` into one folder and serve it on `localhost` (browsers allow USB access only
+there or with https).
+
+## Adding a board
+
+Nobody should flash a driver that never painted a real panel, so a board is added by someone
+who has one on the desk.
+
+1. **Server**: an entry in `src/panels.rs` (size, inks, battery curve, `kind`).
+2. **Display**: if the panel type is new, a driver in `src/display/` with the same functions as
+   `spectra6_7in3.rs` (`init`, `start_frame`, `write`, `refresh`, `show`, `sleep`) and the
+   constants `WIDTH`, `HEIGHT`, `ROW_BYTES`, `Ink`.
+3. **Board**: a module in `src/board/` like `seeed_e1002.rs` (pins, battery measurement, the
+   button that wakes it, `KIND` as on the server), a cargo feature of the same name in
+   `Cargo.toml`, and two lines in `src/board/mod.rs`.
+4. **Builds**: the board in the `matrix` of `.github/workflows/firmware.yml` and
+   `release.yml`, and an `<option>` in `installer/index.html`.
+
+The texts the panel draws itself (`src/text.rs`) assume 800×480; another size needs a look there.
+The partition table (`partitions.csv`) assumes 8 MB of flash or more.
