@@ -245,7 +245,8 @@ pub fn draw(w: u32, h: u32, title: &str, slots: &[Slot], footer: &str, now: i64,
     let (wi, hi) = (w as i32, h as i32);
 
     let mut top = 16;
-    let newest = slots.iter().filter_map(|s| s.tile).map(|t| t.changed).max();
+    // when something was last delivered; the server's own tiles are simply today's
+    let newest = slots.iter().filter_map(|s| s.tile).filter(|t| !t.built_in()).map(|t| t.changed).max();
     if !title.is_empty() || newest.is_some() {
         pen.text_fit(true, 38.0, M as f32, 50.0, (wi - 2 * M - 220) as f32, BLACK, title);
         if let Some(at) = newest {
