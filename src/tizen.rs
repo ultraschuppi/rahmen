@@ -350,7 +350,8 @@ pub fn package(files: &[(String, Vec<u8>)], author: &Signer, distributor: &Signe
     let mut all = dist_files;
     all.push(("signature1.xml".to_string(), dist_xml.into_bytes()));
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let opt = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    // Made on Unix whatever the host (zip 9 says DOS on Windows), as zip 2 wrote it.
+    let opt = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).system(zip::System::Unix);
     for (name, data) in &all {
         zip.start_file(name.as_str(), opt)?;
         zip.write_all(data)?;
@@ -544,7 +545,7 @@ mod tests {
         assert!(xml.contains("version=\"0.1.42\"") && xml.starts_with("<?xml version=\"1.0\""));
         let wgt = package(&files, &s, &s).unwrap();
         let mut z = zip::ZipArchive::new(std::io::Cursor::new(wgt)).unwrap();
-        let names: Vec<String> = (0..z.len()).map(|i| z.by_index(i).unwrap().name().to_string()).collect();
+        let names: Vec<String> = (0..z.len()).map(|i| z.by_index(i).unwrap().name().unwrap().to_string()).collect();
         assert_eq!(names.first().unwrap(), "author-signature.xml");
         assert_eq!(names.last().unwrap(), "signature1.xml");
         assert_eq!(names.len(), files.len() + 2);
@@ -562,6 +563,60 @@ mod tests {
         assert_eq!(back.key, s.key);
         assert_eq!(back.certs, s.certs);
         assert!(Signer::from_p12(&pfx.to_der(), "falsch").is_err());
+    }
+
+    /// A signer from a fixed seed, so a package can be compared byte for byte across versions.
+    fn fixed_signer() -> Signer {
+        struct Det(u64);
+        impl rsa::rand_core::RngCore for Det {
+            fn next_u32(&mut self) -> u32 {
+                self.next_u64() as u32
+            }
+            fn next_u64(&mut self) -> u64 {
+                self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let mut x = self.0;
+                x ^= x >> 33;
+                x = x.wrapping_mul(0xff51afd7ed558ccd);
+                x ^ (x >> 33)
+            }
+            fn fill_bytes(&mut self, d: &mut [u8]) {
+                for c in d.chunks_mut(8) {
+                    let v = self.next_u64().to_le_bytes();
+                    c.copy_from_slice(&v[..c.len()]);
+                }
+            }
+            fn try_fill_bytes(&mut self, d: &mut [u8]) -> Result<(), rsa::rand_core::Error> {
+                self.fill_bytes(d);
+                Ok(())
+            }
+        }
+        impl rsa::rand_core::CryptoRng for Det {}
+        let key = RsaPrivateKey::new(&mut Det(42), 2048).unwrap();
+        let mut cert = b"fixed-cert:".to_vec();
+        cert.extend_from_slice(key.to_public_key().to_pkcs1_der().unwrap().as_bytes());
+        Signer { key: B64.encode(key.to_pkcs8_der().unwrap().as_bytes()), certs: vec![B64.encode(&cert)] }
+    }
+
+    /// The whole .wgt, bytes included, stays the same for the same app, keys and server.
+    #[test]
+    fn package_bytes_unchanged() {
+        use sha2::Digest;
+        let s = fixed_signer();
+        let wgt = package(&app_files("http://10.0.0.2:8765", "0.1.42"), &s, &s).unwrap();
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(wgt.clone())).unwrap();
+        let mut entries = sha2::Sha256::new();
+        for i in 0..z.len() {
+            let mut f = z.by_index(i).unwrap();
+            let mut b = Vec::new();
+            std::io::Read::read_to_end(&mut f, &mut b).unwrap();
+            entries.update(f.name().unwrap().as_bytes());
+            entries.update((b.len() as u64).to_le_bytes());
+            entries.update(&b);
+        }
+        // Measured with zip 2.6.1 (miniz_oxide); a change here needs a check on a real frame.
+        assert_eq!(hex(&entries.finalize()), "e874d793d6a7fee708feee5f4bba3ac6ffbcbaafaf8c531a6c325f7eff5efdfd", "contents");
+        assert_eq!(hex(&sha2::Sha256::digest(&wgt)), "eaa93008df2cb302be85156c5973448e3e72ea473a4bce3bfbae76951258aabc", "zip bytes");
     }
 
     /// Reads a .p12 made elsewhere (e.g. `openssl pkcs12 -export`, PBES2/AES):
@@ -588,7 +643,7 @@ mod tests {
             let mut f = z.by_index(i).unwrap();
             let mut b = Vec::new();
             std::io::Read::read_to_end(&mut f, &mut b).unwrap();
-            files.push((f.name().to_string(), b));
+            files.push((f.name().unwrap().to_string(), b));
         }
         files.sort_by(|a, b| a.0.cmp(&b.0));
         let get = |n: &str| String::from_utf8(files.iter().find(|f| f.0 == n).unwrap().1.clone()).unwrap();
