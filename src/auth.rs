@@ -579,10 +579,10 @@ fn verify_sig(alg: i64, spki: &[u8], msg: &[u8], sig: &[u8]) -> bool {
         -257 => {
             use rsa::pkcs8::DecodePublicKey;
             use rsa::signature::Verifier;
-            let (Ok(k), Ok(s)) = (rsa::RsaPublicKey::from_public_key_der(spki), rsa::pkcs1v15::Signature::try_from(sig)) else {
+            let (Ok(k), Ok(s)) = (rsa::PublicKey::from_public_key_der(spki), rsa::pkcs1v15::Signature::try_from(sig)) else {
                 return false;
             };
-            rsa::pkcs1v15::VerifyingKey::<Sha256>::new(k).verify(msg, &s).is_ok()
+            rsa::pkcs1v15::VerifyingKey::<rsa::sha2::Sha256>::new(k).verify(msg, &s).is_ok()
         }
         _ => false,
     }
@@ -596,7 +596,7 @@ fn key_parses(alg: i64, spki: &[u8]) -> bool {
         }
         -257 => {
             use rsa::pkcs8::DecodePublicKey;
-            rsa::RsaPublicKey::from_public_key_der(spki).is_ok()
+            rsa::PublicKey::from_public_key_der(spki).is_ok()
         }
         _ => false,
     }

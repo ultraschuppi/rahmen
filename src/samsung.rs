@@ -11,9 +11,9 @@
 
 use anyhow::{anyhow, bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
-use rsa::{pkcs1v15::SigningKey, pkcs8::EncodePrivateKey, pkcs8::EncodePublicKey, signature::{SignatureEncoding, Signer as _}, RsaPrivateKey};
+use rsa::{pkcs1v15::SigningKey, pkcs8::EncodePrivateKey, pkcs8::EncodePublicKey, signature::{SignatureEncoding, Signer as _}, PrivateKey};
 use serde_json::Value;
-use sha2::Sha512;
+use rsa::sha2::Sha512;
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::sync::{Arc, Mutex};
@@ -60,7 +60,7 @@ fn rdn(oid: &[u8], tag: u8, value: &str) -> Vec<u8> {
 
 /// A PKCS#10 request (PEM), SHA512withRSA like Samsung's own tool. With `duids` it gets the
 /// distributor subjectAltName: URN:tizen:packageid= and one URN:tizen:deviceid=… per frame.
-pub fn csr(key: &RsaPrivateKey, cn: &str, email: Option<&str>, duids: Option<&[String]>) -> Result<String> {
+pub fn csr(key: &PrivateKey, cn: &str, email: Option<&str>, duids: Option<&[String]>) -> Result<String> {
     let mut name = vec![rdn(OID_CN, 0x0C, cn)];
     if let Some(e) = email {
         name.push(rdn(OID_EMAIL, 0x16, e));
@@ -185,16 +185,16 @@ fn post_form(path: &str, fields: &[(&str, &str)], csr: (&str, &str)) -> Result<S
 }
 
 pub struct Keys {
-    pub author: RsaPrivateKey,
-    pub distributor: RsaPrivateKey,
+    pub author: PrivateKey,
+    pub distributor: PrivateKey,
 }
 
 pub fn new_keys() -> Result<Keys> {
-    let mut rng = argon2::password_hash::rand_core::OsRng;
-    Ok(Keys { author: RsaPrivateKey::new(&mut rng, 2048)?, distributor: RsaPrivateKey::new(&mut rng, 2048)? })
+    let mut rng = getrandom::SysRng;
+    Ok(Keys { author: PrivateKey::new(&mut rng, 2048)?, distributor: PrivateKey::new(&mut rng, 2048)? })
 }
 
-fn signer(key: &RsaPrivateKey, issued: &str, ca: &[u8]) -> Result<Signer> {
+fn signer(key: &PrivateKey, issued: &str, ca: &[u8]) -> Result<Signer> {
     let mut certs = pem_certs(issued);
     if certs.is_empty() {
         let start = issued.chars().take(200).collect::<String>();

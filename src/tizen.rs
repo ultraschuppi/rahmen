@@ -15,10 +15,12 @@ use rsa::{
     pkcs1v15::SigningKey,
     pkcs8::DecodePrivateKey,
     signature::{SignatureEncoding, Signer as _},
-    RsaPrivateKey,
+    PrivateKey,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+// the hash rsa 0.10 signs with; the XML digests stay on sha2 0.10
+use rsa::sha2::Sha512 as SignSha512;
 use sha2::{Digest, Sha256, Sha512};
 use std::io::Write;
 
@@ -58,8 +60,8 @@ pub struct Signer {
 }
 
 impl Signer {
-    fn rsa(&self) -> Result<RsaPrivateKey> {
-        RsaPrivateKey::from_pkcs8_der(&B64.decode(&self.key)?).map_err(|e| anyhow!(tr!("Key unreadable: {e}", "Schlüssel unlesbar: {e}")))
+    fn rsa(&self) -> Result<PrivateKey> {
+        PrivateKey::from_pkcs8_der(&B64.decode(&self.key)?).map_err(|e| anyhow!(tr!("Key unreadable: {e}", "Schlüssel unlesbar: {e}")))
     }
     fn certs_der(&self) -> Vec<Vec<u8>> {
         self.certs.iter().filter_map(|c| B64.decode(c).ok()).collect()
@@ -70,7 +72,7 @@ impl Signer {
 
     /// From a PKCS#8 key and its chain (leaf first, DER).
     pub fn from_parts(key_pkcs8: &[u8], certs: Vec<Vec<u8>>) -> Result<Signer> {
-        let key = RsaPrivateKey::from_pkcs8_der(key_pkcs8).map_err(|e| anyhow!(tr!("Key unreadable: {e}", "Schlüssel unlesbar: {e}")))?;
+        let key = PrivateKey::from_pkcs8_der(key_pkcs8).map_err(|e| anyhow!(tr!("Key unreadable: {e}", "Schlüssel unlesbar: {e}")))?;
         let pubkey = key.to_public_key().to_pkcs1_der().map_err(|e| anyhow!("{e}"))?;
         if !certs.first().is_some_and(|c| contains(c, pubkey.as_bytes())) {
             bail!(tr!("The certificate does not match the key", "Das Zertifikat passt nicht zum Schlüssel"));
@@ -82,7 +84,7 @@ impl Signer {
     pub fn from_p12(der: &[u8], password: &str) -> Result<Signer> {
         let (keys, certs) = p12_contents(der, password)?;
         let key_der = keys.into_iter().next().ok_or_else(|| anyhow!(tr!("No key in the file", "Kein Schlüssel in der Datei")))?;
-        let key = RsaPrivateKey::from_pkcs8_der(&key_der).map_err(|_| anyhow!(tr!("The key is not an RSA key", "Der Schlüssel ist kein RSA-Schlüssel")))?;
+        let key = PrivateKey::from_pkcs8_der(&key_der).map_err(|_| anyhow!(tr!("The key is not an RSA key", "Der Schlüssel ist kein RSA-Schlüssel")))?;
         let pubkey = key.to_public_key().to_pkcs1_der().map_err(|e| anyhow!("{e}"))?;
         let (leaf, rest): (Vec<_>, Vec<_>) = certs.into_iter().partition(|c| contains(c, pubkey.as_bytes()));
         let leaf = leaf.into_iter().next().ok_or_else(|| anyhow!(tr!("No certificate for the key in the file", "Kein Zertifikat zum Schlüssel in der Datei")))?;
@@ -335,7 +337,7 @@ fn assemble(id: &str, si: &str, sig: &[u8], certs: &[Vec<u8>], object: &str) -> 
 
 fn signature(id: &str, role: &str, files: &[(String, Vec<u8>)], s: &Signer) -> Result<String> {
     let (si, object) = signed_info(id, role, files);
-    let sig = SigningKey::<Sha512>::new(s.rsa()?).sign(canonical(&si).as_bytes()).to_vec();
+    let sig = SigningKey::<SignSha512>::new(s.rsa()?).sign(canonical(&si).as_bytes()).to_vec();
     Ok(assemble(id, &si, &sig, &s.certs_der(), &object))
 }
 
@@ -508,7 +510,7 @@ mod tests {
     use rsa::pkcs8::EncodePrivateKey;
 
     fn fake_signer() -> Signer {
-        let key = RsaPrivateKey::new(&mut rand08(), 2048).unwrap();
+        let key = PrivateKey::new(&mut getrandom::SysRng, 2048).unwrap();
         let pk = key.to_public_key().to_pkcs1_der().unwrap();
         let mut cert = b"fake-cert:".to_vec();
         cert.extend_from_slice(pk.as_bytes());
@@ -516,10 +518,6 @@ mod tests {
         cert.extend_from_slice(b"URN:tizen:deviceid=ABCDEF1234");
         cert.push(0x30);
         Signer { key: B64.encode(key.to_pkcs8_der().unwrap().as_bytes()), certs: vec![B64.encode(&cert)] }
-    }
-
-    fn rand08() -> argon2::password_hash::rand_core::OsRng {
-        argon2::password_hash::rand_core::OsRng
     }
 
     #[test]
@@ -642,9 +640,9 @@ mod tests {
             let (si, object) = signed_info(id, role, &signed);
             assert_eq!(assemble(id, &si, &sig, &certs, &object), real, "{file} differs");
             let spki = tbs_fields(&certs[0]).unwrap()[5].2.to_vec();
-            let pk = rsa::RsaPublicKey::from_public_key_der(&spki).unwrap();
+            let pk = rsa::PublicKey::from_public_key_der(&spki).unwrap();
             let s = rsa::pkcs1v15::Signature::try_from(sig.as_slice()).unwrap();
-            VerifyingKey::<Sha512>::new(pk).verify(canonical(&si).as_bytes(), &s).expect("signature");
+            VerifyingKey::<SignSha512>::new(pk).verify(canonical(&si).as_bytes(), &s).expect("signature");
             println!("{file}: identical, signature valid, {}", json!({"duids": duids(&certs[0]), "until": not_after(&certs[0])}));
         }
     }
