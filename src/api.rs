@@ -571,12 +571,10 @@ pub(crate) fn save_settings(st: &Shared, mut s: Settings) -> Result<(), ApiError
     // an older page may still send the old form ("BY" for the region)
     s.migrate();
     let known = st.db.settings().info;
+    // first the stored shape (a pasted address → server and login name), then the passwords:
+    // they only come back for the server they are stored for
+    s.info.untis.kids.iter_mut().for_each(sources::untis::tidy);
     s.info.unmask(&known);
-    for k in &mut s.info.untis.kids {
-        k.server = k.server.trim().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_string();
-        k.school = k.school.trim().to_string();
-        k.user = k.user.trim().to_string();
-    }
     if s.info.untis.kids.iter().any(|k| k.configured() && k.name.trim().is_empty()) {
         return Err(bad(&tr!("Every child needs a name.", "Jedes Kind braucht einen Namen.")));
     }
@@ -727,6 +725,8 @@ pub async fn info_untis_schools(Json(b): Json<NameBody>) -> R {
     let r = blocking(move || sources::untis::search_schools(&b.name)).await?;
     match r {
         Ok(schools) => Ok(Json(json!({ "schools": schools })).into_response()),
+        // the search itself is down: no error, the page shows the way around it under the box
+        Err(e) if e.downcast_ref::<sources::untis::SearchDown>().is_some() => Ok(Json(json!({ "schools": [], "down": e.to_string() })).into_response()),
         Err(e) => Err(bad(&e.to_string())),
     }
 }
@@ -761,6 +761,7 @@ pub async fn info_untis_test(State(st): State<Shared>, Json(b): Json<UntisTestBo
     let r = blocking(move || {
         let sc = Sched::new(&st2.db);
         let mut kid = b.kid;
+        sources::untis::tidy(&mut kid);
         if kid.password == crate::settings::PASSWORD_MASK {
             // only towards the server it is stored for: never to one a caller names
             kid.password = sc

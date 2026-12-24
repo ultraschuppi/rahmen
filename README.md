@@ -253,6 +253,8 @@ All of it is optional and set up in the web app under **Info**:
 - **School (WebUntis)**: one login per child. Timetables, changes and homework. Schools decide what
   students may see; some only release the next school day. If WebUntis has an outage or turns
   connections away (see status.untis.com), the web app says so; your login is fine then, try later.
+  If only the school search is down, paste the address of your school's WebUntis page
+  (`https://example.webuntis.com/WebUntis/?school=example`) into the search box or "WebUntis server".
 
 Public and school holidays come from [OpenHolidays](https://www.openholidaysapi.org) (no key, about
 35 countries with their regions; Settings › Times). Without a connection, Germany falls back to its
@@ -362,6 +364,11 @@ nach der Einstellung **Einstellungen › Language / Sprache**.
 
 Updates: **Einstellungen › Version und Updates** oder `sudo rahmen update`. Passwort vergessen:
 `sudo rahmen set-password`. Viele Bilder auf einmal: `sudo -u rahmen rahmen import <ordner>`.
+
+Schule (WebUntis): unter **Infos › Schule** je Kind die Schule suchen und den Zugang eintragen. Ist
+nur die Schulsuche von Untis ausgefallen, die Adresse der WebUntis-Seite der Schule
+(`https://example.webuntis.com/WebUntis/?school=example`) ins Suchfeld oder bei „WebUntis-Server“
+einfügen.
 
 Webcams: unter **Bilder › ＋ Webcam** die Adresse des Standbilds einer Kamera eintragen (nur Kameras,
 deren Betreiber das erlaubt). Sie kommt dran, wenn keine Bilder da sind, an Urlaubstagen oder im
