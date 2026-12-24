@@ -1345,16 +1345,27 @@ infoPages.kalender = () => infoPage({
   body: ({ s }) => `
     <section class="card">
       ${s.info.calendars.map((c, i) => `<div class="stack" style="gap:6px"><div class="row"><input type="text" data-c="name" data-i="${i}" value="${esc(c.name)}" placeholder="${t('Name (else from the calendar)', 'Name (sonst aus dem Kalender)')}" style="max-width:150px"><input type="url" class="grow" data-c="url" data-i="${i}" value="${esc(c.url)}" placeholder="https://calendar.google.com/calendar/ical/…/basic.ics"><button class="icon" data-cdel="${i}" aria-label="${t('Remove', 'Entfernen')}">✕</button></div>
+        <label class="field small">${t('What it holds', 'Inhalt')}<select data-cw="${i}">
+          <option value="" ${c.waste == null ? 'selected' : ''}>${t('Recognize by itself', 'Selbst erkennen')}</option>
+          <option value="no" ${c.waste === false ? 'selected' : ''}>${t('Appointments', 'Termine')}</option>
+          <option value="yes" ${c.waste === true ? 'selected' : ''}>${t('Waste collection (weather tile)', 'Abfuhrtermine (Wetterkachel)')}</option></select></label>
         <label class="switch small"><span>${t('Multi-day events under “The next days”', 'Mehrtägige Termine unter „Die nächsten Tage“')}<br><span class="muted">${t('such as business trips or school trips, so nobody forgets them', 'etwa Dienstreisen oder Klassenfahrten, damit sie niemand vergisst')}</span></span><input type="checkbox" data-cm="${i}" ${c.multiday !== false ? 'checked' : ''}></label>
         <div class="row"><button data-ctest="${i}">${t('Test connection', 'Verbindung testen')}</button><span class="small muted grow" id="ctest${i}"></span></div></div>`).join('')}
       <button id="cadd">${t('＋ Calendar', '＋ Kalender')}</button>
       <p class="small muted">${t('Google Calendar: the calendar’s settings › “Integrate calendar” › copy the <b>secret address in iCal format</b>. The address is secret like a password and stays on this server.', 'Google Kalender: Einstellungen des Kalenders › „Kalender integrieren“ › <b>Privatadresse im iCal-Format</b> kopieren. Die Adresse ist geheim wie ein Passwort und bleibt auf diesem Server.')}</p>
     </section>
-    <section class="card"><h2>${t('Waste collection calendar by address', 'Abfuhrkalender nach Adresse')}</h2>
-      <div class="row"><select id="wprov"></select><select id="wtown"><option value="">${t('Town …', 'Ort …')}</option></select></div>
-      <div class="row"><select id="wstreet" class="grow" disabled><option value="">${t('Street …', 'Straße …')}</option></select><input type="text" id="wnr" placeholder="${t('No.', 'Nr.')}" style="max-width:80px"><button id="wgo" disabled>${t('Search', 'Suchen')}</button></div>
+    <section class="card"><h2>${t('Waste collection calendar', 'Abfuhrkalender')}</h2>
+      <label class="field">${t('Collection service', 'Abfuhrdienst')}<select id="wprov"></select></label>
+      <div id="wlink" class="stack" style="gap:6px">
+        <div class="row"><input type="url" id="wurl" class="grow" placeholder="https://…/abfuhrkalender.ics"><button id="wadd">${t('Add', 'Eintragen')}</button></div>
+        <p class="small muted">${t('Most collection services offer their dates for your address as a calendar subscription (iCal, ICS or “subscribe”) on their website or app. Copy that link here.', 'Die meisten Abfuhrdienste bieten ihre Termine für die eigene Adresse als Kalender-Abo an (iCal, ICS oder „abonnieren“), auf ihrer Website oder in ihrer App. Diesen Link hier einfügen.')}</p>
+      </div>
+      <div id="wsearch" class="stack" style="gap:6px" hidden>
+        <div class="row"><select id="wtown" class="grow"><option value="">${t('Town …', 'Ort …')}</option></select></div>
+        <div class="row"><select id="wstreet" class="grow" disabled><option value="">${t('Street …', 'Straße …')}</option></select><input type="text" id="wnr" placeholder="${t('No.', 'Nr.')}" style="max-width:80px"><button id="wgo" disabled>${t('Search', 'Suchen')}</button></div>
+        <span class="small muted" id="whint"></span>
+      </div>
       <span class="small muted" id="wout"></span>
-      <p class="small muted">${t('For districts that offer their collection dates as a calendar subscription per address.', 'Für Landkreise, die ihre Abfuhrtermine als Kalender-Abo je Adresse anbieten.')}</p>
     </section>`,
   wire: (ctx) => {
     const info = ctx.s.info;
@@ -1369,36 +1380,69 @@ infoPages.kalender = () => infoPage({
       try { const r = await api('/api/info/calendar-test', { method: 'POST', json: { url: c.url } }); out.textContent = r.message; out.style.color = r.ok ? 'var(--green)' : 'var(--red)'; } catch (e) { out.textContent = e.message; out.style.color = 'var(--red)'; }
       b.disabled = false;
     });
-    // provider → town → street + number → iCal link as a new calendar
-    const prov = $('#wprov'), town = $('#wtown'), street = $('#wstreet'), nr = $('#wnr'), go = $('#wgo'), out = $('#wout');
+    $$('[data-cw]').forEach((i) => i.onchange = () => {
+      const c = info.calendars[i.dataset.cw];
+      if (i.value) c.waste = i.value === 'yes'; else delete c.waste;
+      ctx.touch();
+    });
+    // provider → (a pasted link) or town → street (+ number) → iCal link as a new calendar
+    const prov = $('#wprov'), town = $('#wtown'), street = $('#wstreet'), nr = $('#wnr'), go = $('#wgo'), out = $('#wout'), hint = $('#whint');
+    let provs = [];
     const say = (msg, bad) => { out.textContent = msg; out.style.color = bad ? 'var(--red)' : ''; };
-    const fill = (sel, items, first) => { sel.innerHTML = `<option value="">${first}</option>` + items.map((i) => `<option value="${esc(i)}">${esc(i)}</option>`).join(''); };
+    const fill = (sel, items, first) => { sel.innerHTML = `<option value="">${first}</option>` + items.map((i) => `<option value="${esc(i.id)}">${esc(i.label)}</option>`).join(''); };
+    const addCal = (url) => {
+      if (!info.calendars.some((c) => c.url === url)) info.calendars.push({ name: t('Waste collection', 'Abfuhrtermine'), url, multiday: false, waste: true });
+      ctx.redraw();
+      toast(t('Waste collection calendar added. Save at the top, then it will be fetched.', 'Abfuhrkalender eingetragen. Oben speichern, dann wird er geholt.'));
+    };
+    const cur = () => provs.find((x) => x.id === prov.value) || {};
+    // a street to choose, or none (an OpenERZ municipality with a single area)
+    let needStreet = true;
+    const ready = () => { go.disabled = !town.value || (needStreet && !street.value); };
+    const pick = async () => {
+      const p = cur();
+      $('#wlink').hidden = !!p.search; $('#wsearch').hidden = !p.search; nr.hidden = !p.number;
+      street.disabled = true; go.disabled = true; hint.textContent = ''; say('');
+      fill(street, [], t('Street …', 'Straße …'));
+      if (!p.search) return;
+      fill(town, [], t('Town …', 'Ort …'));
+      say(t('Fetching towns …', 'Hole Orte …'));
+      try {
+        const towns = await api('/api/info/waste-towns', { method: 'POST', json: { provider: p.id } });
+        if (prov.value === p.id) { fill(town, towns.items, t('Town …', 'Ort …')); say(''); }
+      } catch (e) { say(e.message, true); }
+    };
     (async () => {
       try {
-        const p = await api('/api/info/waste-providers');
-        prov.innerHTML = p.providers.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('');
-        const towns = await api('/api/info/waste-towns', { method: 'POST', json: { provider: prov.value } });
-        fill(town, towns.items, t('Town …', 'Ort …'));
+        provs = (await api('/api/info/waste-providers')).providers;
+        prov.innerHTML = provs.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('');
+        pick();
       } catch (e) { say(e.message, true); }
     })();
+    prov.onchange = pick;
+    $('#wadd').onclick = () => {
+      const url = $('#wurl').value.trim();
+      if (!/^(https?|webcal):\/\//i.test(url)) { say(t('That is not a link (https://…)', 'Das ist kein Link (https://…)'), true); return; }
+      addCal(url.replace(/^webcal:/i, 'https:'));
+    };
     town.onchange = async () => {
-      street.disabled = true; go.disabled = true; fill(street, [], t('Street …', 'Straße …'));
+      street.disabled = true; go.disabled = true; hint.textContent = ''; needStreet = true; fill(street, [], t('Street …', 'Straße …'));
       if (!town.value) return;
       say(t('Fetching streets …', 'Hole Straßen …'));
       try {
         const r = await api('/api/info/waste-streets', { method: 'POST', json: { provider: prov.value, town: town.value } });
-        fill(street, r.items, t('Street …', 'Straße …')); street.disabled = false; say('');
+        needStreet = r.items.length > 0;
+        fill(street, r.items, needStreet ? t('Street …', 'Straße …') : t('(none needed)', '(nicht nötig)'));
+        street.disabled = !needStreet; hint.textContent = r.hint || ''; say(''); ready();
       } catch (e) { say(e.message, true); }
     };
-    street.onchange = () => { go.disabled = !street.value; };
+    street.onchange = ready;
     go.onclick = async () => {
-      if (!nr.value.trim()) { say(t('House number missing', 'Hausnummer fehlt'), true); return; }
+      if (cur().number && !nr.value.trim()) { say(t('House number missing', 'Hausnummer fehlt'), true); return; }
       go.disabled = true; say(t('Searching …', 'Suche …'));
       try {
         const r = await api('/api/info/waste-feed', { method: 'POST', json: { provider: prov.value, town: town.value, street: street.value, number: nr.value } });
-        if (!info.calendars.some((c) => c.url === r.url)) info.calendars.push({ name: t('Waste collection', 'Abfuhrtermine'), url: r.url, multiday: false });
-        ctx.redraw();
-        toast(t('Waste collection calendar added. Save at the top, then it will be fetched.', 'Abfuhrkalender eingetragen. Oben speichern, dann wird er geholt.'));
+        addCal(r.url);
       } catch (e) { say(e.message, true); go.disabled = false; }
     };
   },

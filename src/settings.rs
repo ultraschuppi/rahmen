@@ -292,11 +292,15 @@ pub struct Calendar {
     pub url: String,
     /// Its multi-day entries (a business trip, a class trip) go to the tile "Die nächsten Tage".
     pub multiday: bool,
+    /// A waste collection calendar (its pickups go to the weather tile): `None` = recognized
+    /// by its name, address or entries, as calendars saved before this field were.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waste: Option<bool>,
 }
 
 impl Default for Calendar {
     fn default() -> Self {
-        Calendar { name: String::new(), url: String::new(), multiday: true }
+        Calendar { name: String::new(), url: String::new(), multiday: true, waste: None }
     }
 }
 
