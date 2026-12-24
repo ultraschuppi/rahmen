@@ -1215,7 +1215,7 @@ pub async fn info_preview(State(st): State<Shared>, Query(q): Query<InfoPreviewQ
         }
         .ok_or_else(|| anyhow::anyhow!(tr!("no picture", "kein Bild")))?;
         let mut d = sc.s.display.clone();
-        d.mount = "landscape".into();
+        d.mount = if layout == Some(info::Layout::Strip) { "portrait_ccw".into() } else { "landscape".into() };
         let sc2 = Sched { db: sc.db, s: Settings { display: d, ..sc.s.clone() }, tz: sc.tz };
         match layout {
             Some(layout) => Ok(sc2.render_slot(&st2.paths, &slot, &photo, layout)?.sim_jpeg),

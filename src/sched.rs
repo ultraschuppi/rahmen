@@ -374,10 +374,12 @@ impl<'a> Sched<'a> {
         let cuts = self.db.cutouts(p.id);
         cuts.iter()
             .find(|c| c.format == format && c.chosen)
-            .or_else(|| cuts.iter().find(|c| c.format == format && c.suitable))
-            // a wide region without its own cutout takes the whole-panel one, centred to its aspect
-            .or_else(|| if format == "wide" { cuts.iter().find(|c| c.format == "full_landscape" && c.chosen) } else { None })
             .map(|c| c.crop)
+            // the portrait crop set in the photo editor
+            .or_else(|| (format == "full_portrait" && p.fit_portrait == "crop").then_some(p.crop_portrait).flatten())
+            .or_else(|| cuts.iter().find(|c| c.format == format && c.suitable).map(|c| c.crop))
+            // a wide region without its own cutout takes the whole-panel one, centred to its aspect
+            .or_else(|| if format == "wide" { cuts.iter().find(|c| c.format == "full_landscape" && c.chosen).map(|c| c.crop) } else { None })
     }
 
     /// The render key for what a slot shows: the photo alone, with the weather on it, or

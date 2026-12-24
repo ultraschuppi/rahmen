@@ -54,7 +54,7 @@ cargo zigbuild --release --target armv7-unknown-linux-musleabihf   # static buil
 
 Example pictures of the info column: `cargo test --release preview_placeholder -- --ignored --nocapture`
 (`RAHMEN_PREVIEW_PHOTO=photo.jpg` for a real photo instead of the gradient; the README pictures are made that way).
-Without a frame: `GET /info-preview?layout=quarter|photo&when=morning|afternoon|evening` renders the
+Without a frame: `GET /info-preview?layout=quarter|strip|photo&when=morning|afternoon|evening` renders the
 info picture with the server's real data.
 
 ## Conventions
