@@ -747,7 +747,7 @@ pub async fn call(st: &Shared, actor: &Actor, name: &str, args: Value) -> Res {
     let op = find(name).ok_or_else(|| missing(format!("there is no operation '{name}'")))?;
     if !op.allowed(actor) {
         return Err(forbidden(match op.needs {
-            Needs::Person => "managing access is only possible signed in to the web app, not with a token",
+            Needs::Person => "this is only possible signed in to the web app, not with a token (access, picture addresses)",
             Needs::All => "this needs a token with scope 'all'",
             _ => "this needs a token with scope 'tiles' or 'all'",
         }));

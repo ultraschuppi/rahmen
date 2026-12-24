@@ -7,6 +7,7 @@ the server answers 304 to the ETag of the last one, and the panel is left alone.
     RAHMEN_PICTURE=http://raspberrypi.fritz.box:8765/picture/<secret>.png python3 rahmen-inky.py
 
 Needs Pimoroni's library: `pip install inky[rpi]` (see github.com/pimoroni/inky).
+Not yet tested on an Inky: please report how it goes (an issue is welcome).
 """
 import io
 import os
@@ -52,8 +53,14 @@ def main():
     img = Image.open(io.BytesIO(data)).convert("RGB")
     if img.size != tuple(display.resolution):
         sys.exit(f"The picture is {img.size[0]}×{img.size[1]}, the panel {display.resolution[0]}×{display.resolution[1]}: choose the matching display when adding the address.")
-    # already dithered to the panel's six inks: the library only maps each colour to its ink
-    display.set_image(img)
+    # Already dithered to the panel's six pure inks. With saturation 1.0 the library's palette is
+    # the pure one, so each colour lands on its own ink and nothing is dithered a second time
+    # (the default 0.5 mixes towards duller colours and dithers again). Untested on hardware.
+    try:
+        display.set_image(img, saturation=1.0)
+    except TypeError:
+        # a panel whose set_image takes no saturation (older or black-and-white Inky)
+        display.set_image(img)
     display.show()
     os.makedirs(os.path.dirname(STATE), exist_ok=True)
     with open(STATE, "w") as f:

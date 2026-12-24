@@ -843,9 +843,12 @@ routes.rahmen = async () => {
   $$('[data-approve]').forEach((b) => b.onclick = async () => { await api(`/api/panels/${b.dataset.approve}/approve`, { method: 'POST' }); toast(t('Connected', 'Verbunden')); routes.rahmen(); });
   // a picture address's secret is shown once, right after it is made
   const showAddress = (box, r) => {
-    const url = r.url || location.origin + r.path;
+    // the server's home address; from outside (Tailscale) this page's own address would not work
+    const away = location.hostname.endsWith('.ts.net');
+    const url = r.url || (away ? r.path : location.origin + r.path);
     box.innerHTML = `<div class="hint stack"><div><b>${t('The address, shown only now:', 'Die Adresse, nur jetzt zu sehen:')}</b></div>
       <div class="code" style="font-size:14px;word-break:break-all;user-select:all">${esc(url)}</div>
+      ${!r.url && away ? `<div class="warn">${t('Put the server’s address at home in front of it, e.g. http://raspberrypi.fritz.box:8765. The address you are using now does not work for it.', 'Davor gehört die Adresse des Servers zu Hause, etwa http://raspberrypi.fritz.box:8765. Die Adresse, über die du gerade hier bist, geht dafür nicht.')}</div>` : ''}
       <button class="piccopy">${t('Copy', 'Kopieren')}</button>
       <div class="small">${t('It works on your home network only. Keep it like a password: whoever has it sees the picture. “New address” makes another and ends this one.', 'Sie gilt nur im WLAN zu Hause. Behandelt sie wie ein Passwort: wer sie hat, sieht das Bild. „Neue Adresse“ macht eine andere und beendet diese.')}</div></div>`;
     $('.piccopy', box).onclick = async () => { try { await navigator.clipboard.writeText(url); toast(t('Copied', 'Kopiert')); } catch { toast(t('Please copy it by hand.', 'Bitte von Hand kopieren.')); } };

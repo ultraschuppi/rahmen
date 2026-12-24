@@ -72,6 +72,7 @@ pub fn renew(db: &Db, id: &str) -> Result<String, String> {
     let d = db.device(id).filter(|d| panels::picture(d.kind.as_deref()).is_some()).ok_or_else(|| format!("there is no picture address '{id}'"))?;
     let secret = random(SECRET_LEN);
     db.conn().execute("UPDATE devices SET token=? WHERE device_id=?", params![hash(&secret), d.device_id]).map_err(|e| e.to_string())?;
+    forget(&d.device_id);
     Ok(secret)
 }
 
@@ -117,6 +118,13 @@ fn remembered(id: &str) -> Option<Answer> {
     LAST.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(id).cloned())
 }
 
+/// Drops what is kept in memory for an address that was removed or got a new secret.
+pub fn forget(id: &str) {
+    if let Some(m) = LAST.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        m.remove(id);
+    }
+}
+
 fn remember(id: &str, a: &Answer) {
     LAST.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(id.to_string(), a.clone());
 }
@@ -150,7 +158,10 @@ pub async fn serve(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<Sock
     let ip = addr.ip().to_string();
     let res = tokio::task::spawn_blocking(move || -> Option<(String, anyhow::Result<Answer>)> {
         let (d, p) = find(&st2.db, &secret)?;
-        let _ = st2.db.conn().execute("UPDATE devices SET last_seen=?, ip=? WHERE device_id=?", params![now(), ip, d.device_id]);
+        // a client polling fast does not write the database each time either
+        if remembered(&d.device_id).is_none_or(|a| now() - a.at >= FRESH) {
+            let _ = st2.db.conn().execute("UPDATE devices SET last_seen=?, ip=? WHERE device_id=?", params![now(), ip, d.device_id]);
+        }
         Some((d.device_id.clone(), answer(&st2, &d, p)))
     })
     .await;
@@ -191,6 +202,10 @@ mod tests {
     use tower::ServiceExt;
 
     async fn call(st: &Shared, method: &str, path: &str, headers: &[(&str, &str)], body: Value) -> (u16, HeaderMap, Vec<u8>) {
+        call_from(st, "192.168.1.50:40000", method, path, headers, body).await
+    }
+
+    async fn call_from(st: &Shared, from: &str, method: &str, path: &str, headers: &[(&str, &str)], body: Value) -> (u16, HeaderMap, Vec<u8>) {
         let mut r = Request::builder().method(method).uri(path).header("content-type", "application/json");
         if !headers.iter().any(|(k, _)| *k == "host") {
             r = r.header("host", "192.168.1.10:8765");
@@ -199,7 +214,7 @@ mod tests {
             r = r.header(*k, *v);
         }
         let mut req = r.body(Body::from(if body.is_null() { String::new() } else { body.to_string() })).unwrap();
-        req.extensions_mut().insert(ConnectInfo("192.168.1.50:40000".parse::<SocketAddr>().unwrap()));
+        req.extensions_mut().insert(ConnectInfo(from.parse::<SocketAddr>().unwrap()));
         let resp = app(st.clone()).oneshot(req).await.unwrap();
         let (status, headers) = (resp.status().as_u16(), resp.headers().clone());
         (status, headers, resp.into_body().collect().await.unwrap().to_bytes().to_vec())
@@ -253,6 +268,9 @@ mod tests {
         // never from outside: through a proxy, or by the tailnet name
         assert_eq!(call(&st, "GET", &url, &[("x-forwarded-for", "203.0.113.9")], Value::Null).await.0, 403);
         assert_eq!(call(&st, "GET", &url, &[("host", "pi.tail1.ts.net")], Value::Null).await.0, 403);
+        assert_eq!(call(&st, "GET", &url, &[("forwarded", "for=203.0.113.9")], Value::Null).await.0, 403);
+        // Tailscale Funnel or another proxy on the server itself: loopback, but forwarded
+        assert_eq!(call_from(&st, "127.0.0.1:50000", "GET", &url, &[("x-forwarded-for", "203.0.113.9")], Value::Null).await.0, 403);
         // and never with a token of the API, whatever its scope
         let (_, tok) = crate::tokens::create(&st.db, "script", crate::tokens::Scope::All, "").unwrap();
         let bearer = format!("Bearer {tok}");
@@ -260,6 +278,7 @@ mod tests {
 
         // a new secret ends the old one
         let fresh = renew(&st.db, &d.device_id).unwrap();
+        assert!(remembered(&d.device_id).is_none(), "a new secret starts from nothing kept");
         assert_eq!(call(&st, "GET", &url, &[], Value::Null).await.0, 404);
         assert_eq!(call(&st, "GET", &path(&fresh), &[], Value::Null).await.0, 200);
         // removing the device ends it too

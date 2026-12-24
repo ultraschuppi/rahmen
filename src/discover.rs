@@ -60,7 +60,8 @@ fn own_address(to: SocketAddr) -> Option<IpAddr> {
 fn reply(st: &crate::AppState, datagram: &[u8], from: SocketAddr, http_port: u16) -> String {
     let plain = answer(http_port);
     let proof = wants_proof(datagram).and_then(|(id, number)| {
-        let token = st.db.device(id).filter(|d| d.approved).and_then(|d| d.token).filter(|t| !t.is_empty())?;
+        // a picture address holds a hash and never asks: no proof for it (#43)
+        let token = st.db.device(id).filter(|d| d.approved && crate::panels::picture(d.kind.as_deref()).is_none()).and_then(|d| d.token).filter(|t| !t.is_empty())?;
         Some(proof(&token, number, own_address(from)?, http_port))
     });
     match proof {
@@ -125,6 +126,18 @@ mod tests {
         assert_ne!(p, proof("token", "0123456789abcdee", ip, 8765));
         assert_ne!(p, proof("token", "0123456789abcdef", "192.168.1.31".parse().unwrap(), 8765));
         assert_ne!(p, proof("token", "0123456789abcdef", ip, 8766));
+    }
+
+    /// A picture address holds a hash and never asks: the server proves nothing for it.
+    #[test]
+    fn a_picture_address_gets_no_proof() {
+        let dir = std::env::temp_dir().join(format!("rahmen-disc-{}", rand::random::<u64>()));
+        let paths = crate::library::Paths::new(&dir).unwrap();
+        let db = crate::db::Db::open(&dir.join("rahmen.db")).unwrap();
+        let st = crate::AppState { db, paths, port: 8765, auth: Default::default() };
+        let (d, _) = crate::picture::add(&st.db, "picture_bw_800x480", "").unwrap();
+        let q = format!("rahmen? {} 0123456789abcdef0123456789abcdef", d.device_id);
+        assert_eq!(reply(&st, q.as_bytes(), "127.0.0.1:5000".parse().unwrap(), 8765), answer(8765));
     }
 
     #[tokio::test]

@@ -22,8 +22,9 @@ stops working at once. **Remove** turns the address off for good.
 - `ETag`: send it back as `If-None-Match` and you get `304 Not Modified` while nothing changed.
   That spares the display a refresh.
 - `X-Sleep-Seconds`: when the picture changes next. Fetching every few minutes is fine too;
-  answers within 30 seconds of each other come from memory.
-- `204` while the library is empty.
+  answers within 30 seconds of each other come from memory, so a photo you just added can take
+  up to 30 seconds to show.
+- `204` while the library is empty: nothing to show yet, keep what is on the display.
 
 It works **on the home network only**, like the frame itself: the picture shows family photos
 and appointments. Keep the address like a password.
@@ -41,7 +42,8 @@ Other sizes: open an issue, ideally if you have the display and can test.
 ## Raspberry Pi with an Inky Impression
 
 `contrib/inky/` has a small Python script and a systemd timer that fetches the picture every
-five minutes and repaints only when it changed.
+five minutes and repaints only when it changed. It has not been tested on an Inky yet; reports
+are welcome.
 
 ```sh
 pip install inky[rpi]                  # Pimoroni's library, see github.com/pimoroni/inky
@@ -84,4 +86,6 @@ display:
       it.image(0, 0, id(rahmen));
 ```
 
-For a six-colour panel use `type: RGB565` and the matching display platform.
+For a six-colour panel use `type: RGB565` and the matching display platform. An 800 × 480
+RGB565 image needs about 768 KB of memory, so the board needs PSRAM (an ESP32-S3 with PSRAM, for
+example). The black-and-white `BINARY` image needs only 48 KB.
