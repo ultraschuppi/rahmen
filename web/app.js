@@ -448,7 +448,7 @@ function webcamSheet() {
 routes.bild = async (id, params) => {
   const p = await api('/api/photos/' + id);
   const st = await api('/api/settings');
-  let portrait = params.get('o') ? params.get('o') === 'portrait' : st.settings.display.mount.startsWith('portrait');
+  let portrait = params.get('o') ? params.get('o') === 'portrait' : st.frame_mount.startsWith('portrait');
   const key = () => (portrait ? 'portrait' : 'landscape');
   const auto = () => p['auto_' + key()];
   let fit = p['fit_' + key()];
@@ -465,7 +465,7 @@ routes.bild = async (id, params) => {
       <div class="chips">
         <button class="chip ${portrait ? 'on' : ''}" data-o="portrait">${t('Portrait', 'Hochkant')}</button>
         <button class="chip ${portrait ? '' : 'on'}" data-o="landscape">${t('Landscape', 'Quer')}</button>
-        <span class="small muted" style="align-self:center">${portrait === st.settings.display.mount.startsWith('portrait') ? t('how your frame hangs', 'so hängt dein Rahmen') : t('in case you turn it', 'falls du ihn mal drehst')}</span>
+        <span class="small muted" style="align-self:center">${portrait === st.frame_mount.startsWith('portrait') ? t('how your frame hangs', 'so hängt dein Rahmen') : t('in case you turn it', 'falls du ihn mal drehst')}</span>
       </div>
       <div class="editor ${effective === 'whole' ? 'whole' : ''}" id="ed"><img id="edimg" src="/photos/${p.id}/image?v=${p.rev}" alt=""><div class="box" id="box"></div></div>
       <div class="chips">
@@ -656,7 +656,7 @@ routes.einstellungen = async () => {
   const [st, data, log] = await Promise.all([api('/api/state'), api('/api/settings'), api('/api/log')]);
   const s = data.settings;
   const panel = st.panel;
-  const mount = (data.mounts.find((m) => m.id === s.display.mount) || {}).label || s.display.mount;
+  const mount = (data.mounts.find((m) => m.id === data.frame_mount) || {}).label || data.frame_mount;
   const day = Date.now() / 1000 - 86400;
   const problems = log.events.filter((e) => e.level === 'error' && e.at > day).length;
   let html = `<h1>${t('Settings', 'Einstellungen')}</h1>`;
@@ -798,15 +798,18 @@ routes.rahmen = async () => {
     html += `<section class="card"><div class="spread"><h2>${esc(d.name || d.device_id)}</h2>${p.battery != null ? `<span class="pill">${batteryIcon(p.battery)} ${Math.round(p.battery)} %${p.charging ? t(' · charging', ' · lädt') : ''}</span>` : ''}</div>
       <div class="small muted">${p.model ? `${esc(p.model)} · ${p.own_pages ? t('shows its own pages', 'zeigt eigene Seiten') : t('shows the photos like the frame, without the information', 'zeigt die Bilder wie der Rahmen, ohne die Informationen')}<br>` : ''}${t('Last checked in', 'Zuletzt gemeldet')} ${d.last_seen ? ago(d.last_seen) : '–'}${d.next_wake ? t(` · next wake-up ${when(d.next_wake)}`, ` · nächstes Aufwachen ${when(d.next_wake)}`) : ''}<br>${esc(d.ip || '')} · ${p.model ? 'Firmware' : 'App'} ${esc(d.fw_version || '?')} · ${esc(d.mac || '')}</div>
       ${p.missed_wake && p.model ? `<div class="warn">${t(`Did not check in at its planned wake-up time ${when(d.next_wake)}.`, `Hat sich zur geplanten Weckzeit ${when(d.next_wake)} nicht gemeldet.`)}</div>` : ''}
+      <label class="field">${t('How it hangs', 'So hängt er')}<select data-mount="${esc(d.device_id)}">${data.mounts.map((m) => `<option value="${m.id}" ${m.id === p.mount ? 'selected' : ''}>${m.label}</option>`).join('')}</select></label>
       <div class="row wrap">${p.model ? `<a class="btn" href="#/panel/${esc(d.device_id)}">${t('Pages and schedule', 'Seiten und Zeitplan')}</a>` : ''}<button data-rename="${esc(d.device_id)}" data-name="${esc(d.name || '')}">${t('Rename', 'Umbenennen')}</button><button class="danger" data-forget="${esc(d.device_id)}">${t('Remove', 'Entfernen')}</button></div></section>`;
   }
   if (!st.panels.length) {
     html += `<div class="hint">${t('No frame connected yet. <a href="#/app">Settings › Frame app</a> tells you what to enter on a Samsung frame. A small panel such as the reTerminal E1002 is set up below. Once a frame calls in, it shows up here to connect.', 'Noch kein Rahmen verbunden. Unter <a href="#/app">Einstellungen › Rahmen-App</a> steht, was in einem Samsung-Rahmen einzutragen ist. Ein kleines Panel wie das reTerminal E1002 wird unten eingerichtet. Meldet sich ein Rahmen, erscheint er hier zum Verbinden.')}</div>`;
   }
-  html += `<section class="card"><h2>${t('Orientation', 'Ausrichtung')}</h2>
-      <label class="field">${t('How the frame hangs', 'So hängt der Rahmen')}<select id="mount">${data.mounts.map((m) => `<option value="${m.id}" ${m.id === s.display.mount ? 'selected' : ''}>${m.label}</option>`).join('')}</select></label>
+  // every connected frame says for itself how it hangs; before one is there, how the first will
+  const hasFrame = st.panels.some((p) => !p.model);
+  html += `<section class="card"><h2>${hasFrame ? t('Test pattern', 'Testbild') : t('Orientation', 'Ausrichtung')}</h2>
+      ${hasFrame ? '' : `<label class="field">${t('How the frame will hang', 'So wird der Rahmen hängen')}<select id="mount">${data.mounts.map((m) => `<option value="${m.id}" ${m.id === s.display.mount ? 'selected' : ''}>${m.label}</option>`).join('')}</select></label>`}
       <label class="switch"><span>${t('Send test pattern', 'Testbild senden')}<br><span class="small muted">${t('The arrow must point up on the wall.', 'Der Pfeil muss an der Wand nach oben zeigen.')}</span></span><input type="checkbox" id="test" ${s.display.test_pattern ? 'checked' : ''}></label>
-      ${s.display.test_pattern ? `<div class="frame ${s.display.mount.startsWith('portrait') ? 'portrait' : 'landscape'}"><img src="/test-pattern?t=${Date.now()}" alt="${t('Test pattern', 'Testbild')}"></div>` : ''}
+      ${s.display.test_pattern ? `<div class="frame ${data.frame_mount.startsWith('portrait') ? 'portrait' : 'landscape'}"><img src="/test-pattern?t=${Date.now()}" alt="${t('Test pattern', 'Testbild')}"></div>` : ''}
     </section>
     <section class="card"><h2>${t('Add a small panel', 'Ein kleines Panel hinzufügen')}</h2>
       <p class="small muted">${t('A small e-paper panel (so far the Seeed reTerminal E1002) gets its firmware and your Wi-Fi from a web page: plug it into a computer by USB and open the installer in Chrome or Edge. The panel then finds this server by itself and shows up here to connect. Later it updates itself from this server.', 'Ein kleines E-Paper-Panel (bisher das Seeed reTerminal E1002) bekommt seine Firmware und euer WLAN von einer Webseite: per USB an einen Computer stecken und den Installer in Chrome oder Edge öffnen. Das Panel findet diesen Server dann selbst und erscheint hier zum Verbinden. Später aktualisiert es sich von diesem Server.')}</p>
@@ -815,8 +818,13 @@ routes.rahmen = async () => {
         : `<p class="small muted">${t('The installer page cannot be reached right now. A panel that already runs the firmware can be set up with a phone: its screen says how.', 'Die Installer-Seite ist gerade nicht erreichbar. Ein Panel, auf dem die Firmware schon läuft, lässt sich mit dem Handy einrichten: auf seinem Bildschirm steht, wie.')}</p>`}
     </section>`;
   view.innerHTML = html;
-  $('#mount').onchange = (e) => { s.display.mount = e.target.value; $('#save').disabled = false; };
-  $('#save').onclick = async () => { try { await api('/api/settings', { method: 'PUT', json: s }); toast(t('Saved. The pictures are being redrawn.', 'Gespeichert. Die Bilder werden neu berechnet.')); routes.rahmen(); } catch (e) { fail(e); } };
+  if ($('#mount')) $('#mount').onchange = (e) => { s.display.mount = e.target.value; $('#save').disabled = false; };
+  else $('#save').remove();
+  $$('[data-mount]').forEach((sel) => sel.onchange = async () => {
+    try { await api(`/api/panels/${sel.dataset.mount}/mount`, { method: 'POST', json: { mount: sel.value } }); toast(t('Saved. It shows at the next wake-up.', 'Gespeichert. Zeigt sich beim nächsten Aufwachen.')); } catch (e) { fail(e); }
+    routes.rahmen();
+  });
+  if ($('#save')) $('#save').onclick = async () => { try { await api('/api/settings', { method: 'PUT', json: s }); toast(t('Saved. The pictures are being redrawn.', 'Gespeichert. Die Bilder werden neu berechnet.')); routes.rahmen(); } catch (e) { fail(e); } };
   $('#test').onchange = async (e) => { s.display.test_pattern = e.target.checked; try { await api('/api/settings', { method: 'PUT', json: s }); } catch (err) { fail(err); } routes.rahmen(); };
   $$('[data-approve]').forEach((b) => b.onclick = async () => { await api(`/api/panels/${b.dataset.approve}/approve`, { method: 'POST' }); toast(t('Connected', 'Verbunden')); routes.rahmen(); });
   $$('[data-forget]').forEach((b) => b.onclick = async () => {

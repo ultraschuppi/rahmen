@@ -1,7 +1,7 @@
 //! Drawing tiles on a small panel: a board of tiles, or a strip of them under a photo.
 //!
 //! One vocabulary for every sender: a tile says what it holds (`tiles.rs`), this file decides how
-//! it looks. Drawn in the six pure ink colours without smoothing, so nothing needs dithering and
+//! it looks. A panel standing upright gets the same tiles in fewer columns. Drawn in the six pure ink colours without smoothing, so nothing needs dithering and
 //! text stays sharp. Nothing here moves with the clock alone: the same tiles give the same
 //! picture, and a panel that wakes to unchanged tiles does not refresh.
 
@@ -265,12 +265,15 @@ pub fn draw(w: u32, h: u32, title: &str, slots: &[Slot], footer: &str, now: i64,
     }
 
     let shown = &slots[..slots.len().min(MAX_BOARD)];
-    let (cols, rows) = match shown.len() {
-        0 => return img,
-        1 => (1, 1),
-        2 => (2, 1),
-        3 | 4 => (2, 2),
-        _ => (3, 2),
+    // upright: one tile per row while they stay readable, then two columns
+    let (cols, rows) = match (shown.len(), w < h) {
+        (0, _) => return img,
+        (1, _) => (1, 1),
+        (n, true) if n <= 4 => (1, n as i32),
+        (_, true) => (2, 3),
+        (2, false) => (2, 1),
+        (3 | 4, false) => (2, 2),
+        (_, false) => (3, 2),
     };
     const GAP: i32 = 20;
     let cell_w = (wi - 2 * M - (cols - 1) * 2 * GAP) / cols;
@@ -290,26 +293,31 @@ pub fn draw(w: u32, h: u32, title: &str, slots: &[Slot], footer: &str, now: i64,
     img
 }
 
-/// Height of the strip `strip` lays over the bottom of a photo.
+/// Height of the strip `strip` lays over the bottom of a wide photo.
 pub const STRIP_H: u32 = 92;
+/// Under an upright photo every tile gets a line of its own, this high.
+const STRIP_LINE: u32 = 50;
 
-/// Up to three tiles in one line on a white band at the bottom of `img`: label and what counts.
-pub fn strip(img: &mut RgbImage, slots: &[Slot], now: i64) {
+/// Up to three tiles on a white band at the bottom of `img`: label and what counts. Side by
+/// side on a wide panel, one per line on an upright one. Returns the band's height.
+pub fn strip(img: &mut RgbImage, slots: &[Slot], now: i64) -> u32 {
     let (w, h) = (img.width() as i32, img.height() as i32);
     let shown = &slots[..slots.len().min(MAX_STRIP)];
     if shown.is_empty() {
-        return;
+        return 0;
     }
+    let lines = w < h;
+    let band = if lines { 14 + STRIP_LINE * shown.len() as u32 } else { STRIP_H };
     let mut pen = Pen::new(img);
-    let top = h - STRIP_H as i32;
-    pen.rect(0, top, w, STRIP_H as i32, WHITE);
+    let top = h - band as i32;
+    pen.rect(0, top, w, band as i32, WHITE);
     pen.rect(0, top, w, 3, BLACK);
     const M: i32 = 20;
     let cell = (w - 2 * M) / shown.len() as i32;
     for (i, slot) in shown.iter().enumerate() {
         let x = M + i as i32 * cell;
         let room = (cell - 24) as f32;
-        if i > 0 {
+        if i > 0 && !lines {
             pen.rect(x - 12, top + 16, 2, STRIP_H as i32 - 30, BLACK);
         }
         let (label, value, color) = match slot.tile {
@@ -332,6 +340,18 @@ pub fn strip(img: &mut RgbImage, slots: &[Slot], now: i64) {
                 (t.label.clone(), value, color)
             }
         };
+        if lines {
+            // the value on the right as large as it fits, the label gets what is left
+            let base = (top + 8 + (i as i32 + 1) * STRIP_LINE as i32 - 14) as f32;
+            let full = (w - 2 * M) as f32;
+            let size = if pen.width(true, 32.0, &value) <= full * 0.6 { 32.0 } else { 24.0 };
+            let value = clip(&pen, true, size, &value, full * 0.6);
+            let vw = pen.width(true, size, &value);
+            pen.text(true, size, (w - M) as f32 - vw, base, color, &value);
+            let label = clip(&pen, false, 22.0, &label, full - vw - 20.0);
+            pen.text(false, 22.0, M as f32, base, BLACK, &label);
+            continue;
+        }
         let label = clip(&pen, false, 20.0, &label, room);
         pen.text(false, 20.0, x as f32, (top + 30) as f32, BLACK, &label);
         // what fits is shown large; longer texts smaller and cut
@@ -342,6 +362,7 @@ pub fn strip(img: &mut RgbImage, slots: &[Slot], now: i64) {
             pen.text(true, 24.0, x as f32, (top + 68) as f32, color, &value);
         }
     }
+    band
 }
 
 #[cfg(test)]
@@ -383,11 +404,13 @@ mod tests {
         ];
         let mut slots: Vec<Slot> = tiles.iter().map(|t| Slot { key: &t.key, tile: Some(t) }).collect();
         slots.push(Slot { key: "not.there.yet", tile: None });
-        for n in 0..=slots.len() {
-            let img = draw(800, 480, "Work", &slots[..n], "Battery 80 %", 2_000, TZ);
-            assert!(pure(&img), "{n} tiles");
-            let ink = img.pixels().filter(|p| p.0 != WHITE).count();
-            assert!(ink > 1_000 && (n == 0 || ink > 4_000), "{n} tiles: {ink}");
+        for (w, h) in [(800, 480), (480, 800)] {
+            for n in 0..=slots.len() {
+                let img = draw(w, h, "Work", &slots[..n], "Battery 80 %", 2_000, TZ);
+                assert!(pure(&img), "{n} tiles");
+                let ink = img.pixels().filter(|p| p.0 != WHITE).count();
+                assert!(ink > 1_000 && (n == 0 || ink > 4_000), "{n} tiles at {w}×{h}: {ink}");
+            }
         }
         // the same tiles give the same picture, whenever it is drawn
         assert_eq!(draw(800, 480, "Work", &slots, "", 2_000, TZ).as_raw(), draw(800, 480, "Work", &slots, "", 9_000, TZ).as_raw());
@@ -397,9 +420,17 @@ mod tests {
     fn strip_covers_only_the_bottom() {
         let t = tile("n", Body::Number { value: 7.0, unit: String::new(), good: Good::None, history: vec![7.0] });
         let mut img = RgbImage::from_pixel(800, 480, Rgb([10, 200, 90]));
-        strip(&mut img, &[Slot { key: "n", tile: Some(&t) }, Slot { key: "missing", tile: None }], 2_000);
+        let two = [Slot { key: "n", tile: Some(&t) }, Slot { key: "missing", tile: None }];
+        assert_eq!(strip(&mut img, &two, 2_000), STRIP_H);
         assert_eq!(img.get_pixel(400, 480 - STRIP_H - 1).0, [10, 200, 90]);
         assert_eq!(img.get_pixel(5, 479).0, WHITE);
+        // upright: a line per tile
+        let mut img = RgbImage::from_pixel(480, 800, Rgb([10, 200, 90]));
+        let band = strip(&mut img, &two, 2_000);
+        assert_eq!(band, 14 + 2 * STRIP_LINE);
+        assert_eq!(img.get_pixel(240, 800 - band - 1).0, [10, 200, 90]);
+        assert_eq!(img.get_pixel(5, 799).0, WHITE);
+        assert_eq!(strip(&mut img, &[], 2_000), 0);
     }
 }
 
@@ -428,9 +459,15 @@ mod examples {
         for n in [1, 2, 4, 6] {
             draw(800, 480, "Work", &slots[..n], "Battery 80 %", 1_798_000_100, chrono_tz::Europe::Berlin).save(dir.join(format!("board-{n}.png"))).unwrap();
         }
+        for n in 1..=6 {
+            draw(480, 800, "Work", &slots[..n], "Battery 80 %", 1_798_000_100, chrono_tz::Europe::Berlin).save(dir.join(format!("upright-{n}.png"))).unwrap();
+        }
         let mut photo = RgbImage::from_fn(800, 480, |x, y| Rgb([(x / 4) as u8, (y / 2) as u8, 140]));
         strip(&mut photo, &slots[..3], 1_798_000_100);
         photo.save(dir.join("strip.png")).unwrap();
+        let mut photo = RgbImage::from_fn(480, 800, |x, y| Rgb([(x / 2) as u8, (y / 4) as u8, 140]));
+        strip(&mut photo, &slots[..3], 1_798_000_100);
+        photo.save(dir.join("strip-upright.png")).unwrap();
         println!("{}", dir.display());
     }
 }

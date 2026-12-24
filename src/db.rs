@@ -239,6 +239,8 @@ pub struct Device {
     pub last_seen: Option<i64>,
     pub ip: Option<String>,
     pub next_wake: Option<i64>,
+    /// How this device hangs (one of `settings::MOUNTS`), once somebody said so for it.
+    pub mount: Option<String>,
 }
 
 /// How long after its planned wake a frame may stay silent before we call it missing.
@@ -250,6 +252,20 @@ impl Device {
         match self.next_wake {
             Some(w) => now > w + WAKE_GRACE && self.last_seen.unwrap_or(0) < w,
             None => false,
+        }
+    }
+
+    pub fn small(&self) -> bool {
+        crate::panels::small(self.kind.as_deref()).is_some()
+    }
+
+    /// How the device hangs: what was set for it; else a frame hangs as the household's
+    /// setting says, and a small panel lies as it was built, in landscape.
+    pub fn hangs(&self, household: &str) -> String {
+        match &self.mount {
+            Some(m) if crate::settings::MOUNTS.contains(&m.as_str()) => m.clone(),
+            _ if self.small() => "landscape".into(),
+            _ => household.to_string(),
         }
     }
 
@@ -268,6 +284,7 @@ impl Device {
             last_seen: r.get("last_seen")?,
             ip: r.get("ip")?,
             next_wake: r.get("next_wake")?,
+            mount: r.get("mount")?,
         })
     }
 }
@@ -310,6 +327,9 @@ impl Db {
                  ALTER TABLE devices ADD COLUMN asks_again INTEGER;
                  UPDATE devices SET token_given=1 WHERE approved=1 AND token IS NOT NULL AND token<>'';",
             )?;
+        }
+        if !c.prepare("SELECT 1 FROM pragma_table_info('devices') WHERE name='mount'")?.exists([])? {
+            c.execute_batch("ALTER TABLE devices ADD COLUMN mount TEXT;")?;
         }
         Ok(Db(Mutex::new(c)))
     }
@@ -456,6 +476,10 @@ impl Db {
     pub fn device(&self, id: &str) -> Option<Device> {
         self.conn().query_row("SELECT * FROM devices WHERE device_id=?", [id], Device::from_row).optional().ok().flatten()
     }
+    /// The frame the web app's pages talk about: the large one that was connected first.
+    pub fn main_frame(&self) -> Option<Device> {
+        self.devices().into_iter().filter(|d| d.approved && !d.small()).min_by_key(|d| (d.first_seen.unwrap_or(i64::MAX), d.device_id.clone()))
+    }
     pub fn devices(&self) -> Vec<Device> {
         let c = self.conn();
         let mut st = c.prepare("SELECT * FROM devices ORDER BY approved DESC, last_seen DESC").unwrap();
@@ -558,7 +582,7 @@ mod wake_tests {
     fn dev(last_seen: Option<i64>, next_wake: Option<i64>) -> Device {
         Device {
             device_id: "x".into(), mac: None, name: None, kind: None, fw_version: None, approved: true,
-            token: None, token_given: false, asks_again: None, first_seen: None, last_seen, ip: None, next_wake,
+            token: None, token_given: false, asks_again: None, first_seen: None, last_seen, ip: None, next_wake, mount: None,
         }
     }
 

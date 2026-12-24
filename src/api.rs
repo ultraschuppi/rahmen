@@ -129,6 +129,7 @@ pub async fn state(State(st): State<Shared>) -> R {
             slot_json(&sc, &st2, &s, p.as_ref())
         });
         let devices = st2.db.devices();
+        let household = st2.db.settings().display.mount;
         let panel_json = |d: &crate::db::Device| {
             let tel: Option<(Option<f64>, Option<i64>, i64)> = st2
                 .db
@@ -144,15 +145,16 @@ pub async fn state(State(st): State<Shared>) -> R {
                 "battery": tel.and_then(|t| t.0), "charging": tel.and_then(|t| t.1).map(|c| c != 0),
                 "reported_at": tel.map(|t| t.2),
                 "missed_wake": d.missed_wake(t),
+                "mount": d.hangs(&household),
                 "model": crate::panels::small(d.kind.as_deref()).map(|s| s.name),
                 "own_pages": crate::panels::small(d.kind.as_deref()).is_some() && crate::pages::config(&st.db, &d.device_id).own(),
             })
         };
-        // "panel" is the frame the pages talk about: the large one where there is one.
-        // A small panel shows the same slots; "panels" lists them all.
+        // "panel" is the frame the pages talk about: the large one where there is one (the
+        // first, when there are several). A small panel shows the same slots; "panels" lists them all.
         let approved: Vec<_> = devices.iter().filter(|d| d.approved).collect();
-        let large = |d: &&crate::db::Device| crate::panels::small(d.kind.as_deref()).is_none();
-        let main = approved.iter().copied().filter(large).max_by_key(|d| d.last_seen.unwrap_or(0));
+        let first = st2.db.main_frame().map(|m| m.device_id);
+        let main = approved.iter().copied().find(|d| Some(&d.device_id) == first.as_ref());
         let main = main.or_else(|| approved.iter().copied().max_by_key(|d| d.last_seen.unwrap_or(0)));
         let panel = main.map(panel_json);
         let panels: Vec<Value> = approved.iter().copied().map(panel_json).collect();
@@ -558,7 +560,9 @@ pub async fn settings_get(State(st): State<Shared>) -> R {
     let mounts: Vec<Value> = mounts().iter().map(|(k, v)| json!({"id": k, "label": v})).collect();
     // passwords never leave the server
     let shown = Settings { info: s.info.masked(), ..s.clone() };
-    Ok(Json(json!({ "settings": shown, "mounts": mounts, "battery_estimate": battery_estimate(&s) })).into_response())
+    // how the main frame hangs: its own setting where it has one
+    let frame_mount = st.db.main_frame().map_or_else(|| s.display.mount.clone(), |d| d.hangs(&s.display.mount));
+    Ok(Json(json!({ "settings": shown, "mounts": mounts, "frame_mount": frame_mount, "battery_estimate": battery_estimate(&s) })).into_response())
 }
 
 pub async fn settings_put(State(st): State<Shared>, Json(s): Json<Settings>) -> R {
@@ -852,6 +856,7 @@ pub async fn occasion_delete(State(st): State<Shared>, Path(id): Path<i64>) -> R
 #[derive(Deserialize, Default)]
 pub struct PanelBody {
     name: Option<String>,
+    mount: Option<String>,
 }
 
 pub async fn panel_action(State(st): State<Shared>, Path((id, action)): Path<(String, String)>, body: Option<Json<PanelBody>>) -> R {
@@ -880,10 +885,25 @@ pub async fn panel_action(State(st): State<Shared>, Path((id, action)): Path<(St
             let name: String = body.and_then(|b| b.0.name).unwrap_or_default().chars().take(40).collect();
             st.db.conn().execute("UPDATE devices SET name=? WHERE device_id=?", params![name, id])?;
         }
+        // how this one hangs; its pictures are made again for it
+        "mount" => {
+            let mount = body.and_then(|b| b.0.mount).unwrap_or_default();
+            set_mount(&st, &id, &mount).map_err(|e| bad(&e))?;
+        }
         _ => return Err(not_found()),
     }
     let _ = d;
     Ok(Json(json!({"ok": true})).into_response())
+}
+
+/// Stores how a device hangs. The text of the error is for a person.
+pub(crate) fn set_mount(st: &Shared, id: &str, mount: &str) -> Result<(), String> {
+    if !MOUNTS.contains(&mount) {
+        return Err(tr!("unknown orientation", "unbekannte Ausrichtung"));
+    }
+    st.db.conn().execute("UPDATE devices SET mount=? WHERE device_id=?", params![mount, id]).map_err(|e| e.to_string())?;
+    st.db.event("info", &trh!("Frame {id} now hangs: {mount}", "Rahmen {id} hängt jetzt: {mount}"), Some(id));
+    Ok(())
 }
 
 /// A six-digit code for pairing by code (valid 10 minutes).

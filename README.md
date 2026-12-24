@@ -149,7 +149,8 @@ need Tizen Studio or any developer tools.
 5. The frame restarts, installs the app and reports. The web app shows “A frame is calling in” →
    **Connect**.
 6. Under **Settings › Frame**, switch on the **test pattern** and check that the arrow on the wall
-   points up. If not, change the orientation.
+   points up. If not, change how the frame hangs (each frame has its own setting there, so one
+   can hang in portrait and another in landscape).
 
 ### A small panel: reTerminal E1002
 
@@ -164,6 +165,9 @@ is no certificate and no app to sign.
    by itself.
 3. The web app shows “A frame is calling in” → **Connect**. The panel shows a code that leads
    there.
+
+The panel may also stand upright or upside down: say so under **Settings › Frame**. Photos get
+their portrait crop, and pages of tiles are laid out for the narrow shape.
 
 Without a computer, a panel that already has the firmware opens its own Wi-Fi `rahmen-setup`
 and shows a code to scan; a page there asks for your Wi-Fi. If the panel cannot find the
@@ -365,7 +369,8 @@ nach der Einstellung **Einstellungen › Language / Sprache**.
    eintragen, die die Seite **Rahmen-App** vorschlägt, etwa `http://raspberrypi.fritz.box:8765/install`
    (ein Name übersteht eine neue IP; mit der IP dem Pi im Router eine feste geben). Der Rahmen
    installiert die App und meldet sich; in der Web-App **Verbinden** tippen.
-4. Unter **Einstellungen › Rahmen** mit dem Testbild die Ausrichtung prüfen.
+4. Unter **Einstellungen › Rahmen** mit dem Testbild die Ausrichtung prüfen (jeder Rahmen und
+   jedes kleine Panel hat dort seine eigene: quer oder hochkant).
 
    Auch ein Seeed reTerminal E1002 (800×480) geht als kleines Panel, neben dem Rahmen oder allein:
    den [Installer](https://ultraschuppi.github.io/rahmen/) in Chrome oder Edge öffnen, das Panel per

@@ -11,6 +11,9 @@
 //!
 //! Until it is given pages of its own (`pages.rs`) it follows the household's schedule and shows
 //! the slot's photo, without the information column: that is laid out for the large panel.
+//!
+//! A panel may stand upright or upside down (`Hung`): everything is drawn as seen on the wall
+//! and turned into the controller's landscape buffer at the very end.
 
 use anyhow::Result;
 use image::GrayImage;
@@ -61,6 +64,57 @@ pub fn kinds_sql() -> String {
     ALL.iter().map(|s| format!("'{}'", s.kind)).collect::<Vec<_>>().join(",")
 }
 
+/// A small panel the way it hangs. Sizes and pictures are as seen on the wall; `pack` turns
+/// them into what the controller takes.
+#[derive(Clone)]
+pub struct Hung {
+    pub panel: &'static Small,
+    pub mount: String,
+}
+
+impl Hung {
+    pub fn new(panel: &'static Small, mount: &str) -> Hung {
+        Hung { panel, mount: mount.to_string() }
+    }
+
+    /// As it was built: in landscape.
+    pub fn flat(panel: &'static Small) -> Hung {
+        Hung::new(panel, "landscape")
+    }
+
+    pub fn portrait(&self) -> bool {
+        self.mount.starts_with("portrait")
+    }
+
+    pub fn w(&self) -> u32 {
+        if self.portrait() { self.panel.h } else { self.panel.w }
+    }
+
+    pub fn h(&self) -> u32 {
+        if self.portrait() { self.panel.w } else { self.panel.h }
+    }
+
+    /// Part of render file names; landscape keeps the plain key it always had.
+    pub fn key(&self) -> String {
+        if self.mount == "landscape" { self.panel.key.to_string() } else { format!("{}-{}", self.panel.key, self.mount) }
+    }
+
+    pub fn pack(&self, idx: &GrayImage) -> Vec<u8> {
+        self.panel.pack(&render::to_native(idx, &self.mount))
+    }
+
+    pub fn unpack(&self, frame: &[u8]) -> GrayImage {
+        render::from_native(&self.panel.unpack(frame), &self.mount)
+    }
+
+    /// The photo as this panel shows it: the frame's bytes and a preview.
+    pub fn render(&self, path: &Path, crop: Option<Crop>, fit: &str, d: &Display, t: &Tone) -> Result<(Vec<u8>, Vec<u8>)> {
+        let frame = self.panel.canvas(path, crop, fit, self.w(), self.h(), d, t)?;
+        let idx = render::quantize(&frame, &t.measured, t.dither != "none");
+        Ok((self.pack(&idx), render::jpeg(&render::simulate(&idx, &t.measured, 900), 85)?))
+    }
+}
+
 impl Small {
     pub fn battery_pct(&self, mv: f64) -> f64 {
         let c = self.battery;
@@ -95,7 +149,7 @@ impl Small {
     }
 
     /// The photo laid into `w` × `h` with the tone applied, before quantizing.
-    /// `crop` is the photo's landscape cutout; it is narrowed to the wanted shape around its centre.
+    /// `crop` is the photo's cutout for the way the panel hangs; it is narrowed to the wanted shape around its centre.
     #[allow(clippy::too_many_arguments)]
     pub fn canvas(&self, path: &Path, crop: Option<Crop>, fit: &str, w: u32, h: u32, d: &Display, t: &Tone) -> Result<image::RgbImage> {
         let img = render::open_photo(path)?;
@@ -108,13 +162,6 @@ impl Small {
         let mut frame = render::compose(&img, w, h, fit, crop, bg);
         render::apply_tone(&mut frame, t);
         Ok(frame)
-    }
-
-    /// The photo as this panel shows it: the frame's bytes and a preview.
-    pub fn render(&self, path: &Path, crop: Option<Crop>, fit: &str, d: &Display, t: &Tone) -> Result<(Vec<u8>, Vec<u8>)> {
-        let frame = self.canvas(path, crop, fit, self.w, self.h, d, t)?;
-        let idx = render::quantize(&frame, &t.measured, t.dither != "none");
-        Ok((self.pack(&idx), render::jpeg(&render::simulate(&idx, &t.measured, 900), 85)?))
     }
 }
 
@@ -133,6 +180,26 @@ mod tests {
         // blue and green are 5 and 6 on the controller; white stays 1
         assert_eq!((raw[0], raw[1]), (0x56, 0x11));
         assert_eq!(E1002.unpack(&raw), idx);
+    }
+
+    #[test]
+    fn a_turned_panel_is_drawn_upright_and_sent_lying() {
+        for mount in crate::settings::MOUNTS {
+            let hung = Hung::new(&E1002, mount);
+            let (w, h) = if mount.starts_with("portrait") { (480, 800) } else { (800, 480) };
+            assert_eq!((hung.w(), hung.h()), (w, h), "{mount}");
+            let mut idx = GrayImage::from_pixel(w, h, Luma([1]));
+            idx.put_pixel(3, 0, Luma([4]));
+            let raw = hung.pack(&idx);
+            assert_eq!(raw.len(), 800 * 480 / 2, "{mount}");
+            assert_eq!(hung.unpack(&raw), idx, "{mount}");
+        }
+        // only in landscape is the top left corner on the wall where the controller starts
+        let mut idx = GrayImage::from_pixel(480, 800, Luma([1]));
+        idx.put_pixel(0, 0, Luma([0]));
+        assert_eq!(Hung::new(&E1002, "portrait_ccw").pack(&idx)[399], 0x10);
+        assert_eq!(Hung::new(&E1002, "portrait_cw").pack(&idx)[479 * 400], 0x01);
+        assert_eq!((Hung::flat(&E1002).key(), Hung::new(&E1002, "portrait_cw").key()), ("e1002".to_string(), "e1002-portrait_cw".to_string()));
     }
 
     #[test]

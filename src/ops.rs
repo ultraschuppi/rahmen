@@ -15,7 +15,7 @@ use serde_json::{json, Map, Value};
 
 use crate::db::now;
 use crate::pages::{self, Page, PanelConfig};
-use crate::panels;
+use crate::panels::{self, Hung};
 use crate::sched::Sched;
 use crate::settings::Settings;
 use crate::sources;
@@ -174,7 +174,7 @@ pub const ALL: &[Op] = &[
     },
     Op {
         name: "panels_list",
-        about: "The panels of the household: id, name, model, size, whether a panel can have pages of its own, and when it wakes next.",
+        about: "The panels of the household: id, name, model, size as it hangs (mount), whether a panel can have pages of its own, and when it wakes next.",
         needs: Needs::All,
         reads: true,
         args: schema!("", "[]"),
@@ -190,11 +190,11 @@ pub const ALL: &[Op] = &[
     },
     Op {
         name: "panels_configure",
-        about: "Sets what a small panel shows and when. mode 'mirror': the frame's times and photos. mode 'own': the schedule below. pages: name → {kind: 'board' (up to 6 tiles, with a title) or 'photo' (a picture from the library, up to 3 tiles in a strip under it), title, tiles: [keys]}. schedule: list of {days: ['mon'…'sun'] (empty = every day), from: 'HH:MM', page, and for a page that repeats: until: 'HH:MM' and every_minutes (5 or more)}. Parts left out stay as they are; a part given replaces the old one whole. The panel takes the change at its next wake.",
+        about: "Sets what a small panel shows and when. mode 'mirror': the frame's times and photos. mode 'own': the schedule below. pages: name → {kind: 'board' (up to 6 tiles, with a title) or 'photo' (a picture from the library, up to 3 tiles in a strip under it), title, tiles: [keys]}. schedule: list of {days: ['mon'…'sun'] (empty = every day), from: 'HH:MM', page, and for a page that repeats: until: 'HH:MM' and every_minutes (5 or more)}. mount: how the panel hangs ('landscape', 'landscape_flipped', 'portrait_ccw', 'portrait_cw'); upright it is higher than wide and a board puts its tiles in fewer columns. Parts left out stay as they are; a part given replaces the old one whole. The panel takes the change at its next wake.",
         needs: Needs::All,
         reads: false,
         args: schema!(
-            r#""id": {"type": "string"}, "mode": {"type": "string", "enum": ["mirror", "own"]}, "pages": {"type": "object", "additionalProperties": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["photo", "board"]}, "title": {"type": "string"}, "tiles": {"type": "array", "items": {"type": "string"}}}, "required": ["kind"]}}, "schedule": {"type": "array", "items": {"type": "object", "properties": {"days": {"type": "array", "items": {"type": "string"}}, "from": {"type": "string"}, "until": {"type": "string"}, "every_minutes": {"type": "integer"}, "page": {"type": "string"}}, "required": ["from", "page"]}}"#,
+            r#""id": {"type": "string"}, "mode": {"type": "string", "enum": ["mirror", "own"]}, "mount": {"type": "string", "enum": ["landscape", "landscape_flipped", "portrait_ccw", "portrait_cw"]}, "pages": {"type": "object", "additionalProperties": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["photo", "board"]}, "title": {"type": "string"}, "tiles": {"type": "array", "items": {"type": "string"}}}, "required": ["kind"]}}, "schedule": {"type": "array", "items": {"type": "object", "properties": {"days": {"type": "array", "items": {"type": "string"}}, "from": {"type": "string"}, "until": {"type": "string"}, "every_minutes": {"type": "integer"}, "page": {"type": "string"}}, "required": ["from", "page"]}}"#,
             r#"["id"]"#
         ),
         run: panels_configure,
@@ -419,25 +419,33 @@ fn tiles_preview(st: &Shared, a: &Actor, v: &Map<String, Value>) -> Res {
     } else {
         stored(st, a, text(v, "key")?)?
     };
-    pages::tile_preview(&sc, &panels::E1002, &tile).map(Out::Png).map_err(failed)
+    pages::tile_preview(&sc, &Hung::flat(&panels::E1002), &tile).map(Out::Png).map_err(failed)
 }
 
-/// The small panel `id`, as device and model.
-fn small(st: &Shared, id: &str) -> Result<(crate::db::Device, &'static panels::Small), OpErr> {
+/// The small panel `id`, as device and as the model the way it hangs.
+fn small(st: &Shared, id: &str) -> Result<(crate::db::Device, Hung), OpErr> {
     let d = st.db.device(id).ok_or_else(|| missing(format!("there is no panel '{id}'")))?;
     let p = panels::small(d.kind.as_deref()).ok_or_else(|| bad("this panel is the large frame: it has no pages of its own, its picture is set up in the web app"))?;
-    Ok((d, p))
+    let hung = Hung::new(p, &d.hangs(""));
+    Ok((d, hung))
 }
 
 fn panel_json(st: &Shared, d: &crate::db::Device, detail: bool) -> Value {
     let model = panels::small(d.kind.as_deref());
+    // as seen on the wall: an upright panel is higher than wide
+    let mount = d.hangs(&st.db.settings().display.mount);
+    let (mut w, mut h) = model.map_or((crate::render::NATIVE_W, crate::render::NATIVE_H), |m| (m.w, m.h));
+    if mount.starts_with("portrait") {
+        std::mem::swap(&mut w, &mut h);
+    }
     let mut v = json!({
         "id": d.device_id,
         "name": d.name,
         "kind": d.kind,
         "model": model.map(|m| m.name),
-        "width": model.map_or(crate::render::NATIVE_W, |m| m.w),
-        "height": model.map_or(crate::render::NATIVE_H, |m| m.h),
+        "width": w,
+        "height": h,
+        "mount": mount,
         "pages_of_its_own": model.is_some(),
         "approved": d.approved,
         "last_seen": d.last_seen,
@@ -469,6 +477,10 @@ fn panels_get(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
 
 fn panels_configure(st: &Shared, a: &Actor, v: &Map<String, Value>) -> Res {
     let (d, _) = small(st, text(v, "id")?)?;
+    if let Some(m) = v.get("mount") {
+        crate::api::set_mount(st, &d.device_id, m.as_str().unwrap_or_default()).map_err(bad)?;
+    }
+    let d = st.db.device(&d.device_id).unwrap_or(d);
     let mut cfg = pages::config(&st.db, &d.device_id);
     if let Some(m) = v.get("mode") {
         cfg.mode = m.as_str().unwrap_or_default().to_string();
@@ -494,7 +506,7 @@ fn panels_preview(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
         probe.validate().map_err(bad)?;
     }
     let sc = Sched::new(&st.db);
-    match pages::preview(&sc, &st.paths, &d.device_id, panel, draft.as_ref(), v.get("page").and_then(Value::as_str)) {
+    match pages::preview(&sc, &st.paths, &d.device_id, &panel, draft.as_ref(), v.get("page").and_then(Value::as_str)) {
         Ok(Some(png)) => Ok(Out::Png(png)),
         Ok(None) => Err(missing("nothing to show: the library has no picture for this panel yet")),
         Err(e) => Err(bad(e.to_string())),

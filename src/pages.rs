@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use crate::board::{self, Slot};
 use crate::db::{now, Db, Photo};
 use crate::library::Paths;
-use crate::panels::Small;
+use crate::panels::Hung;
 use crate::render;
 use crate::sched::Sched;
 use crate::settings::PURE;
@@ -238,13 +238,13 @@ fn sha(bytes: &[u8]) -> String {
 }
 
 /// Draws a page. `None` when it is a photo page and the library is empty.
-fn render_page(sc: &Sched, paths: &Paths, device_id: &str, panel: &Small, page: &Page, ts: i64, store: bool) -> Result<Option<Frame>> {
+fn render_page(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, page: &Page, ts: i64, store: bool) -> Result<Option<Frame>> {
     let t = now();
     // the server's own tiles cost a look at the sources: only when the page asks for one
     let all: Vec<Tile> = if page.tiles.iter().any(|k| k.starts_with(tiles::BUILT_IN)) { tiles::all(sc) } else { tiles::list(sc.db, false) };
     let slots: Vec<Slot> = page.tiles.iter().map(|k| Slot { key: k, tile: all.iter().find(|t| &t.key == k) }).collect();
     if page.kind == "board" {
-        let img = board::draw(panel.w, panel.h, &page.title, &slots, &battery_line(sc.db, device_id), t, sc.tz);
+        let img = board::draw(panel.w(), panel.h(), &page.title, &slots, &battery_line(sc.db, device_id), t, sc.tz);
         let bytes = panel.pack(&render::quantize(&img, &PURE, false));
         return Ok(Some(Frame { key: format!("b{}-{}", board::VERSION, sha(&bytes)), bytes }));
     }
@@ -255,25 +255,26 @@ fn render_page(sc: &Sched, paths: &Paths, device_id: &str, panel: &Small, page: 
         return Ok(Some(Frame { key, bytes }));
     }
     // photo above, strip below: the strip is drawn on its own and laid over the dithered photo
-    let mut band = RgbImage::from_pixel(panel.w, panel.h, image::Rgb(PURE[1]));
-    board::strip(&mut band, &slots, t);
+    let (w, h) = (panel.w(), panel.h());
+    let mut band = RgbImage::from_pixel(w, h, image::Rgb(PURE[1]));
+    let strip_h = board::strip(&mut band, &slots, t);
     let band = render::quantize(&band, &PURE, false);
-    let key = format!("{}-{}-s{}-{}", sc.render_key(&photo), panel.key, board::VERSION, sha(band.as_raw()));
+    let key = format!("{}-{}-s{}-{}", sc.render_key(&photo), panel.key(), board::VERSION, sha(band.as_raw()));
     let file = paths.renders.join(format!("{key}.bin"));
     if let Ok(bytes) = std::fs::read(&file) {
         return Ok(Some(Frame { key, bytes }));
     }
-    let photo_h = panel.h - board::STRIP_H;
-    let top = panel.canvas(&paths.original(&photo), photo.crop_for(false), photo.fit_for(false), panel.w, photo_h, &sc.s.display, &sc.s.tone)?;
+    let (photo_h, upright) = (h - strip_h, panel.portrait());
+    let top = panel.panel.canvas(&paths.original(&photo), photo.crop_for(upright), photo.fit_for(upright), w, photo_h, &sc.s.display, &sc.s.tone)?;
     let top = render::quantize(&top, &sc.s.tone.measured, sc.s.tone.dither != "none");
-    let idx = GrayImage::from_fn(panel.w, panel.h, |x, y| if y < photo_h { *top.get_pixel(x, y) } else { *band.get_pixel(x, y) });
+    let idx = GrayImage::from_fn(w, h, |x, y| if y < photo_h { *top.get_pixel(x, y) } else { *band.get_pixel(x, y) });
     let bytes = panel.pack(&idx);
     std::fs::write(&file, &bytes)?;
     Ok(Some(Frame { key, bytes }))
 }
 
 /// What the panel gets when it asks now, and when it should ask again.
-pub fn show(sc: &Sched, paths: &Paths, device_id: &str, panel: &'static Small, t: i64) -> Result<Shown> {
+pub fn show(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, t: i64) -> Result<Shown> {
     let cfg = config(sc.db, device_id);
     if cfg.own() {
         let (current, next) = cfg.plan(sc.tz, t);
@@ -294,8 +295,8 @@ pub fn show(sc: &Sched, paths: &Paths, device_id: &str, panel: &'static Small, t
 }
 
 /// How a frame will roughly look on the glass, as a PNG.
-fn simulated(sc: &Sched, panel: &Small, frame: &Frame) -> Result<Vec<u8>> {
-    let sim = render::simulate(&panel.unpack(&frame.bytes), &sc.s.tone.measured, panel.w.max(panel.h));
+fn simulated(sc: &Sched, panel: &Hung, frame: &Frame) -> Result<Vec<u8>> {
+    let sim = render::simulate(&panel.unpack(&frame.bytes), &sc.s.tone.measured, panel.w().max(panel.h()));
     let mut out = std::io::Cursor::new(Vec::new());
     sim.write_to(&mut out, image::ImageFormat::Png)?;
     Ok(out.into_inner())
@@ -303,7 +304,7 @@ fn simulated(sc: &Sched, panel: &Small, frame: &Frame) -> Result<Vec<u8>> {
 
 /// A preview of one of the panel's pages (by name, or as given), or of what it shows now.
 /// Nothing is stored: looking does not change what the panel will get.
-pub fn preview(sc: &Sched, paths: &Paths, device_id: &str, panel: &'static Small, page: Option<&Page>, name: Option<&str>) -> Result<Option<Vec<u8>>> {
+pub fn preview(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, page: Option<&Page>, name: Option<&str>) -> Result<Option<Vec<u8>>> {
     let t = now();
     let cfg = config(sc.db, device_id);
     let named = name.and_then(|n| cfg.pages.get(n));
@@ -328,8 +329,8 @@ pub fn preview(sc: &Sched, paths: &Paths, device_id: &str, panel: &'static Small
 }
 
 /// One tile alone on a board, to see how it will look.
-pub fn tile_preview(sc: &Sched, panel: &Small, tile: &Tile) -> Result<Vec<u8>> {
-    let img = board::draw(panel.w, panel.h, "", &[Slot { key: &tile.key, tile: Some(tile) }], "", now(), sc.tz);
+pub fn tile_preview(sc: &Sched, panel: &Hung, tile: &Tile) -> Result<Vec<u8>> {
+    let img = board::draw(panel.w(), panel.h(), "", &[Slot { key: &tile.key, tile: Some(tile) }], "", now(), sc.tz);
     let bytes = panel.pack(&render::quantize(&img, &PURE, false));
     simulated(sc, panel, &Frame { key: String::new(), bytes })
 }
