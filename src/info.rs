@@ -61,7 +61,7 @@ impl Layout {
             Layout::Strip => "full_portrait",
         }
     }
-    /// The photo's region (x, y, w, h) on the logical panel (2560Ã1440 or 1440Ã2560).
+    /// The photo's region (x, y, w, h) on the logical panel (2560×1440 or 1440×2560).
     fn photo_rect(self) -> (u32, u32, u32, u32) {
         match self {
             Layout::Quarter => (0, 0, 1920, 1440),
@@ -841,6 +841,18 @@ pub fn render_captioned(path: &Path, crop: Option<Crop>, fit: &str, caption: &st
     render::finish(&idx, disp, t)
 }
 
+/// A portrait cutout trimmed to the room above the strip: what has to go comes two thirds off
+/// the bottom and one third off the top, so heads in the upper part stay.
+fn upper_trim(crop: Option<Crop>, w: u32, h: u32, tw: u32, th: u32) -> Crop {
+    let c = crop.unwrap_or(Crop { x: 0.0, y: 0.0, w: 1.0, h: 1.0 });
+    let mut t = render::fix_aspect(c, w, h, tw, th);
+    let excess = c.h.min(1.0) - t.h;
+    if excess > 0.0 {
+        t.y = (c.y + excess / 3.0).clamp(0.0, 1.0 - t.h);
+    }
+    t
+}
+
 /// The photo beside the column of tiles, or above the strip.
 pub fn render(layout: Layout, d: &DayData, photo: &PhotoIn, disp: &Display, t: &Tone) -> Result<Rendered> {
     let (tw, th) = disp.logical_size();
@@ -850,7 +862,8 @@ pub fn render(layout: Layout, d: &DayData, photo: &PhotoIn, disp: &Display, t: &
     let bg = if disp.background == "black" { [0, 0, 0] } else { [255, 255, 255] };
     let rect = layout.photo_rect();
     let img = render::open_photo(photo.path)?;
-    let mut part = render::compose(&img, rect.2, rect.3, "crop", photo.crop, bg);
+    let crop = if layout == Layout::Strip { Some(upper_trim(photo.crop, img.width(), img.height(), rect.2, rect.3)) } else { photo.crop };
+    let mut part = render::compose(&img, rect.2, rect.3, "crop", crop, bg);
     render::apply_tone(&mut part, t);
     imageops::replace(&mut canvas, &part, rect.0 as i64, rect.1 as i64);
     let info = layout.info_rect();
@@ -1386,9 +1399,10 @@ fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, u3
     // a school day). Afternoon: today's and the next school day's, one row each.
     let tomorrow = d.tomorrow.as_deref();
     let next_school = d.next_school.as_deref();
-    // Evening: the next school day's alone.
+    // Evening: the next school day's alone. Returns where the next tile goes.
+    let timetable = |pen: &mut Pen, x: f32, y: f32, w: f32| -> f32 {
     if !morning && !d.evening && school && next_school.is_some() {
-        y = timetable_two(pen, ink, x, y, w, d, next_school.unwrap(), dn) + gap;
+        timetable_two(pen, ink, x, y, w, d, next_school.unwrap(), dn) + gap
     } else {
         // a plain "Stundenplan" says nothing the blocks do not: only another day gets a title
         let tomorrow_title = |date: NaiveDate| {
@@ -1405,17 +1419,32 @@ fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, u3
             }
             _ => (None, d),
         };
-        y = timetable_tile(pen, ink, x, y, w, title.as_deref(), src, dn) + gap;
+        timetable_tile(pen, ink, x, y, w, title.as_deref(), src, dn) + gap
     }
+    };
 
-    // the rest goes on below, or at the top of the second column
+    // One column: the rest goes on below. Two: the timetable stays under the weather if it fits
+    // there, else it heads the second column; the rest follows in the second column.
+    let mut left_fits = true;
     let (x, w, bottom) = match cols.get(1) {
+        None => {
+            y = timetable(pen, x, y, w);
+            (x, w, inner(cols[0]).3)
+        }
         Some(c) => {
             let (cx, cw, ct, cb) = inner(*c);
-            y = ct;
+            // the battery sits under the second column, not the first
+            let left_bottom = (cols[0].1 + cols[0].3) as f32 - pad;
+            let before = pen.img.clone();
+            if timetable(pen, x, y, w) - gap <= left_bottom {
+                y = ct;
+            } else {
+                *pen.img = before;
+                left_fits = y - gap <= left_bottom;
+                y = timetable(pen, cx, ct, cw);
+            }
             (cx, cw, cb)
         }
-        None => (x, w, inner(cols[0]).3),
     };
 
     if !morning {
@@ -1461,7 +1490,7 @@ fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, u3
     let entries: usize = filled.iter().map(|s| s.lines.len()).sum();
     let want = entries.min(3).max(n);
     let heads = if n > 1 { n } else { filled.iter().filter(|s| s.always_head()).count() };
-    let fits = TILE_FRAME + want.max(1) as f32 * LINE_H + heads as f32 * HEAD_H <= bottom - y;
+    let fits = left_fits && TILE_FRAME + want.max(1) as f32 * LINE_H + heads as f32 * HEAD_H <= bottom - y;
     sections_tile(pen, ink, x, y, w, sections, drop, bottom - y);
     if let Some(p) = d.weather.battery {
         battery(pen, ink, x + w - 4.0, bottom + 8.0, p);
@@ -1612,6 +1641,35 @@ mod strip_tests {
         let p = dir.join("p.jpg");
         image::RgbImage::from_fn(1600, 1200, |x, y| image::Rgb([(x / 7) as u8, (y / 5) as u8, 150])).save(&p).unwrap();
         p
+    }
+
+    #[test]
+    fn a_full_first_column_hands_the_timetable_on() {
+        let mut d = placeholder(NaiveDate::from_ymd_opt(2027, 1, 12).unwrap(), false, true);
+        d.weather.away = Some(Away { place: "Sölden".into(), sky: Sky::Snow, temp: -6, line: "Schnee ab Mittag".into() });
+        for n in ["Obergurgl", "Hochgurgl"] {
+            d.weather.ski.push((n.to_string(), "120 cm Berg · 30 cm Tal · neu 10 cm · Lifte 20/24".into()));
+        }
+        d.weather.battery = Some(Battery { pct: 70, days: 15, charging: false });
+        let ink = Inks::of(&Tone::default());
+        let mut img = RgbImage::from_pixel(1440, 2560, image::Rgb(ink.white));
+        draw_quarter(&mut Pen::new(&mut img), &ink, &d, &Layout::Strip.columns());
+        // nothing runs off the bottom of the first column
+        let (c, pad) = (Layout::Strip.columns()[0], 28);
+        let below = (c.1 + c.3 - pad + 2..2560).flat_map(|y| (0..c.2).map(move |x| (x, y))).filter(|&(x, y)| img.get_pixel(x, y).0 != ink.white).count();
+        assert_eq!(below, 0, "ink below the first column");
+        // the second column starts with the timetable: ink right at its top
+        let r = Layout::Strip.columns()[1];
+        let top = (r.1 + 40..r.1 + 200).flat_map(|y| (r.0 + 40..r.0 + r.2 - 40).map(move |x| (x, y))).filter(|&(x, y)| img.get_pixel(x, y).0 != ink.white).count();
+        assert!(top > 1000, "{top}");
+    }
+
+    #[test]
+    fn the_strip_keeps_the_upper_part_of_a_tall_cutout() {
+        // a 9:16 cutout of a 9:16 photo trimmed to 1440×1520: a third of the cut off the top
+        let t = upper_trim(None, 900, 1600, 1440, 1520);
+        let cut = 1.0 - t.h;
+        assert!((t.y - cut / 3.0).abs() < 1e-4 && t.w > 0.999, "{t:?}");
     }
 
     #[test]
