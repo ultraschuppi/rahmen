@@ -24,8 +24,7 @@ pub struct InkSet {
 /// Black, white, yellow, red, blue, green.
 pub const SPECTRA6: InkSet = InkSet { key: "spectra6", pure: &PURE, measured: &MEASURED, codes: &[0, 1, 2, 3, 5, 6], bits: 4, min_every: 5 };
 
-/// Black and white (UC8179 class, 7.5" 800×480). No panel uses it yet (#31, part B).
-#[allow(dead_code)]
+/// Black and white (UC8179 class, 7.5" 800×480): the picture address preset (#42), later the E1001 (#31, part B).
 pub const BW: InkSet = InkSet { key: "bw", pure: &[[0, 0, 0], [255, 255, 255]], measured: &[[30, 30, 30], [225, 225, 220]], codes: &[0, 1], bits: 1, min_every: 1 };
 
 /// How a mark shows a meaning: on Spectra 6 by its colour, on black and white by its fill.

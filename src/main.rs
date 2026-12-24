@@ -23,6 +23,7 @@ mod oauth;
 mod ops;
 mod pages;
 mod panels;
+mod picture;
 mod render;
 mod sched;
 mod settings;
@@ -141,6 +142,7 @@ pub fn app(state: Shared) -> Router {
         .route("/api/v1/device/{id}/log", post(device::log))
         .route("/renders/{name}", get(device::renders))
         .route("/install/{name}", get(device::install))
+        .route("/picture/{file}", get(picture::serve))
         .route_layer(middleware::from_fn(auth::lan_only))
         .layer(middleware::from_fn(cors));
 
@@ -327,7 +329,7 @@ fn worker(st: Shared) {
                     tiles::purge_trash(&st2.db);
                     // the firmware that belongs to this version, for the kinds of panels here
                     let devices = st2.db.devices();
-                    let kinds = panels::ALL.iter().map(|p| p.kind).filter(|k| devices.iter().any(|d| d.approved && d.kind.as_deref() == Some(k))).collect();
+                    let kinds = panels::ALL.iter().filter(|p| p.firmware).map(|p| p.kind).filter(|k| devices.iter().any(|d| d.approved && d.kind.as_deref() == Some(k))).collect();
                     firmware::keep_current(&st2, kinds);
                     sc.prune_renders(&st2.paths);
                 }

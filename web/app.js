@@ -795,11 +795,13 @@ routes.rahmen = async () => {
   }
   for (const p of st.panels) {
     const d = p.device;
+    const pic = (d.kind || '').startsWith('picture_');
     html += `<section class="card"><div class="spread"><h2>${esc(d.name || d.device_id)}</h2>${p.battery != null ? `<span class="pill">${batteryIcon(p.battery)} ${Math.round(p.battery)} %${p.charging ? t(' · charging', ' · lädt') : ''}</span>` : ''}</div>
-      <div class="small muted">${p.model ? `${esc(p.model)} · ${p.own_pages ? t('shows its own pages', 'zeigt eigene Seiten') : t('shows the photos like the frame, without the information', 'zeigt die Bilder wie der Rahmen, ohne die Informationen')}<br>` : ''}${t('Last checked in', 'Zuletzt gemeldet')} ${d.last_seen ? ago(d.last_seen) : '–'}${d.next_wake ? t(` · next wake-up ${when(d.next_wake)}`, ` · nächstes Aufwachen ${when(d.next_wake)}`) : ''}<br>${esc(d.ip || '')} · ${p.model ? 'Firmware' : 'App'} ${esc(d.fw_version || '?')} · ${esc(d.mac || '')}</div>
+      <div class="small muted">${pic ? `${t('Picture address', 'Bildadresse')} · ` : ''}${p.model ? `${esc(p.model)} · ${p.own_pages ? t('shows its own pages', 'zeigt eigene Seiten') : t('shows the photos like the frame, without the information', 'zeigt die Bilder wie der Rahmen, ohne die Informationen')}<br>` : ''}${pic ? `${t('Last fetched', 'Zuletzt abgeholt')} ${d.last_seen ? ago(d.last_seen) : t('never yet', 'noch nie')}${d.ip ? ` · ${esc(d.ip)}` : ''}` : `${t('Last checked in', 'Zuletzt gemeldet')} ${d.last_seen ? ago(d.last_seen) : '–'}${d.next_wake ? t(` · next wake-up ${when(d.next_wake)}`, ` · nächstes Aufwachen ${when(d.next_wake)}`) : ''}<br>${esc(d.ip || '')} · ${p.model ? 'Firmware' : 'App'} ${esc(d.fw_version || '?')} · ${esc(d.mac || '')}`}</div>
+      <div id="picbox-${esc(d.device_id)}"></div>
       ${p.missed_wake && p.model ? `<div class="warn">${t(`Did not check in at its planned wake-up time ${when(d.next_wake)}.`, `Hat sich zur geplanten Weckzeit ${when(d.next_wake)} nicht gemeldet.`)}</div>` : ''}
       <label class="field">${t('How it hangs', 'So hängt er')}<select data-mount="${esc(d.device_id)}">${data.mounts.map((m) => `<option value="${m.id}" ${m.id === p.mount ? 'selected' : ''}>${m.label}</option>`).join('')}</select></label>
-      <div class="row wrap">${p.model ? `<a class="btn" href="#/panel/${esc(d.device_id)}">${t('Pages and schedule', 'Seiten und Zeitplan')}</a>` : ''}<button data-rename="${esc(d.device_id)}" data-name="${esc(d.name || '')}">${t('Rename', 'Umbenennen')}</button><button class="danger" data-forget="${esc(d.device_id)}">${t('Remove', 'Entfernen')}</button></div></section>`;
+      <div class="row wrap">${p.model ? `<a class="btn" href="#/panel/${esc(d.device_id)}">${t('Pages and schedule', 'Seiten und Zeitplan')}</a>` : ''}${pic ? `<button data-renew="${esc(d.device_id)}">${t('New address', 'Neue Adresse')}</button>` : ''}<button data-rename="${esc(d.device_id)}" data-name="${esc(d.name || '')}">${t('Rename', 'Umbenennen')}</button><button class="danger" data-forget="${esc(d.device_id)}" data-pic="${pic ? 1 : ''}">${t('Remove', 'Entfernen')}</button></div></section>`;
   }
   if (!st.panels.length) {
     html += `<div class="hint">${t('No frame connected yet. <a href="#/app">Settings › Frame app</a> tells you what to enter on a Samsung frame. A small panel such as the reTerminal E1002 is set up below. Once a frame calls in, it shows up here to connect.', 'Noch kein Rahmen verbunden. Unter <a href="#/app">Einstellungen › Rahmen-App</a> steht, was in einem Samsung-Rahmen einzutragen ist. Ein kleines Panel wie das reTerminal E1002 wird unten eingerichtet. Meldet sich ein Rahmen, erscheint er hier zum Verbinden.')}</div>`;
@@ -816,6 +818,18 @@ routes.rahmen = async () => {
       ${st.panel_installer
         ? `<a class="btn" href="${esc(st.panel_installer)}" target="_blank" rel="noopener">${t('Open the installer', 'Installer öffnen')}</a>`
         : `<p class="small muted">${t('The installer page cannot be reached right now. A panel that already runs the firmware can be set up with a phone: its screen says how.', 'Die Installer-Seite ist gerade nicht erreichbar. Ein Panel, auf dem die Firmware schon läuft, lässt sich mit dem Handy einrichten: auf seinem Bildschirm steht, wie.')}</p>`}
+    </section>
+    <section class="card"><h2>${t('Add a picture address', 'Eine Bildadresse hinzufügen')}</h2>
+      <p class="small muted">${t('For a display without our firmware that can show a picture from a web address: ESPHome, a Pi with an Inky panel, a photo frame firmware with “fetch from URL”. It gets an address on your home network that always returns its current picture, already in the display’s colours. Like a small panel it can show the frame’s photos or pages of its own. Nothing of this is on until you add one; “Remove” turns it off again.', 'Für ein Display ohne unsere Firmware, das ein Bild von einer Webadresse zeigen kann: ESPHome, ein Pi mit Inky-Panel, eine Bilderrahmen-Firmware mit „Bild von URL holen“. Es bekommt eine Adresse im WLAN zu Hause, die immer sein aktuelles Bild liefert, schon in den Farben des Displays. Wie ein kleines Panel zeigt es die Bilder des Rahmens oder eigene Seiten. Nichts davon ist an, bevor ihr eine anlegt; „Entfernen“ schaltet es wieder ab.')}</p>
+      <label class="field">${t('Display', 'Display')}<select id="picpreset">
+        <option value="picture_spectra6_800x480">${t('7.3″ six colours, 800 × 480 (Inky Impression 7.3, PhotoPainter)', '7,3″ sechs Farben, 800 × 480 (Inky Impression 7.3, PhotoPainter)')}</option>
+        <option value="picture_bw_800x480">${t('7.5″ black and white, 800 × 480', '7,5″ Schwarz-Weiß, 800 × 480')}</option>
+        <option value="picture_spectra6_1600x1200">${t('13.3″ six colours, 1600 × 1200 (Inky Impression 13.3)', '13,3″ sechs Farben, 1600 × 1200 (Inky Impression 13.3)')}</option>
+      </select></label>
+      <label class="field">${t('Name', 'Name')}<input id="picname" placeholder="${t('Kitchen', 'Küche')}"></label>
+      <button id="picadd">${t('Add', 'Hinzufügen')}</button>
+      <div id="picbox"></div>
+      <p class="small muted">${t('How to use it with ESPHome or an Inky: <a href="https://github.com/ultraschuppi/rahmen/blob/main/docs/picture-address.md" target="_blank" rel="noopener">docs/picture-address.md</a>', 'So geht es mit ESPHome oder einem Inky: <a href="https://github.com/ultraschuppi/rahmen/blob/main/docs/picture-address.md" target="_blank" rel="noopener">docs/picture-address.md</a>')}</p>
     </section>`;
   view.innerHTML = html;
   if ($('#mount')) $('#mount').onchange = (e) => { s.display.mount = e.target.value; $('#save').disabled = false; };
@@ -827,8 +841,28 @@ routes.rahmen = async () => {
   if ($('#save')) $('#save').onclick = async () => { try { await api('/api/settings', { method: 'PUT', json: s }); toast(t('Saved. The pictures are being redrawn.', 'Gespeichert. Die Bilder werden neu berechnet.')); routes.rahmen(); } catch (e) { fail(e); } };
   $('#test').onchange = async (e) => { s.display.test_pattern = e.target.checked; try { await api('/api/settings', { method: 'PUT', json: s }); } catch (err) { fail(err); } routes.rahmen(); };
   $$('[data-approve]').forEach((b) => b.onclick = async () => { await api(`/api/panels/${b.dataset.approve}/approve`, { method: 'POST' }); toast(t('Connected', 'Verbunden')); routes.rahmen(); });
+  // a picture address's secret is shown once, right after it is made
+  const showAddress = (box, r) => {
+    const url = r.url || location.origin + r.path;
+    box.innerHTML = `<div class="hint stack"><div><b>${t('The address, shown only now:', 'Die Adresse, nur jetzt zu sehen:')}</b></div>
+      <div class="code" style="font-size:14px;word-break:break-all;user-select:all">${esc(url)}</div>
+      <button class="piccopy">${t('Copy', 'Kopieren')}</button>
+      <div class="small">${t('It works on your home network only. Keep it like a password: whoever has it sees the picture. “New address” makes another and ends this one.', 'Sie gilt nur im WLAN zu Hause. Behandelt sie wie ein Passwort: wer sie hat, sieht das Bild. „Neue Adresse“ macht eine andere und beendet diese.')}</div></div>`;
+    $('.piccopy', box).onclick = async () => { try { await navigator.clipboard.writeText(url); toast(t('Copied', 'Kopiert')); } catch { toast(t('Please copy it by hand.', 'Bitte von Hand kopieren.')); } };
+  };
+  $('#picadd').onclick = async () => {
+    try {
+      const r = await op('picture_add', { preset: $('#picpreset').value, name: $('#picname').value });
+      await routes.rahmen();
+      showAddress($(`#picbox-${r.panel.id}`) || $('#picbox'), r);
+    } catch (e) { fail(e); }
+  };
+  $$('[data-renew]').forEach((b) => b.onclick = async () => {
+    if (!confirm(t('Make a new address? The old one stops working at once; enter the new one on the display.', 'Neue Adresse machen? Die alte geht sofort nicht mehr; die neue im Display eintragen.'))) return;
+    try { const r = await op('picture_renew', { id: b.dataset.renew }); showAddress($(`#picbox-${b.dataset.renew}`), r); } catch (e) { fail(e); }
+  });
   $$('[data-forget]').forEach((b) => b.onclick = async () => {
-    if (!confirm(t('Remove the frame? It will have to connect again afterwards.', 'Rahmen entfernen? Er muss sich danach neu verbinden.'))) return;
+    if (!confirm(b.dataset.pic ? t('Remove the picture address? It stops working at once.', 'Bildadresse entfernen? Sie geht sofort nicht mehr.') : t('Remove the frame? It will have to connect again afterwards.', 'Rahmen entfernen? Er muss sich danach neu verbinden.'))) return;
     await api(`/api/panels/${b.dataset.forget}/forget`, { method: 'POST' }); routes.rahmen();
   });
   $$('[data-rename]').forEach((b) => b.onclick = async () => {

@@ -1,0 +1,11 @@
+[Unit]
+Description=Show the rahmen picture on the Inky panel
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=pi
+# the address from the web app (Settings › Frame › Add a picture address)
+Environment=RAHMEN_PICTURE=http://raspberrypi.fritz.box:8765/picture/REPLACE_ME.png
+ExecStart=/usr/bin/python3 /opt/rahmen-inky/rahmen-inky.py
