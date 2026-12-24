@@ -111,11 +111,28 @@ fn fetch_and_show(mut wifi: BlockingWifi<EspWifi<'static>>, settings: &Settings,
     let id = format!("{}_{:02x}{:02x}{:02x}", board::ID_PREFIX, mac[3], mac[4], mac[5]);
     log::info!("Wi-Fi up, I am {id}");
 
-    // No address was entered: rahmen is somewhere on this network.
     let mut token = store.token();
     let mut server = settings.server.clone();
+    // After a setup the panel may be somewhere else: the token only ever goes to the server it
+    // came from. That server has to show itself (and be the one entered, if one was entered);
+    // otherwise the token is dropped and the panel asks to be connected like a new one.
+    if store.fresh() && !token.is_empty() {
+        let own = find::server(Some(&find::Known { id: &id, token: &token }));
+        match own {
+            Some(own) if server.is_empty() || server == own => {
+                server = own;
+                store.set_server(&server)?;
+            }
+            _ => {
+                log::warn!("my server is not here: forgetting its token");
+                store.set_token("")?;
+                token.clear();
+            }
+        }
+    }
+    // No address was entered: rahmen is somewhere on this network.
     if server.is_empty() {
-        server = find::server(own_server(&id, &token, store).as_ref()).context("looking for rahmen: no server answered on this Wi-Fi")?;
+        server = find::server(own_server(&id, &token).as_ref()).context("looking for rahmen: no server answered on this Wi-Fi")?;
         store.set_server(&server)?;
     }
 
@@ -159,7 +176,7 @@ fn fetch_and_show(mut wifi: BlockingWifi<EspWifi<'static>>, settings: &Settings,
     };
     let mut http = match ask(&server) {
         Err(e) => {
-            server = moved(&server, own_server(&id, &token, store).as_ref(), store).ok_or(e)?;
+            server = moved(&server, own_server(&id, &token).as_ref(), store).ok_or(e)?;
             ask(&server)?
         }
         Ok(http) => http,
@@ -237,11 +254,9 @@ fn fetch_and_show(mut wifi: BlockingWifi<EspWifi<'static>>, settings: &Settings,
 }
 
 /// What the server has to prove when the panel looks for it: nothing while the panel has no
-/// token, and nothing right after a setup (somebody stood in front of it and may have moved
-/// it to another server, which then answers 401 to the old token). Otherwise only the server
-/// that knows the token will do.
-fn own_server<'a>(id: &'a str, token: &'a str, store: &Store) -> Option<find::Known<'a>> {
-    (!token.is_empty() && !store.fresh()).then_some(find::Known { id, token })
+/// token; with one, only the server that knows it will do.
+fn own_server<'a>(id: &'a str, token: &'a str) -> Option<find::Known<'a>> {
+    (!token.is_empty()).then_some(find::Known { id, token })
 }
 
 /// The server did not answer at its address: where it is now, if it answers somewhere else.

@@ -28,7 +28,7 @@ pub fn answer(http_port: u16) -> String {
 
 /// Whether this datagram is a panel's question from the home network.
 fn asks(datagram: &[u8], from: SocketAddr) -> bool {
-    datagram.starts_with(QUESTION) && crate::auth::private(from.ip())
+    datagram.starts_with(QUESTION) && crate::auth::private(from.ip().to_canonical())
 }
 
 /// Device id and random number of a question that wants proof.
@@ -52,7 +52,8 @@ fn own_address(to: SocketAddr) -> Option<IpAddr> {
     let any: SocketAddr = if to.is_ipv6() { "[::]:0".parse().ok()? } else { "0.0.0.0:0".parse().ok()? };
     let socket = std::net::UdpSocket::bind(any).ok()?;
     socket.connect(to).ok()?;
-    Some(socket.local_addr().ok()?.ip())
+    // as the panel writes it: an IPv4 address also when this server listens on [::]
+    Some(socket.local_addr().ok()?.ip().to_canonical())
 }
 
 /// The answer to a question, with proof where it was asked for and can be given.

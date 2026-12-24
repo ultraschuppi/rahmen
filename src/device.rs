@@ -54,14 +54,22 @@ fn upsert(st: &AppState, body: &Value, ip: &str) -> Result<Device, Response> {
     if !valid_id(&id) {
         return Err(err(StatusCode::BAD_REQUEST, "invalid device_id"));
     }
+    // A small panel is one by its id. The kind decides how the token is handed out, and an
+    // announcement comes from anybody: it must not be able to claim the other sort.
+    let by_id = panels::ALL.iter().find(|p| id.starts_with(p.id_prefix));
+    let kind = match (by_id, s(body, "kind")) {
+        (Some(p), _) => Some(p.kind.to_owned()),
+        (None, Some(k)) if panels::small(Some(&k)).is_some() => return Err(err(StatusCode::BAD_REQUEST, "device_id does not fit this kind")),
+        (None, k) => k,
+    };
     let t = now();
+    // What an announcement says about a connected device is not taken: it carries no token.
+    // When it was last seen, where, and with which firmware comes from its fetches (`auth`).
     let _ = st.db.conn().execute(
         "INSERT INTO devices(device_id, mac, name, kind, fw_version, first_seen, last_seen, ip) VALUES(?,?,?,?,?,?,?,?) \
-         ON CONFLICT(device_id) DO UPDATE SET \
-         mac=CASE WHEN devices.approved=1 AND devices.mac IS NOT NULL THEN devices.mac ELSE excluded.mac END, \
-         kind=CASE WHEN devices.approved=1 THEN devices.kind ELSE excluded.kind END, \
-         fw_version=excluded.fw_version, last_seen=excluded.last_seen, ip=excluded.ip, name=COALESCE(devices.name, excluded.name)",
-        params![id, s(body, "mac"), s(body, "name"), s(body, "kind"), s(body, "fw_version"), t, t, ip],
+         ON CONFLICT(device_id) DO UPDATE SET mac=excluded.mac, kind=excluded.kind, fw_version=excluded.fw_version, \
+         last_seen=excluded.last_seen, ip=excluded.ip, name=COALESCE(devices.name, excluded.name) WHERE devices.approved=0",
+        params![id, s(body, "mac"), s(body, "name"), kind, s(body, "fw_version"), t, t, ip],
     );
     st.db.device(&id).ok_or_else(|| err(StatusCode::INTERNAL_SERVER_ERROR, "db"))
 }
@@ -75,10 +83,28 @@ fn token_for(st: &AppState, d: &Device) -> String {
     tok
 }
 
+/// A small panel's token, the one time it is handed out after connecting: one statement, so
+/// that of two who ask at the same moment only one gets it.
+fn hand_out_once(st: &AppState, id: &str) -> Option<String> {
+    let fresh: String = rand::rng().sample_iter(rand::distr::Alphanumeric).take(32).map(char::from).collect();
+    st.db
+        .conn()
+        .query_row(
+            "UPDATE devices SET token=COALESCE(NULLIF(token,''),?), token_given=1 WHERE device_id=? AND approved=1 AND token_given=0 RETURNING token",
+            params![fresh, id],
+            |r| r.get(0),
+        )
+        .ok()
+}
+
 fn paired(st: &AppState, d: &Device) -> Response {
+    paired_with(d, token_for(st, d))
+}
+
+fn paired_with(d: &Device, token: String) -> Response {
     Json(json!({
         "registered": true,
-        "device_token": token_for(st, d),
+        "device_token": token,
         "device_id": d.device_id,
         "config": device_config(),
         "server_time": now(),
@@ -100,12 +126,11 @@ pub async fn discover(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<S
         if panels::small(d.kind.as_deref()).is_none() {
             return paired(&st, &d);
         }
-        if !d.token_given {
-            let answer = paired(&st, &d);
-            let _ = st.db.conn().execute("UPDATE devices SET token_given=1 WHERE device_id=?", [&d.device_id]);
-            return answer;
+        if let Some(token) = hand_out_once(&st, &d.device_id) {
+            return paired_with(&d, token);
         }
-        if d.asks_again.is_none() {
+        // one log entry a day, however often it asks
+        if d.asks_again.is_none_or(|a| a < now() - 86400) {
             let id = &d.device_id;
             st.db.event("warn", &trh!("Panel {id} asks to be connected again", "Panel {id} möchte neu verbunden werden"), Some(id));
         }
@@ -151,11 +176,24 @@ pub async fn register(
         Ok(d) => d,
         Err(r) => return r,
     };
-    let _ = st.db.conn().execute("UPDATE devices SET approved=1 WHERE device_id=?", [&d.device_id]);
     let _ = st.db.set_kv("pairing_code", "null");
     let id = &d.device_id;
     st.db.event("info", &trh!("Frame {id} paired by code", "Rahmen {id} mit Code verbunden"), Some(&d.device_id));
+    if panels::small(d.kind.as_deref()).is_some() {
+        // the code is a person's consent: a new token, handed out this once
+        let _ = st.db.conn().execute("UPDATE devices SET approved=1, token=NULL, token_given=0, asks_again=NULL WHERE device_id=?", [id]);
+        return match hand_out_once(&st, id) {
+            Some(token) => paired_with(&d, token),
+            None => err(StatusCode::INTERNAL_SERVER_ERROR, "db"),
+        };
+    }
+    let _ = st.db.conn().execute("UPDATE devices SET approved=1 WHERE device_id=?", [&d.device_id]);
     paired(&st, &st.db.device(&d.device_id).unwrap_or(d))
+}
+
+/// Compares without giving away where two tokens differ.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
 fn auth(st: &AppState, id: &str, headers: &HeaderMap, ip: &str) -> Result<Device, Response> {
@@ -165,9 +203,8 @@ fn auth(st: &AppState, id: &str, headers: &HeaderMap, ip: &str) -> Result<Device
         .and_then(|v| v.strip_prefix("Bearer "))
         .unwrap_or("");
     match st.db.device(id) {
-        Some(d) if d.approved && !tok.is_empty() && d.token.as_deref() == Some(tok) => {
-            // it works with its token: whatever asked for a new one was not this panel
-            let _ = st.db.conn().execute("UPDATE devices SET last_seen=?, ip=?, asks_again=NULL WHERE device_id=?", params![now(), ip, id]);
+        Some(d) if d.approved && !tok.is_empty() && d.token.as_deref().is_some_and(|t| same(t, tok)) => {
+            let _ = st.db.conn().execute("UPDATE devices SET last_seen=?, ip=? WHERE device_id=?", params![now(), ip, id]);
             Ok(d)
         }
         _ => Err(err(StatusCode::UNAUTHORIZED, "invalid device token")),
@@ -449,6 +486,18 @@ mod small_panel {
         let v: Value = serde_json::from_slice(&body).unwrap();
         assert_eq!((v["registered"].as_bool(), v.get("device_token")), (Some(false), None));
         assert!(st.db.device("e1002_ddeeff").unwrap().asks_again.is_some());
+        // and what it claims about the connected panel is not taken
+        let liar = json!({ "device_id": "e1002_ddeeff", "mac": "00:00:00:00:00:00", "kind": "samsung_em32dx", "fw_version": "9" });
+        let (_, _, body) = call(&st, "POST", "/api/v1/device/discover", &[], liar).await;
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap().get("device_token"), None);
+        let d = st.db.device("e1002_ddeeff").unwrap();
+        assert_eq!((d.mac.as_deref(), d.kind.as_deref(), d.fw_version.as_deref()), (Some("aa:bb:cc:dd:ee:ff"), Some("seeed_e1002"), Some("0.1.0-b1")));
+        // a small panel is one by its id, whatever kind an announcement claims
+        let other = json!({ "device_id": "e1002_aabbcc", "kind": "samsung_em32dx" });
+        call(&st, "POST", "/api/v1/device/discover", &[], other).await;
+        assert_eq!(st.db.device("e1002_aabbcc").unwrap().kind.as_deref(), Some("seeed_e1002"));
+        let other = json!({ "device_id": "em32dx_aabbcc", "kind": "seeed_e1002" });
+        assert_eq!(call(&st, "POST", "/api/v1/device/discover", &[], other).await.0, 400);
 
         // no photo yet: nothing to paint, but it learns when to ask again
         let (code, h, _) = call(&st, "GET", "/api/v1/device/e1002_ddeeff/frame?battery_mv=3750&fw=0.1.0-b2", &auth, Value::Null).await;

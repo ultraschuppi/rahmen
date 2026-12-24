@@ -23,6 +23,9 @@ use crate::settings::{Display, Tone};
 pub struct Small {
     /// `kind` the firmware reports.
     pub kind: &'static str,
+    /// How the firmware's device ids start. What a device is follows from its id, which
+    /// cannot change, and not from the kind an announcement claims (`device.rs`).
+    pub id_prefix: &'static str,
     /// Part of render file names. Append a revision (`e1002b`) when the pipeline changes how a
     /// photo becomes a frame, so files made the old way are not served again.
     pub key: &'static str,
@@ -37,6 +40,7 @@ pub struct Small {
 
 pub const E1002: Small = Small {
     kind: "seeed_e1002",
+    id_prefix: "e1002_",
     key: "e1002",
     name: "reTerminal E1002",
     w: 800,

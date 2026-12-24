@@ -866,6 +866,10 @@ pub async fn panel_action(State(st): State<Shared>, Path((id, action)): Path<(St
             )?;
             st.db.event("info", &trh!("Frame {id} approved", "Rahmen {id} freigegeben"), Some(&id));
         }
+        // "asks to be connected again", but the panel works: not this panel was asking
+        "ignore" => {
+            st.db.conn().execute("UPDATE devices SET asks_again=NULL WHERE device_id=?", [&id])?;
+        }
         "forget" => {
             st.db.conn().execute("DELETE FROM devices WHERE device_id=?", [&id])?;
             // its battery readings go too: without the device row nobody knows whose they were
