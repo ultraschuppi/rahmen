@@ -727,6 +727,8 @@ pub async fn info_untis_schools(Json(b): Json<NameBody>) -> R {
     let r = blocking(move || sources::untis::search_schools(&b.name)).await?;
     match r {
         Ok(schools) => Ok(Json(json!({ "schools": schools })).into_response()),
+        // the search itself is down: no error, the page shows the way around it under the box
+        Err(e) if e.downcast_ref::<sources::untis::SearchDown>().is_some() => Ok(Json(json!({ "schools": [], "down": e.to_string() })).into_response()),
         Err(e) => Err(bad(&e.to_string())),
     }
 }

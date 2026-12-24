@@ -253,6 +253,8 @@ All of it is optional and set up in the web app under **Info**:
 - **School (WebUntis)**: one login per child. Timetables, changes and homework. Schools decide what
   students may see; some only release the next school day. If WebUntis has an outage or turns
   connections away (see status.untis.com), the web app says so; your login is fine then, try later.
+  If only the school search is down, paste the address of your school's WebUntis page
+  (`https://example.webuntis.com/WebUntis/?school=example`) into the search box or "WebUntis server".
 
 Public and school holidays come from [OpenHolidays](https://www.openholidaysapi.org) (no key, about
 35 countries with their regions; Settings › Times). Without a connection, Germany falls back to its

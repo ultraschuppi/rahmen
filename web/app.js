@@ -1377,14 +1377,22 @@ infoPages.kalender = () => infoPage({
 // Schule: WebUntis per child
 infoPages.schule = () => {
   const schools = {}; // kid index → school search hits
+  const down = {}; // kid index → the server's hint when the school search itself is down
+  // A pasted WebUntis address (https://example.webuntis.com/WebUntis/?school=example#/…)
+  // carries server and login name: no search needed.
+  const untisAddress = (s) => {
+    if (!/^https?:\/\//i.test(s) && !/webuntis\.\w+/i.test(s)) return null;
+    try { const a = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`); return { server: a.hostname, school: (a.searchParams.get('school') || '').trim() }; } catch { return null; }
+  };
   const kidCard = (k, i) => `
     <section class="card" data-kid="${i}">
       <div class="spread"><h2>${esc(k.name || t('Child', 'Kind'))}</h2><button class="icon" data-kdel="${i}" aria-label="${t('Remove', 'Entfernen')}">✕</button></div>
       <label class="field">${t('Name on the frame', 'Name auf dem Rahmen')}<input type="text" data-k="name" data-i="${i}" value="${esc(k.name)}" placeholder="${t('e.g. Mia', 'z. B. Mia')}"></label>
       <div class="row"><input type="text" class="grow" data-ksearch="${i}" placeholder="${t('Search a school, e.g. Goethe-Gymnasium', 'Schule suchen, z. B. Goethe-Gymnasium')}"><button data-kfind="${i}">${t('Search', 'Suchen')}</button></div>
       <div class="list small">${(schools[i] || []).map((sc, j) => `<button class="spread hit" data-kpick="${i}" data-j="${j}"><span>${esc(sc.name)}<span class="muted"> · ${esc(sc.address)}</span></span><span class="muted">${t('choose', 'wählen')}</span></button>`).join('')}</div>
+      ${down[i] ? `<p class="small" style="color:var(--red)">${esc(down[i])}</p>` : ''}
       <div class="row"><label class="field grow">${t('School', 'Schule')}<input type="text" data-k="school" data-i="${i}" value="${esc(k.school)}" placeholder="${t('Name or login name of the school', 'Name oder Anmeldename der Schule')}"></label>
-        <label class="field grow">${t('WebUntis server', 'WebUntis-Server')} <span class="muted">${t('(found automatically)', '(wird ermittelt)')}</span><input type="text" data-k="server" data-i="${i}" value="${esc(k.server)}" placeholder="${t('leave empty', 'leer lassen')}"></label></div>
+        <label class="field grow">${t('WebUntis server', 'WebUntis-Server')} <span class="muted">${t('(found automatically)', '(wird ermittelt)')}</span><input type="text" data-k="server" data-i="${i}" value="${esc(k.server)}" placeholder="${t('empty, or the WebUntis address', 'leer, oder die WebUntis-Adresse')}"></label></div>
       <div class="row"><label class="field grow">${t('User name', 'Benutzername')}<input type="text" data-k="user" data-i="${i}" value="${esc(k.user)}" autocomplete="off"></label>
         <label class="field grow">${t('Password', 'Passwort')}<input type="password" data-k="password" data-i="${i}" value="${esc(k.password)}" autocomplete="new-password"></label></div>
       <details><summary class="small muted">${t('Parent account: whose timetable?', 'Elternzugang: wessen Stundenplan?')}</summary>
@@ -1395,7 +1403,7 @@ infoPages.schule = () => {
     </section>`;
   return infoPage({
     title: t('School', 'Schule'), status: (x) => x.source === 'untis',
-    intro: t('Timetable, substitutions and homework per child from WebUntis. The school is enough: rahmen finds the server and login name itself when testing and saving.', 'Stundenplan, Vertretungen und Hausaufgaben je Kind aus WebUntis. Schule reicht: Server und Anmeldename ermittelt rahmen beim Testen und Speichern selbst.'),
+    intro: t('Timetable, substitutions and homework per child from WebUntis. The school is enough: rahmen finds the server and login name itself when testing and saving. Or paste the address of your school’s WebUntis page; that also works while the school search is down.', 'Stundenplan, Vertretungen und Hausaufgaben je Kind aus WebUntis. Schule reicht: Server und Anmeldename ermittelt rahmen beim Testen und Speichern selbst. Oder die Adresse der WebUntis-Seite der Schule einfügen; das geht auch, wenn die Schulsuche ausgefallen ist.'),
     body: ({ s }) => `
       <label class="field" style="flex-direction:row;align-items:center;gap:8px">${t('Fetch at', 'Abruf um')}<input type="time" id="ftime" value="${esc(s.info.untis.fetch_time)}"></label>
       ${s.info.untis.kids.map(kidCard).join('')}
@@ -1416,13 +1424,25 @@ infoPages.schule = () => {
       };
       $$('[data-kfind]').forEach((b) => b.onclick = async () => {
         const i = b.dataset.kfind; const name = $(`[data-ksearch="${i}"]`).value.trim(); if (!name) return;
+        const addr = untisAddress(name);
+        if (addr) {
+          const k = u.kids[i]; k.server = addr.server; k.school = addr.school || k.school;
+          delete schools[i]; delete down[i]; ctx.redraw();
+          toast(t('School taken from the address. Enter user name and password, then test.', 'Schule aus der Adresse übernommen. Benutzername und Passwort eintragen, dann testen.'));
+          return;
+        }
         b.disabled = true;
-        try { schools[i] = (await api('/api/info/untis-schools', { method: 'POST', json: { name } })).schools; if (!schools[i].length) toast(t('No school found', 'Keine Schule gefunden')); ctx.draw(); $(`[data-ksearch="${i}"]`).value = name; } catch (e) { fail(e); b.disabled = false; }
+        try {
+          const r = await api('/api/info/untis-schools', { method: 'POST', json: { name } });
+          schools[i] = r.schools;
+          if (r.down) down[i] = r.down; else { delete down[i]; if (!r.schools.length) toast(t('No school found', 'Keine Schule gefunden')); }
+          ctx.draw(); $(`[data-ksearch="${i}"]`).value = name;
+        } catch (e) { fail(e); b.disabled = false; }
       });
       onEnter('[data-ksearch]', (inp) => $(`[data-kfind="${inp.dataset.ksearch}"]`));
       $$('[data-kpick]').forEach((b) => b.onclick = () => {
         const sc = schools[b.dataset.kpick][b.dataset.j]; const k = u.kids[b.dataset.kpick];
-        k.server = sc.server; k.school = sc.login_name; delete schools[b.dataset.kpick]; ctx.redraw();
+        k.server = sc.server; k.school = sc.login_name; delete schools[b.dataset.kpick]; delete down[b.dataset.kpick]; ctx.redraw();
       });
       $$('[data-ktest]').forEach((b) => b.onclick = async () => {
         const out = $(`#ktest${b.dataset.ktest}`); out.textContent = t('Checking …', 'Prüfe …'); b.disabled = true;
