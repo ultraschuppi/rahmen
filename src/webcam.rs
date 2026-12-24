@@ -101,7 +101,7 @@ fn decode(bytes: &[u8]) -> Result<RgbImage> {
 
 /// Loads the picture behind the address.
 fn fetch(url: &str) -> Result<RgbImage> {
-    let mut resp = crate::sources::agent().get(url).call()?;
+    let mut resp = crate::sources::guard::agent_for(url, 4).get(url).call().map_err(|e| anyhow::anyhow!(crate::sources::guard::explain(&e)))?;
     if !resp.status().is_success() {
         let status = resp.status().as_u16();
         bail!(tr!("HTTP {status} from the webcam", "HTTP {status} von der Webcam"));

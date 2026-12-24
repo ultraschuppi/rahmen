@@ -241,8 +241,16 @@ fn client(st: &Shared, id: &str, fetch: bool) -> Result<Client, String> {
     if !fetch {
         return Err(tr!("Please start again in the application.", "Bitte in der Anwendung neu beginnen."));
     }
-    let agent: ureq::Agent = ureq::config::Config::builder().timeout_global(Some(std::time::Duration::from_secs(8))).max_redirects(0).user_agent(concat!("rahmen/", env!("CARGO_PKG_VERSION"))).build().new_agent();
-    let mut resp = agent.get(id).call().map_err(|e| tr!("The application’s description could not be loaded: {e}", "Die Beschreibung der Anwendung ließ sich nicht laden: {e}"))?;
+    // the name check above cannot see what the name resolves to: the guard does
+    let agent = crate::sources::guard::agent_public(0, 8);
+    let mut resp = agent.get(id).call().map_err(|e| {
+        let e = crate::sources::guard::explain(&e);
+        tr!("The application’s description could not be loaded: {e}", "Die Beschreibung der Anwendung ließ sich nicht laden: {e}")
+    })?;
+    if !resp.status().is_success() {
+        let status = resp.status().as_u16();
+        return Err(tr!("The application’s description could not be loaded: HTTP {status}", "Die Beschreibung der Anwendung ließ sich nicht laden: HTTP {status}"));
+    }
     let text = resp.body_mut().with_config().limit(64 * 1024).read_to_string().map_err(|e| tr!("The application’s description could not be loaded: {e}", "Die Beschreibung der Anwendung ließ sich nicht laden: {e}"))?;
     let v: Value = serde_json::from_str(&text).map_err(|_| tr!("The application’s description is not valid.", "Die Beschreibung der Anwendung ist nicht gültig."))?;
     if v["client_id"].as_str() != Some(id) {

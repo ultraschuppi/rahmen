@@ -61,7 +61,7 @@ fn net(e: &ureq::Error) -> String {
             "{e}. WebUntis ist von diesem Server aus gerade nicht erreichbar (Störung oder Sperre bei Untis, siehe status.untis.com); an den Zugangsdaten liegt es nicht. Später noch einmal versuchen."
         )
     } else {
-        e.to_string()
+        super::guard::explain(e)
     }
 }
 
@@ -333,7 +333,7 @@ fn cookie_header(resp: &ureq::http::Response<ureq::Body>) -> String {
 /// The web app's login: cookies that its endpoints accept.
 fn web_login(host: &str, school: &str, user: &str, password: &str) -> Result<String> {
     let url = format!("https://{host}/WebUntis/j_spring_security_check");
-    let resp = super::agent()
+    let resp = super::guard::agent_for(&url, 10)
         .post(&url)
         .header("Accept", "application/json")
         .send_form([("school", school), ("j_username", user), ("j_password", password), ("token", "")])
@@ -382,7 +382,8 @@ fn rpc_url(host: &str, school: &str) -> String {
 
 fn rpc(host: &str, school: &str, cookie: &str, method: &str, params: Value) -> Result<Value> {
     let body = json!({ "id": "rahmen", "method": method, "params": params, "jsonrpc": "2.0" });
-    let mut req = super::agent().post(&rpc_url(host, school)).header("Content-Type", "application/json");
+    let url = rpc_url(host, school);
+    let mut req = super::guard::agent_for(&url, 10).post(&url).header("Content-Type", "application/json");
     if !cookie.is_empty() {
         req = req.header("Cookie", cookie);
     }
@@ -493,7 +494,7 @@ impl Session {
     /// GET on the web app's own API with its session (falls back to the JSON-RPC one); body as text.
     fn web_get_text(&self, path_and_query: &str) -> Result<String> {
         let url = format!("https://{}/WebUntis/{path_and_query}", self.host);
-        let mut req = super::agent()
+        let mut req = super::guard::agent_for(&url, 10)
             .get(&url)
             .header("Cookie", self.web_cookie.as_deref().unwrap_or(&self.cookie))
             .header("Accept", "application/json, text/plain, */*")
@@ -1012,7 +1013,7 @@ pub struct Mobile {
 fn rpc_intern(host: &str, school: &str, method: &str, params: Value) -> Result<Value> {
     let url = rpc_url(host, school).replace("jsonrpc.do", "jsonrpc_intern.do");
     let body = json!({ "id": "rahmen", "method": method, "params": [params], "jsonrpc": "2.0" });
-    let resp = super::agent().post(&url).header("Content-Type", "application/json").send_json(&body).map_err(|e| { let e = net(&e); anyhow!(tr!("{host} unreachable: {e}", "{host} nicht erreichbar: {e}")) })?;
+    let resp = super::guard::agent_for(&url, 10).post(&url).header("Content-Type", "application/json").send_json(&body).map_err(|e| { let e = net(&e); anyhow!(tr!("{host} unreachable: {e}", "{host} nicht erreichbar: {e}")) })?;
     let v: Value = resp.into_body().read_json().map_err(|e| anyhow!(tr!("Could not read the answer from {host}: {e}", "Antwort von {host} unverständlich: {e}")))?;
     if let Some(err) = v.get("error") {
         let code = err.get("code").and_then(|c| c.as_i64()).unwrap_or(0);
