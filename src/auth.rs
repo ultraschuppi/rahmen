@@ -846,6 +846,27 @@ mod tests {
         assert!(!verify_sig(-7, spki.as_bytes(), b"hellO", sig.to_der().as_bytes()));
     }
 
+    /// RS256 passkeys: reachable from outside, so the refusals matter as much as the yes.
+    #[test]
+    fn rs256_signature() {
+        use rsa::pkcs8::{DecodePrivateKey, EncodePublicKey};
+        use rsa::signature::{SignatureEncoding, Signer};
+        use base64::{engine::general_purpose::STANDARD as B64, Engine};
+        let der = B64.decode(include_str!("testdata/package-test.key.b64").trim()).unwrap();
+        let key = rsa::PrivateKey::from_pkcs8_der(&der).unwrap();
+        let spki = key.to_public_key().to_public_key_der().unwrap();
+        let sig = rsa::pkcs1v15::SigningKey::<rsa::sha2::Sha256>::new(key).sign(b"hello").to_vec();
+        assert!(key_parses(-257, spki.as_bytes()));
+        assert!(verify_sig(-257, spki.as_bytes(), b"hello", &sig));
+        assert!(!verify_sig(-257, spki.as_bytes(), b"hellO", &sig), "another message");
+        let mut flipped = sig.clone();
+        flipped[100] ^= 1;
+        assert!(!verify_sig(-257, spki.as_bytes(), b"hello", &flipped), "a flipped bit");
+        assert!(!verify_sig(-257, spki.as_bytes(), b"hello", &sig[..sig.len() - 1]), "too short");
+        assert!(!verify_sig(-257, spki.as_bytes(), b"hello", &[]), "empty");
+        assert!(!verify_sig(-257, b"junk", b"hello", &sig), "no key");
+    }
+
     #[test]
     fn codes() {
         assert_eq!(normalize_code("1234 5678"), "12345678");

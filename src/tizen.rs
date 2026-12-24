@@ -568,7 +568,8 @@ mod tests {
     }
 
     /// A throwaway key made for this test only (PKCS#8, base64) and a fake certificate for it,
-    /// stored so the package hash checks packaging, not how a crate generates keys.
+    /// stored so the package hash checks packaging, not how a crate generates keys. It is the key
+    /// rsa 0.9 made from the old fixed seed (`Det(42)`), so the hash stayed the same.
     fn fixed_signer() -> Signer {
         let read = |s: &str| s.trim().to_string();
         Signer { key: read(include_str!("testdata/package-test.key.b64")), certs: vec![read(include_str!("testdata/package-test.cert.b64"))] }
