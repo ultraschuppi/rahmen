@@ -350,8 +350,12 @@ pub fn package(files: &[(String, Vec<u8>)], author: &Signer, distributor: &Signe
     let mut all = dist_files;
     all.push(("signature1.xml".to_string(), dist_xml.into_bytes()));
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    // Made on Unix whatever the host (zip 9 says DOS on Windows), as zip 2 wrote it.
-    let opt = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).system(zip::System::Unix);
+    // Made on Unix whatever the host (zip 9 says DOS on Windows), as zip 2 wrote it, and dated
+    // at the zip epoch: with zip's `time` feature on, the default would be now().
+    let opt = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .system(zip::System::Unix)
+        .last_modified_time(zip::DateTime::default());
     for (name, data) in &all {
         zip.start_file(name.as_str(), opt)?;
         zip.write_all(data)?;
@@ -565,36 +569,11 @@ mod tests {
         assert!(Signer::from_p12(&pfx.to_der(), "falsch").is_err());
     }
 
-    /// A signer from a fixed seed, so a package can be compared byte for byte across versions.
+    /// A throwaway key made for this test only (PKCS#8, base64) and a fake certificate for it,
+    /// stored so the package hash checks packaging, not how a crate generates keys.
     fn fixed_signer() -> Signer {
-        struct Det(u64);
-        impl rsa::rand_core::RngCore for Det {
-            fn next_u32(&mut self) -> u32 {
-                self.next_u64() as u32
-            }
-            fn next_u64(&mut self) -> u64 {
-                self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                let mut x = self.0;
-                x ^= x >> 33;
-                x = x.wrapping_mul(0xff51afd7ed558ccd);
-                x ^ (x >> 33)
-            }
-            fn fill_bytes(&mut self, d: &mut [u8]) {
-                for c in d.chunks_mut(8) {
-                    let v = self.next_u64().to_le_bytes();
-                    c.copy_from_slice(&v[..c.len()]);
-                }
-            }
-            fn try_fill_bytes(&mut self, d: &mut [u8]) -> Result<(), rsa::rand_core::Error> {
-                self.fill_bytes(d);
-                Ok(())
-            }
-        }
-        impl rsa::rand_core::CryptoRng for Det {}
-        let key = RsaPrivateKey::new(&mut Det(42), 2048).unwrap();
-        let mut cert = b"fixed-cert:".to_vec();
-        cert.extend_from_slice(key.to_public_key().to_pkcs1_der().unwrap().as_bytes());
-        Signer { key: B64.encode(key.to_pkcs8_der().unwrap().as_bytes()), certs: vec![B64.encode(&cert)] }
+        let read = |s: &str| s.trim().to_string();
+        Signer { key: read(include_str!("testdata/package-test.key.b64")), certs: vec![read(include_str!("testdata/package-test.cert.b64"))] }
     }
 
     /// The whole .wgt, bytes included, stays the same for the same app, keys and server.
