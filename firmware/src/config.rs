@@ -95,8 +95,8 @@ impl Store {
         // it is the one from before. And nobody has seen these settings work yet.
         self.nvs.set_str(KEY_ETAG, "")?;
         self.nvs.set_str(KEY_FRESH, "1")?;
-        // Another server does not know this panel.
-        self.nvs.set_str(KEY_TOKEN, "")?;
+        // The token stays for now: the server hands it out only once. The next start keeps it
+        // only if that server proves to be here (`fetch_and_show`), and sends it nowhere else.
         self.nvs.set_str(KEY_WAITS, "")?;
         Ok(())
     }

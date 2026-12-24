@@ -381,7 +381,7 @@ async fn main() -> anyhow::Result<()> {
     let (ver, listen) = (env!("CARGO_PKG_VERSION"), args.listen);
     state.db.event("info", &trh!("rahmen {ver} started on {listen}", "rahmen {ver} gestartet auf {listen}"), None);
     worker(state.clone());
-    tokio::spawn(discover::serve(args.listen));
+    tokio::spawn(discover::serve(args.listen, state.clone()));
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
     tracing::info!("open http://{} in a browser", args.listen);
     axum::serve(listener, app(state).into_make_service_with_connect_info::<SocketAddr>())

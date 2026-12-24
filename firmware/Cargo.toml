@@ -30,6 +30,8 @@ log = "0.4"
 anyhow = "1"
 esp-idf-svc = "0.54"
 embedded-graphics = "0.8"
+hmac = "0.12"
+sha2 = "0.10"
 qrcodegen = "1.8"
 # esp-idf-sys 0.39.0 checks its bindings against libc and fails on 0.2.192, which dropped `flock`
 # for this target. Remove the pin once esp-idf-sys follows.

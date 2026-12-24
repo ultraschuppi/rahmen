@@ -171,6 +171,10 @@ server (some networks keep devices apart), enter the address on that page
 (`http://raspberrypi.fritz.box:8765`). Hold a white button while pressing the green one to get
 back to the setup.
 
+A panel that lost its settings (for example after installing again with “erase”) has to be
+connected again: the web app shows “A panel asks to be connected again”. If nobody reset the
+panel, do not connect; something else on your network is using its name.
+
 The panel follows the same schedule as the frame and shows the same photo, cut to its shape,
 without the information column, until you give it pages of its own (next section). A server
 installed from a release fetches the firmware that belongs to its version and updates its

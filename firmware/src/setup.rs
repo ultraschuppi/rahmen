@@ -184,7 +184,8 @@ pub fn run(mut wifi: BlockingWifi<EspWifi<'static>>, store: Store, panel: &mut P
         if let Ok((ssid, password)) = wanted.try_recv() {
             match join(&mut wifi, &ssid, &password) {
                 Ok(()) => {
-                    let server = find::server().unwrap_or_default();
+                    // somebody is setting the panel up: any rahmen on this Wi-Fi will do
+                    let server = find::server(None).unwrap_or_default();
                     store.lock().unwrap().save(&Settings { ssid, password, server: server.clone() })?;
                     let _ = outcome_tx.send(Some(if server.is_empty() { server } else { format!("{server}{SERVER_PAGE}") }));
                     FreeRtos::delay_ms(2000);

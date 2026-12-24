@@ -136,6 +136,23 @@ function uploadSummary(added, existing, failed) {
 // -- router -----------------------------------------------------------------------
 const routes = {};
 let current = '';
+// A device waiting to be connected, or a small panel asking for it a second time.
+function pendingCard(d) {
+  if (!d.asks_again) {
+    return `<div class="warn stack"><div><b>${t('A frame is calling in', 'Ein Rahmen meldet sich')}</b><br><span class="small">${esc(d.device_id)} · ${esc(d.mac || '')} · ${ago(d.last_seen)}</span></div>
+      <div class="row"><button class="primary" data-approve="${esc(d.device_id)}">${t('Connect', 'Verbinden')}</button></div></div>`;
+  }
+  const fetched = d.last_seen ? t(`It last fetched a picture with its token ${ago(d.last_seen)}.`, `Zuletzt hat es ${ago(d.last_seen)} mit seinem Token ein Bild geholt.`) : '';
+  return `<div class="warn stack"><div><b>${t('A panel asks to be connected again', 'Ein Panel möchte neu verbunden werden')}</b><br><span class="small">${esc(d.name || d.device_id)} · ${t('asked', 'gefragt')} ${ago(d.asks_again)}</span><br>
+      <span class="small">${t('It was set up again or lost its settings. If nobody did that and the panel still shows new pictures, something else on your network is using its name: then do not connect.', 'Es wurde neu eingerichtet oder hat seine Einstellungen verloren. Wenn das niemand getan hat und das Panel weiter neue Bilder zeigt, benutzt etwas anderes in eurem Netz seinen Namen: dann nicht verbinden.')} ${fetched}</span></div>
+      <div class="row"><button class="primary" data-approve="${esc(d.device_id)}">${t('Connect again', 'Neu verbinden')}</button><button data-ignore="${esc(d.device_id)}">${t('The panel works, ignore', 'Das Panel läuft, ignorieren')}</button></div></div>`;
+}
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest && e.target.closest('[data-ignore]');
+  if (!b) return;
+  try { await api(`/api/panels/${b.dataset.ignore}/ignore`, { method: 'POST' }); route(); } catch (err) { fail(err); }
+});
+
 async function route() {
   const hash = location.hash.replace(/^#\/?/, '') || 'jetzt';
   const [pathPart, query] = hash.split('?');
@@ -175,8 +192,7 @@ routes.jetzt = async () => {
 
   let pending = '';
   for (const d of s.pending) {
-    pending += `<div class="warn stack"><div><b>${t('A frame is calling in', 'Ein Rahmen meldet sich')}</b><br><span class="small">${esc(d.device_id)} · ${esc(d.mac || '')} · ${ago(d.last_seen)}</span></div>
-      <div class="row"><button class="primary" data-approve="${esc(d.device_id)}">${t('Connect', 'Verbinden')}</button></div></div>`;
+    pending += pendingCard(d);
   }
   let setup = '';
   if (!panel && !s.pending.length) {
@@ -645,7 +661,7 @@ routes.einstellungen = async () => {
   const problems = log.events.filter((e) => e.level === 'error' && e.at > day).length;
   let html = `<h1>${t('Settings', 'Einstellungen')}</h1>`;
   for (const d of st.pending) {
-    html += `<div class="warn stack"><div><b>${t('A frame is calling in', 'Ein Rahmen meldet sich')}</b><br><span class="small">${esc(d.device_id)} · ${esc(d.mac || '')}</span></div><button class="primary" data-approve="${esc(d.device_id)}">${t('Connect', 'Verbinden')}</button></div>`;
+    html += pendingCard(d);
   }
   html += `<section class="card tight stack">`;
   if (panel) {
@@ -775,7 +791,7 @@ routes.rahmen = async () => {
   const s = data.settings;
   let html = `<div class="spread"><a href="#/einstellungen" class="btn">${t('‹ Settings', '‹ Einstellungen')}</a><button class="primary" id="save" disabled>${t('Save', 'Speichern')}</button></div><h1>${t('Frame', 'Rahmen')}</h1>`;
   for (const d of st.pending) {
-    html += `<div class="warn stack"><div><b>${t('A frame is calling in', 'Ein Rahmen meldet sich')}</b><br><span class="small">${esc(d.device_id)} · ${esc(d.mac || '')}</span></div><button class="primary" data-approve="${esc(d.device_id)}">${t('Connect', 'Verbinden')}</button></div>`;
+    html += pendingCard(d);
   }
   for (const p of st.panels) {
     const d = p.device;

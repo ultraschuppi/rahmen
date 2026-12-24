@@ -1703,6 +1703,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "clap",
+ "hmac",
  "http-body-util",
  "image",
  "kamadak-exif",
