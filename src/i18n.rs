@@ -75,6 +75,11 @@ pub fn lang() -> Lang {
     REQUEST.try_with(|l| *l).unwrap_or_else(|_| household())
 }
 
+/// The same for work that leaves the async threads (`spawn_blocking`).
+pub fn scope_sync<T>(l: Lang, f: impl FnOnce() -> T) -> T {
+    REQUEST.sync_scope(l, f)
+}
+
 /// Runs `f` with `l` as the request's language.
 pub async fn scope<F: Future>(l: Lang, f: F) -> F::Output {
     REQUEST.scope(l, f).await

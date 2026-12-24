@@ -139,6 +139,7 @@ pub async fn state(State(st): State<Shared>) -> R {
                 "reported_at": tel.map(|t| t.2),
                 "missed_wake": d.missed_wake(t),
                 "model": crate::panels::small(d.kind.as_deref()).map(|s| s.name),
+                "own_pages": crate::panels::small(d.kind.as_deref()).is_some() && crate::pages::config(&st.db, &d.device_id).own(),
             })
         };
         // "panel" is the frame the pages talk about: the large one where there is one.

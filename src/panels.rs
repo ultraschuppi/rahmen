@@ -9,8 +9,8 @@
 //!   304  nothing new, the panel keeps its picture and does not refresh
 //!   204  nothing to show yet
 //!
-//! It follows the household's one schedule and shows the slot's photo on its own, without the
-//! information column: that is laid out for the large panel.
+//! Until it is given pages of its own (`pages.rs`) it follows the household's schedule and shows
+//! the slot's photo, without the information column: that is laid out for the large panel.
 
 use anyhow::Result;
 use image::GrayImage;
@@ -81,18 +81,34 @@ impl Small {
         out
     }
 
-    /// The photo as this panel shows it: the frame's bytes and a preview.
-    /// `crop` is the photo's landscape cutout; it is narrowed to this panel's shape around its centre.
-    pub fn render(&self, path: &Path, crop: Option<Crop>, fit: &str, d: &Display, t: &Tone) -> Result<(Vec<u8>, Vec<u8>)> {
+    /// The inverse of `pack`: ink indices from a frame, for previews.
+    pub fn unpack(&self, frame: &[u8]) -> GrayImage {
+        let ink = |code: u8| self.codes.iter().position(|c| *c == code).unwrap_or(1) as u8;
+        GrayImage::from_fn(self.w, self.h, |x, y| {
+            let b = frame.get((y * self.w / 2 + x / 2) as usize).copied().unwrap_or(0x11);
+            image::Luma([ink(if x % 2 == 0 { b >> 4 } else { b & 15 })])
+        })
+    }
+
+    /// The photo laid into `w` × `h` with the tone applied, before quantizing.
+    /// `crop` is the photo's landscape cutout; it is narrowed to the wanted shape around its centre.
+    #[allow(clippy::too_many_arguments)]
+    pub fn canvas(&self, path: &Path, crop: Option<Crop>, fit: &str, w: u32, h: u32, d: &Display, t: &Tone) -> Result<image::RgbImage> {
         let img = render::open_photo(path)?;
         let fit = match fit {
             "crop" | "whole" => fit,
-            _ if crop.is_some() || render::crop_loss(img.width(), img.height(), self.w, self.h) <= d.auto_crop_limit => "crop",
+            _ if crop.is_some() || render::crop_loss(img.width(), img.height(), w, h) <= d.auto_crop_limit => "crop",
             _ => "whole",
         };
         let bg = if d.background == "black" { [0, 0, 0] } else { [255, 255, 255] };
-        let mut frame = render::compose(&img, self.w, self.h, fit, crop, bg);
+        let mut frame = render::compose(&img, w, h, fit, crop, bg);
         render::apply_tone(&mut frame, t);
+        Ok(frame)
+    }
+
+    /// The photo as this panel shows it: the frame's bytes and a preview.
+    pub fn render(&self, path: &Path, crop: Option<Crop>, fit: &str, d: &Display, t: &Tone) -> Result<(Vec<u8>, Vec<u8>)> {
+        let frame = self.canvas(path, crop, fit, self.w, self.h, d, t)?;
         let idx = render::quantize(&frame, &t.measured, t.dither != "none");
         Ok((self.pack(&idx), render::jpeg(&render::simulate(&idx, &t.measured, 900), 85)?))
     }
@@ -112,6 +128,7 @@ mod tests {
         assert_eq!(raw.len(), 800 * 480 / 2);
         // blue and green are 5 and 6 on the controller; white stays 1
         assert_eq!((raw[0], raw[1]), (0x56, 0x11));
+        assert_eq!(E1002.unpack(&raw), idx);
     }
 
     #[test]

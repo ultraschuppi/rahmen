@@ -1,0 +1,836 @@
+//! Operations: what scripts and agents can do, defined once.
+//!
+//! Every entry of `ALL` is reachable three ways with the same name, arguments and answer:
+//! `POST /api/op/<name>` (JSON), as a tool at `/mcp`, and as `rahmen api <name> key=value …`.
+//! Who may call what follows from the caller (`tokens::Actor`): a person signed in to the web
+//! app, or a token with its scope. Managing access (the token operations) is for persons only.
+
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
+use base64::Engine;
+use serde_json::{json, Map, Value};
+
+use crate::db::now;
+use crate::pages::{self, Page, PanelConfig};
+use crate::panels;
+use crate::sched::Sched;
+use crate::tiles::{self, Input};
+use crate::tokens::{self, Actor, Scope};
+use crate::Shared;
+
+pub enum Out {
+    Json(Value),
+    Png(Vec<u8>),
+}
+
+pub struct OpErr {
+    pub status: StatusCode,
+    pub msg: String,
+}
+
+fn bad(msg: impl Into<String>) -> OpErr {
+    OpErr { status: StatusCode::BAD_REQUEST, msg: msg.into() }
+}
+fn forbidden(msg: impl Into<String>) -> OpErr {
+    OpErr { status: StatusCode::FORBIDDEN, msg: msg.into() }
+}
+fn missing(msg: impl Into<String>) -> OpErr {
+    OpErr { status: StatusCode::NOT_FOUND, msg: msg.into() }
+}
+fn failed(e: impl std::fmt::Display) -> OpErr {
+    OpErr { status: StatusCode::INTERNAL_SERVER_ERROR, msg: e.to_string() }
+}
+
+type Res = Result<Out, OpErr>;
+
+/// Who may call an operation.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Needs {
+    /// Any token.
+    Any,
+    /// Scope `tiles` or `all`.
+    Tiles,
+    /// Scope `all`.
+    All,
+    /// Signed in to the web app: tokens never manage access.
+    Person,
+}
+
+pub struct Op {
+    pub name: &'static str,
+    pub about: &'static str,
+    pub needs: Needs,
+    /// Changes nothing (MCP `readOnlyHint`).
+    pub reads: bool,
+    /// JSON schema of the arguments, as a JSON text.
+    pub args: &'static str,
+    pub run: fn(&Shared, &Actor, &Map<String, Value>) -> Res,
+}
+
+impl Op {
+    pub fn allowed(&self, a: &Actor) -> bool {
+        match self.needs {
+            Needs::Any => true,
+            Needs::Tiles => a.may_manage(),
+            Needs::All => a.all(),
+            Needs::Person => a.is_person(),
+        }
+    }
+    pub fn schema(&self) -> Value {
+        serde_json::from_str(self.args).unwrap_or_else(|_| json!({ "type": "object" }))
+    }
+}
+
+macro_rules! schema {
+    ($props:expr, $required:expr) => {
+        concat!(r#"{"type": "object", "properties": {"#, $props, r#"}, "required": "#, $required, r#", "additionalProperties": false}"#)
+    };
+}
+
+pub const ALL: &[Op] = &[
+    Op {
+        name: "tiles_kinds",
+        about: "Describes the kinds of tiles (number, list, status, text), their fields and limits. Read this before creating a tile.",
+        needs: Needs::Any,
+        reads: true,
+        args: schema!("", "[]"),
+        run: |_, _, _| Ok(Out::Json(tiles::kinds())),
+    },
+    Op {
+        name: "tiles_list",
+        about: "Lists the tiles you can see with their current content, including the server's own (rahmen.weather, rahmen.today, rahmen.tomorrow). With trash=true: the deleted ones, which can be restored for 30 days.",
+        needs: Needs::Any,
+        reads: true,
+        args: schema!(r#""trash": {"type": "boolean"}"#, "[]"),
+        run: tiles_list,
+    },
+    Op {
+        name: "tiles_get",
+        about: "One tile with its content, when it was last updated and whether it counts as old.",
+        needs: Needs::Any,
+        reads: true,
+        args: schema!(r#""key": {"type": "string"}"#, r#"["key"]"#),
+        run: tiles_get,
+    },
+    Op {
+        name: "tiles_set",
+        about: "Creates a tile or updates it. Send only what changes: for a number tile that exists, key and value are enough. A tile shows on a panel once a page of that panel names its key (panels_configure). Panels refresh on their schedule, not at once.",
+        needs: Needs::Any,
+        reads: false,
+        args: concat!(r#"{"type": "object", "properties": {"#, r#"
+"key": {"type": "string", "description": "Name of the tile: 1 to 64 of a-z, 0-9, '.', '_', '-'. Use a prefix for your area, e.g. work.open_prs"},
+"kind": {"type": "string", "enum": ["number", "list", "status", "text"], "description": "What the tile holds. Needed when it is created; see tiles_kinds"},
+"label": {"type": "string", "description": "Shown above the value (up to 60 characters). Kept when left out"},
+"value": {"type": "number", "description": "number: the value. One value is kept per day as its course"},
+"unit": {"type": "string", "description": "number: short unit after the value, e.g. h or %"},
+"good": {"type": "string", "enum": ["up", "down", "none"], "description": "number: which direction is good news (colours the change)"},
+"history": {"type": "array", "items": {"type": "number"}, "description": "number: replaces the stored course, oldest first, ending with today"},
+"lines": {"type": "array", "items": {"type": "string"}, "description": "list: up to 8 lines"},
+"state": {"type": "string", "enum": ["ok", "warning", "problem"], "description": "status: the state"},
+"text": {"type": "string", "description": "status: a short explanation; text: the text (up to 160 characters)"},
+"valid_minutes": {"type": "integer", "description": "After this long without an update the tile is shown as old. 0 = never"}
+"#, r#"}, "required": ["key"], "additionalProperties": false}"#),
+        run: tiles_set,
+    },
+    Op {
+        name: "tiles_delete",
+        about: "Moves a tile to the trash. Pages that name it show an empty place. It can be restored for 30 days.",
+        needs: Needs::Tiles,
+        reads: false,
+        args: schema!(r#""key": {"type": "string"}"#, r#"["key"]"#),
+        run: |st, a, v| tiles_trash(st, a, v, true),
+    },
+    Op {
+        name: "tiles_restore",
+        about: "Takes a tile back out of the trash.",
+        needs: Needs::Tiles,
+        reads: false,
+        args: schema!(r#""key": {"type": "string"}"#, r#"["key"]"#),
+        run: |st, a, v| tiles_trash(st, a, v, false),
+    },
+    Op {
+        name: "tiles_preview",
+        about: "A picture of how a tile looks on a small panel: a stored one (key), or a draft given with the fields of tiles_set, which is not stored.",
+        needs: Needs::Any,
+        reads: true,
+        args: concat!(r#"{"type": "object", "properties": {"#, r#"
+"key": {"type": "string", "description": "A stored tile; or the name the draft would get"},
+"kind": {"type": "string", "enum": ["number", "list", "status", "text"]},
+"label": {"type": "string"},
+"value": {"type": "number"},
+"unit": {"type": "string"},
+"good": {"type": "string", "enum": ["up", "down", "none"]},
+"history": {"type": "array", "items": {"type": "number"}},
+"lines": {"type": "array", "items": {"type": "string"}},
+"state": {"type": "string", "enum": ["ok", "warning", "problem"]},
+"text": {"type": "string"}
+"#, r#"}, "required": [], "additionalProperties": false}"#),
+        run: tiles_preview,
+    },
+    Op {
+        name: "panels_list",
+        about: "The panels of the household: id, name, model, size, whether a panel can have pages of its own, and when it wakes next.",
+        needs: Needs::All,
+        reads: true,
+        args: schema!("", "[]"),
+        run: panels_list,
+    },
+    Op {
+        name: "panels_get",
+        about: "One panel with its pages and schedule, the page that is on now and when the next one starts.",
+        needs: Needs::All,
+        reads: true,
+        args: schema!(r#""id": {"type": "string"}"#, r#"["id"]"#),
+        run: panels_get,
+    },
+    Op {
+        name: "panels_configure",
+        about: "Sets what a small panel shows and when. mode 'mirror': the frame's times and photos. mode 'own': the schedule below. pages: name → {kind: 'board' (up to 6 tiles, with a title) or 'photo' (a picture from the library, up to 3 tiles in a strip under it), title, tiles: [keys]}. schedule: list of {days: ['mon'…'sun'] (empty = every day), from: 'HH:MM', page, and for a page that repeats: until: 'HH:MM' and every_minutes (5 or more)}. Parts left out stay as they are; a part given replaces the old one whole. The panel takes the change at its next wake.",
+        needs: Needs::All,
+        reads: false,
+        args: schema!(
+            r#""id": {"type": "string"}, "mode": {"type": "string", "enum": ["mirror", "own"]}, "pages": {"type": "object", "additionalProperties": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["photo", "board"]}, "title": {"type": "string"}, "tiles": {"type": "array", "items": {"type": "string"}}}, "required": ["kind"]}}, "schedule": {"type": "array", "items": {"type": "object", "properties": {"days": {"type": "array", "items": {"type": "string"}}, "from": {"type": "string"}, "until": {"type": "string"}, "every_minutes": {"type": "integer"}, "page": {"type": "string"}}, "required": ["from", "page"]}}"#,
+            r#"["id"]"#
+        ),
+        run: panels_configure,
+    },
+    Op {
+        name: "panels_preview",
+        about: "A picture of what a small panel shows: now (only id), one of its pages (page: name), or a draft page that is not stored (draft: {kind, title, tiles}).",
+        needs: Needs::All,
+        reads: true,
+        args: schema!(
+            r#""id": {"type": "string"}, "page": {"type": "string"}, "draft": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["photo", "board"]}, "title": {"type": "string"}, "tiles": {"type": "array", "items": {"type": "string"}}}, "required": ["kind"]}"#,
+            r#"["id"]"#
+        ),
+        run: panels_preview,
+    },
+    Op {
+        name: "tokens_list",
+        about: "The access tokens that work (never their secrets).",
+        needs: Needs::Person,
+        reads: true,
+        args: schema!("", "[]"),
+        run: |st, _, _| Ok(Out::Json(json!({ "tokens": tokens::list(&st.db) }))),
+    },
+    Op {
+        name: "tokens_create",
+        about: "Makes an access token; its secret is in the answer once and cannot be shown again. scope: values (update tiles of its own), tiles (also create and delete them), all (everything except managing access). prefix narrows it to keys starting with it.",
+        needs: Needs::Person,
+        reads: false,
+        args: schema!(r#""name": {"type": "string"}, "scope": {"type": "string", "enum": ["values", "tiles", "all"]}, "prefix": {"type": "string"}"#, r#"["name", "scope"]"#),
+        run: tokens_create,
+    },
+    Op {
+        name: "tokens_revoke",
+        about: "Makes a token stop working, now.",
+        needs: Needs::Person,
+        reads: false,
+        args: schema!(r#""id": {"type": "integer"}"#, r#"["id"]"#),
+        run: tokens_revoke,
+    },
+];
+
+pub fn find(name: &str) -> Option<&'static Op> {
+    ALL.iter().find(|o| o.name == name)
+}
+
+fn text<'a>(v: &'a Map<String, Value>, key: &str) -> Result<&'a str, OpErr> {
+    v.get(key).and_then(Value::as_str).ok_or_else(|| bad(format!("'{key}' is missing")))
+}
+
+/// A tile as scripts see it: its fields, and whether it counts as old.
+fn shown(t: &tiles::Tile) -> Value {
+    let mut v = serde_json::to_value(t).unwrap_or_default();
+    if let Some(o) = v.as_object_mut() {
+        o.insert("stale".into(), json!(t.stale(now())));
+        o.insert("built_in".into(), json!(t.built_in()));
+    }
+    v
+}
+
+fn tiles_list(st: &Shared, a: &Actor, v: &Map<String, Value>) -> Res {
+    let trash = v.get("trash").and_then(Value::as_bool).unwrap_or(false);
+    let all = if trash { tiles::list(&st.db, true) } else { tiles::all(&Sched::new(&st.db)) };
+    let list: Vec<Value> = all.iter().filter(|t| a.may_read(&t.key)).map(shown).collect();
+    Ok(Out::Json(json!({ "tiles": list })))
+}
+
+fn stored(st: &Shared, a: &Actor, key: &str) -> Result<tiles::Tile, OpErr> {
+    let t = if key.starts_with(tiles::BUILT_IN) { tiles::all(&Sched::new(&st.db)).into_iter().find(|t| t.key == key) } else { tiles::get(&st.db, key).filter(|t| t.deleted_at.is_none()) };
+    t.filter(|t| a.may_read(&t.key)).ok_or_else(|| missing(format!("there is no tile '{key}'")))
+}
+
+fn tiles_get(st: &Shared, a: &Actor, v: &Map<String, Value>) -> Res {
+    Ok(Out::Json(shown(&stored(st, a, text(v, "key")?)?)))
+}
+
+fn input(v: &Map<String, Value>) -> Result<Input, OpErr> {
+    let mut fields = v.clone();
+    fields.remove("key");
+    serde_json::from_value(Value::Object(fields)).map_err(|e| bad(e.to_string()))
+}
+
+fn tiles_set(st: &Shared, a: &Actor, v: &Map<String, Value>) -> Res {
+    let key = text(v, "key")?;
+    let input = input(v)?;
+    let old = tiles::get(&st.db, key).filter(|t| t.deleted_at.is_none());
+    a.may_write(key, old.is_some(), old.as_ref().and_then(|t| t.owner.as_deref())).map_err(forbidden)?;
+    if let (None, Some(owner)) = (&old, a.owner()) {
+        if tiles::count_owned(&st.db, owner) >= tokens::MAX_TILES {
+            return Err(forbidden(format!("this token has {} tiles already; delete some first", tokens::MAX_TILES)));
+        }
+    }
+    let tz = Sched::new(&st.db).tz;
+    let t = tiles::set(&st.db, key, &input, a.owner(), tz).map_err(bad)?;
+    if old.is_none() {
+        let who = a.owner().unwrap_or("web app");
+        st.db.event("info", &trh!("Tile {key} created ({who})", "Kachel {key} angelegt ({who})"), None);
+    }
+    Ok(Out::Json(shown(&t)))
+}
+
+fn tiles_trash(st: &Shared, a: &Actor, v: &Map<String, Value>, delete: bool) -> Res {
+    let key = text(v, "key")?;
+    let t = tiles::get(&st.db, key).filter(|t| t.deleted_at.is_some() != delete).ok_or_else(|| missing(format!("there is no tile '{key}'")))?;
+    a.may_write(key, true, t.owner.as_deref()).map_err(forbidden)?;
+    if !tiles::trash(&st.db, key, delete) {
+        return Err(missing(format!("there is no tile '{key}'")));
+    }
+    let who = a.owner().unwrap_or("web app");
+    let msg = if delete { trh!("Tile {key} deleted ({who})", "Kachel {key} gelöscht ({who})") } else { trh!("Tile {key} restored ({who})", "Kachel {key} wiederhergestellt ({who})") };
+    st.db.event("info", &msg, None);
+    Ok(Out::Json(json!({ "ok": true })))
+}
+
+fn tiles_preview(st: &Shared, a: &Actor, v: &Map<String, Value>) -> Res {
+    let sc = Sched::new(&st.db);
+    let key = v.get("key").and_then(Value::as_str).unwrap_or("draft");
+    let tile = if v.keys().any(|k| k != "key") {
+        if !a.may_read(key) {
+            return Err(forbidden("outside this token's prefix"));
+        }
+        let old = tiles::get(&st.db, key).filter(|t| t.deleted_at.is_none());
+        tiles::draft(old.as_ref(), key, &input(v)?, sc.tz).map_err(bad)?
+    } else {
+        stored(st, a, text(v, "key")?)?
+    };
+    pages::tile_preview(&sc, &panels::E1002, &tile).map(Out::Png).map_err(failed)
+}
+
+/// The small panel `id`, as device and model.
+fn small(st: &Shared, id: &str) -> Result<(crate::db::Device, &'static panels::Small), OpErr> {
+    let d = st.db.device(id).ok_or_else(|| missing(format!("there is no panel '{id}'")))?;
+    let p = panels::small(d.kind.as_deref()).ok_or_else(|| bad("this panel is the large frame: it has no pages of its own, its picture is set up in the web app"))?;
+    Ok((d, p))
+}
+
+fn panel_json(st: &Shared, d: &crate::db::Device, detail: bool) -> Value {
+    let model = panels::small(d.kind.as_deref());
+    let mut v = json!({
+        "id": d.device_id,
+        "name": d.name,
+        "kind": d.kind,
+        "model": model.map(|m| m.name),
+        "width": model.map_or(crate::render::NATIVE_W, |m| m.w),
+        "height": model.map_or(crate::render::NATIVE_H, |m| m.h),
+        "pages_of_its_own": model.is_some(),
+        "approved": d.approved,
+        "last_seen": d.last_seen,
+        "next_wake": d.next_wake,
+    });
+    if let (true, Some(_)) = (detail, model) {
+        let cfg = pages::config(&st.db, &d.device_id);
+        let sc = Sched::new(&st.db);
+        let (current, next) = if cfg.own() { cfg.plan(sc.tz, now()) } else { (None, None) };
+        v["mode"] = json!(cfg.mode);
+        v["pages"] = json!(cfg.pages);
+        v["schedule"] = json!(cfg.schedule);
+        v["now"] = json!(current.map(|(since, page)| json!({ "page": page, "since": since })));
+        v["next_change"] = json!(next);
+        v["limits"] = json!({ "tiles_on_a_board": crate::board::MAX_BOARD, "tiles_under_a_photo": crate::board::MAX_STRIP });
+    }
+    v
+}
+
+fn panels_list(st: &Shared, _: &Actor, _: &Map<String, Value>) -> Res {
+    let list: Vec<Value> = st.db.devices().iter().map(|d| panel_json(st, d, false)).collect();
+    Ok(Out::Json(json!({ "panels": list })))
+}
+
+fn panels_get(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
+    let d = st.db.device(text(v, "id")?).ok_or_else(|| missing("there is no such panel"))?;
+    Ok(Out::Json(panel_json(st, &d, true)))
+}
+
+fn panels_configure(st: &Shared, a: &Actor, v: &Map<String, Value>) -> Res {
+    let (d, _) = small(st, text(v, "id")?)?;
+    let mut cfg = pages::config(&st.db, &d.device_id);
+    if let Some(m) = v.get("mode") {
+        cfg.mode = m.as_str().unwrap_or_default().to_string();
+    }
+    if let Some(p) = v.get("pages") {
+        cfg.pages = serde_json::from_value(p.clone()).map_err(|e| bad(format!("pages: {e}")))?;
+    }
+    if let Some(s) = v.get("schedule") {
+        cfg.schedule = serde_json::from_value(s.clone()).map_err(|e| bad(format!("schedule: {e}")))?;
+    }
+    pages::save_config(&st.db, &d.device_id, &mut cfg).map_err(bad)?;
+    let (id, who) = (&d.device_id, a.owner().unwrap_or("web app"));
+    st.db.event("info", &trh!("Pages of panel {id} changed ({who})", "Seiten von Panel {id} geändert ({who})"), Some(id));
+    Ok(Out::Json(panel_json(st, &d, true)))
+}
+
+fn panels_preview(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
+    let (d, panel) = small(st, text(v, "id")?)?;
+    let draft: Option<Page> = v.get("draft").map(|p| serde_json::from_value(p.clone()).map_err(|e| bad(format!("draft: {e}")))).transpose()?;
+    if let Some(p) = &draft {
+        // the same checks a stored page gets
+        let mut probe = PanelConfig { pages: [("draft".to_string(), p.clone())].into(), ..Default::default() };
+        probe.validate().map_err(bad)?;
+    }
+    let sc = Sched::new(&st.db);
+    match pages::preview(&sc, &st.paths, &d.device_id, panel, draft.as_ref(), v.get("page").and_then(Value::as_str)) {
+        Ok(Some(png)) => Ok(Out::Png(png)),
+        Ok(None) => Err(missing("nothing to show: the library has no picture for this panel yet")),
+        Err(e) => Err(bad(e.to_string())),
+    }
+}
+
+fn tokens_create(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
+    let scope = Scope::parse(text(v, "scope")?).ok_or_else(|| bad("scope: values, tiles or all"))?;
+    let prefix = v.get("prefix").and_then(Value::as_str).unwrap_or("");
+    let (t, secret) = tokens::create(&st.db, text(v, "name")?, scope, prefix).map_err(bad)?;
+    let (name, scope) = (&t.name, t.scope.name());
+    st.db.event("info", &trh!("Access token “{name}” created (scope {scope})", "Zugangs-Token „{name}“ angelegt (Umfang {scope})"), None);
+    Ok(Out::Json(json!({ "token": t, "secret": secret })))
+}
+
+fn tokens_revoke(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
+    let id = v.get("id").and_then(Value::as_i64).ok_or_else(|| bad("'id' is missing"))?;
+    let t = tokens::get(&st.db, id).filter(|t| t.revoked_at.is_none()).ok_or_else(|| missing("there is no such token"))?;
+    tokens::revoke(&st.db, id);
+    let name = &t.name;
+    st.db.event("info", &trh!("Access token “{name}” revoked", "Zugangs-Token „{name}“ widerrufen"), None);
+    Ok(Out::Json(json!({ "ok": true })))
+}
+
+/// Runs an operation off the async threads: they read the database and may draw.
+pub async fn call(st: &Shared, actor: &Actor, name: &str, args: Value) -> Res {
+    let op = find(name).ok_or_else(|| missing(format!("there is no operation '{name}'")))?;
+    if !op.allowed(actor) {
+        return Err(forbidden(match op.needs {
+            Needs::Person => "managing access is only possible signed in to the web app, not with a token",
+            Needs::All => "this needs a token with scope 'all'",
+            _ => "this needs a token with scope 'tiles' or 'all'",
+        }));
+    }
+    let args = match args {
+        Value::Object(m) => m,
+        Value::Null => Map::new(),
+        _ => return Err(bad("arguments must be a JSON object")),
+    };
+    let (st, actor) = (st.clone(), actor.clone());
+    let lang = crate::i18n::lang();
+    tokio::task::spawn_blocking(move || crate::i18n::scope_sync(lang, || (op.run)(&st, &actor, &args))).await.map_err(failed)?
+}
+
+// -- HTTP ------------------------------------------------------------------------------
+
+fn respond(r: Res) -> Response {
+    match r {
+        Ok(Out::Json(v)) => Json(v).into_response(),
+        Ok(Out::Png(b)) => ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "no-store")], b).into_response(),
+        Err(e) => (e.status, Json(json!({ "error": e.msg }))).into_response(),
+    }
+}
+
+fn parse(body: &Bytes) -> Result<Value, OpErr> {
+    if body.len() > tokens::MAX_BODY {
+        return Err(OpErr { status: StatusCode::PAYLOAD_TOO_LARGE, msg: format!("at most {} bytes", tokens::MAX_BODY) });
+    }
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(Value::Null);
+    }
+    serde_json::from_slice(body).map_err(|e| bad(format!("not JSON: {e}")))
+}
+
+/// `GET /api/op`: the operations this caller may use, with their arguments.
+pub async fn index(Extension(actor): Extension<Actor>) -> Response {
+    let list: Vec<Value> = ALL.iter().filter(|o| o.allowed(&actor)).map(|o| json!({ "name": o.name, "about": o.about, "arguments": o.schema(), "changes": !o.reads })).collect();
+    Json(json!({ "operations": list })).into_response()
+}
+
+/// `POST /api/op/<name>` with the arguments as JSON.
+pub async fn http(State(st): State<Shared>, Extension(actor): Extension<Actor>, Path(name): Path<String>, body: Bytes) -> Response {
+    match parse(&body) {
+        Ok(args) => respond(call(&st, &actor, &name, args).await),
+        Err(e) => respond(Err(e)),
+    }
+}
+
+fn with_key(key: String, body: Value) -> Value {
+    let mut m = match body {
+        Value::Object(m) => m,
+        _ => Map::new(),
+    };
+    m.insert("key".into(), json!(key));
+    Value::Object(m)
+}
+
+/// `PUT /api/tiles/<key>`: the short way to fill a tile, e.g. from curl or a cron job.
+pub async fn tile_put(State(st): State<Shared>, Extension(actor): Extension<Actor>, Path(key): Path<String>, body: Bytes) -> Response {
+    match parse(&body) {
+        Ok(v) if v.is_object() => respond(call(&st, &actor, "tiles_set", with_key(key, v)).await),
+        Ok(_) => respond(Err(bad("send the tile's fields as a JSON object, e.g. {\"value\": 12}"))),
+        Err(e) => respond(Err(e)),
+    }
+}
+
+pub async fn tile_get(State(st): State<Shared>, Extension(actor): Extension<Actor>, Path(key): Path<String>) -> Response {
+    respond(call(&st, &actor, "tiles_get", with_key(key, Value::Null)).await)
+}
+
+pub async fn tile_delete(State(st): State<Shared>, Extension(actor): Extension<Actor>, Path(key): Path<String>) -> Response {
+    respond(call(&st, &actor, "tiles_delete", with_key(key, Value::Null)).await)
+}
+
+pub async fn tile_list(State(st): State<Shared>, Extension(actor): Extension<Actor>) -> Response {
+    respond(call(&st, &actor, "tiles_list", Value::Null).await)
+}
+
+// -- MCP -------------------------------------------------------------------------------
+
+const MCP_VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
+
+fn rpc_result(id: &Value, result: Value) -> Response {
+    Json(json!({ "jsonrpc": "2.0", "id": id, "result": result })).into_response()
+}
+
+fn rpc_error(status: StatusCode, id: &Value, code: i64, msg: &str) -> Response {
+    (status, Json(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": msg } }))).into_response()
+}
+
+/// `POST /mcp`: the operations as tools of a Model Context Protocol server (Streamable HTTP,
+/// answers as plain JSON). The server keeps nothing between calls: no sessions, no streams, so
+/// clients that start with `initialize` and clients that call a tool straight away both work.
+pub async fn mcp(State(st): State<Shared>, Extension(actor): Extension<Actor>, axum::extract::ConnectInfo(addr): axum::extract::ConnectInfo<std::net::SocketAddr>, h: HeaderMap, body: Bytes) -> Response {
+    // a page in a browser must not reach this with somebody's token: only the same origin
+    if let Some(origin) = h.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+        if origin != crate::oauth::base(addr, &h) {
+            return rpc_error(StatusCode::FORBIDDEN, &Value::Null, -32600, "requests from other web pages are not accepted");
+        }
+    }
+    let Ok(msg) = serde_json::from_slice::<Value>(&body) else {
+        return rpc_error(StatusCode::BAD_REQUEST, &Value::Null, -32700, "not JSON");
+    };
+    let Some(method) = msg.get("method").and_then(Value::as_str) else {
+        // an answer to something we never asked, or a batch: nothing to do with it
+        return if msg.is_object() { StatusCode::ACCEPTED.into_response() } else { rpc_error(StatusCode::BAD_REQUEST, &Value::Null, -32600, "send one JSON-RPC message per request") };
+    };
+    let Some(id) = msg.get("id").filter(|i| !i.is_null()) else {
+        return StatusCode::ACCEPTED.into_response();
+    };
+    let params = msg.get("params").cloned().unwrap_or(Value::Null);
+    match method {
+        "initialize" => {
+            let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or_default();
+            let version = MCP_VERSIONS.iter().find(|v| **v == asked).unwrap_or(&MCP_VERSIONS[0]);
+            rpc_result(
+                id,
+                json!({
+                    "protocolVersion": version,
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": "rahmen", "title": "rahmen", "version": env!("CARGO_PKG_VERSION") },
+                    "instructions": "rahmen feeds e-paper panels at home. Tiles are small pieces of information (a number with its course, a list, a status, a text) that you fill; a panel shows a tile once one of its pages names the tile's key. Start with tiles_kinds and panels_list. Panels are e-paper and wake on a schedule: a change shows at the panel's next wake, not at once. Use the preview tools to see a picture of the result.",
+                }),
+            )
+        }
+        "ping" => rpc_result(id, json!({})),
+        "tools/list" => {
+            let tools: Vec<Value> = ALL
+                .iter()
+                .filter(|o| o.allowed(&actor))
+                .map(|o| json!({ "name": o.name, "description": o.about, "inputSchema": o.schema(), "annotations": { "readOnlyHint": o.reads, "openWorldHint": false } }))
+                .collect();
+            rpc_result(id, json!({ "tools": tools }))
+        }
+        "tools/call" => {
+            let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
+            if find(name).is_none() {
+                return rpc_error(StatusCode::OK, id, -32602, &format!("Unknown tool: {name}"));
+            }
+            let args = params.get("arguments").cloned().unwrap_or(Value::Null);
+            let result = match call(&st, &actor, name, args).await {
+                Ok(Out::Json(v)) => json!({ "content": [{ "type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default() }], "isError": false }),
+                Ok(Out::Png(b)) => json!({ "content": [{ "type": "image", "data": base64::engine::general_purpose::STANDARD.encode(b), "mimeType": "image/png" }], "isError": false }),
+                Err(e) => json!({ "content": [{ "type": "text", "text": e.msg }], "isError": true }),
+            };
+            rpc_result(id, result)
+        }
+        _ => rpc_error(StatusCode::OK, id, -32601, &format!("Method not found: {method}")),
+    }
+}
+
+/// `GET /mcp`: there is no stream to listen to.
+pub async fn mcp_get() -> Response {
+    (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "POST")]).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_operation_describes_itself() {
+        let mut names = std::collections::HashSet::new();
+        for op in ALL {
+            let schema: Value = serde_json::from_str(op.args).unwrap_or_else(|e| panic!("{}: {e}", op.name));
+            assert_eq!(schema["type"], "object", "{}", op.name);
+            assert!(schema["properties"].is_object() && schema["required"].is_array(), "{}", op.name);
+            for r in schema["required"].as_array().unwrap() {
+                assert!(schema["properties"].get(r.as_str().unwrap()).is_some(), "{}: {r}", op.name);
+            }
+            assert!(names.insert(op.name) && op.about.len() > 20, "{}", op.name);
+            assert!(op.name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'));
+        }
+        // access is never managed with a token
+        assert!(ALL.iter().filter(|o| o.name.starts_with("tokens_")).all(|o| o.needs == Needs::Person));
+    }
+}
+
+/// The whole way through the router: tokens, tiles, a panel's pages, MCP and the OAuth flow.
+#[cfg(test)]
+mod through_the_router {
+    use super::*;
+    use crate::{app, library, AppState};
+    use axum::body::Body;
+    use axum::extract::ConnectInfo;
+    use axum::http::Request;
+    use http_body_util::BodyExt;
+    use sha2::{Digest, Sha256};
+    use std::net::SocketAddr;
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    async fn send(st: &Shared, method: &str, path: &str, headers: &[(&str, &str)], body: String) -> (u16, HeaderMap, Vec<u8>) {
+        let mut r = Request::builder().method(method).uri(path).header("host", "192.168.1.10:8765");
+        if !headers.iter().any(|(k, _)| *k == "content-type") {
+            r = r.header("content-type", "application/json");
+        }
+        for (k, v) in headers {
+            r = r.header(*k, *v);
+        }
+        let mut req = r.body(Body::from(body)).unwrap();
+        req.extensions_mut().insert(ConnectInfo("192.168.1.50:40000".parse::<SocketAddr>().unwrap()));
+        let resp = app(st.clone()).oneshot(req).await.unwrap();
+        let (status, headers) = (resp.status().as_u16(), resp.headers().clone());
+        (status, headers, resp.into_body().collect().await.unwrap().to_bytes().to_vec())
+    }
+
+    async fn call(st: &Shared, method: &str, path: &str, token: &str, body: Value) -> (u16, Value) {
+        let bearer = format!("Bearer {token}");
+        let headers: Vec<(&str, &str)> = if token.is_empty() { vec![] } else { vec![("authorization", bearer.as_str())] };
+        let (code, _, bytes) = send(st, method, path, &headers, if body.is_null() { String::new() } else { body.to_string() }).await;
+        (code, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    fn state() -> (Shared, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("rahmen-ops-{}", rand::random::<u64>()));
+        let paths = library::Paths::new(&dir).unwrap();
+        let db = crate::db::Db::open(&dir.join("rahmen.db")).unwrap();
+        (Arc::new(AppState { db, paths, port: 8765, auth: Default::default() }), dir)
+    }
+
+    #[tokio::test]
+    async fn tokens_reach_as_far_as_their_scope() {
+        let (st, dir) = state();
+        let (_, values) = tokens::create(&st.db, "cron", Scope::Values, "").unwrap();
+        let (_, laptop) = tokens::create(&st.db, "laptop", Scope::Tiles, "work.").unwrap();
+        let (_, agent) = tokens::create(&st.db, "agent", Scope::All, "").unwrap();
+
+        // nothing without a token, nothing with a wrong one
+        assert_eq!(call(&st, "GET", "/api/tiles", "", Value::Null).await.0, 401);
+        assert_eq!(call(&st, "GET", "/api/tiles", "rt_guess", Value::Null).await.0, 401);
+
+        // the laptop creates and fills its tile, inside its prefix only
+        let (code, v) = call(&st, "PUT", "/api/tiles/work.open", &laptop, json!({ "kind": "number", "label": "Open PRs", "value": 12, "good": "down" })).await;
+        assert_eq!((code, v["label"].as_str(), v["owner"].as_str()), (200, Some("Open PRs"), Some("laptop")));
+        let (code, v) = call(&st, "PUT", "/api/tiles/work.open", &laptop, json!({ "value": 9 })).await;
+        assert_eq!((code, v["value"].as_f64(), v["label"].as_str()), (200, Some(9.0), Some("Open PRs")));
+        assert_eq!(call(&st, "PUT", "/api/tiles/home.x", &laptop, json!({ "kind": "text", "text": "hi" })).await.0, 403);
+        assert_eq!(call(&st, "PUT", "/api/tiles/rahmen.weather", &agent, json!({ "kind": "text", "text": "hi" })).await.0, 400);
+        assert_eq!(call(&st, "PUT", "/api/tiles/work.typo", &laptop, json!({ "kind": "number", "valeu": 1 })).await.0, 400);
+        // a token for values neither creates nor touches what is not its own
+        assert_eq!(call(&st, "PUT", "/api/tiles/new.one", &values, json!({ "kind": "number", "value": 1 })).await.0, 403);
+        assert_eq!(call(&st, "PUT", "/api/tiles/work.open", &values, json!({ "value": 1 })).await.0, 403);
+        assert_eq!(call(&st, "DELETE", "/api/tiles/work.open", &values, Value::Null).await.0, 403);
+
+        // only a token for everything gets to the rest of the API, and none to access
+        assert_eq!(call(&st, "GET", "/api/state", &laptop, Value::Null).await.0, 403);
+        assert_eq!(call(&st, "GET", "/api/state", &agent, Value::Null).await.0, 200);
+        assert_eq!(call(&st, "POST", "/api/op/panels_list", &laptop, Value::Null).await.0, 403);
+        assert_eq!(call(&st, "POST", "/api/op/panels_list", &agent, Value::Null).await.0, 200);
+        assert_eq!(call(&st, "GET", "/api/auth/access", &agent, Value::Null).await.0, 403);
+        assert_eq!(call(&st, "POST", "/api/auth/code", &agent, Value::Null).await.0, 403);
+        assert_eq!(call(&st, "POST", "/api/op/tokens_create", &agent, json!({ "name": "more", "scope": "all" })).await.0, 403);
+        assert_eq!(call(&st, "POST", "/api/op/tokens_list", &agent, Value::Null).await.0, 403);
+
+        // trash and back
+        assert_eq!(call(&st, "DELETE", "/api/tiles/work.open", &laptop, Value::Null).await.0, 200);
+        assert_eq!(call(&st, "GET", "/api/tiles/work.open", &laptop, Value::Null).await.0, 404);
+        assert_eq!(call(&st, "POST", "/api/op/tiles_restore", &laptop, json!({ "key": "work.open" })).await.0, 200);
+        let (_, v) = call(&st, "GET", "/api/op", &laptop, Value::Null).await;
+        let names: Vec<&str> = v["operations"].as_array().unwrap().iter().filter_map(|o| o["name"].as_str()).collect();
+        assert!(names.contains(&"tiles_set") && !names.contains(&"panels_configure") && !names.contains(&"tokens_create"));
+
+        // revoked means out, at once
+        tokens::revoke(&st.db, tokens::list(&st.db).iter().find(|t| t.name == "laptop").unwrap().id);
+        assert_eq!(call(&st, "GET", "/api/tiles", &laptop, Value::Null).await.0, 401);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    async fn tool(st: &Shared, token: &str, name: &str, args: Value) -> Value {
+        let (code, v) = call(st, "POST", "/mcp", token, json!({ "jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": { "name": name, "arguments": args } })).await;
+        assert_eq!(code, 200, "{v}");
+        v["result"].clone()
+    }
+
+    #[tokio::test]
+    async fn an_agent_puts_a_board_on_the_panel() {
+        let (st, dir) = state();
+        let (_, agent) = tokens::create(&st.db, "agent", Scope::All, "").unwrap();
+        let hello = json!({ "device_id": "e1002_ddeeff", "kind": "seeed_e1002", "fw_version": "1" });
+        call(&st, "POST", "/api/v1/device/discover", "", hello.clone()).await;
+        st.db.conn().execute("UPDATE devices SET approved=1", []).unwrap();
+        let (_, v) = call(&st, "POST", "/api/v1/device/discover", "", hello).await;
+        let panel = v["device_token"].as_str().unwrap().to_string();
+
+        // MCP: the handshake, the tools, a notification
+        let (code, h, _) = send(&st, "POST", "/mcp", &[], json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" }).to_string()).await;
+        assert_eq!(code, 401);
+        assert!(h["www-authenticate"].to_str().unwrap().contains("resource_metadata=\"http://192.168.1.10:8765/.well-known/oauth-protected-resource/mcp\""));
+        let (_, v) = call(&st, "POST", "/mcp", &agent, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } })).await;
+        assert_eq!((v["result"]["protocolVersion"].as_str(), v["result"]["capabilities"]["tools"].is_object()), (Some("2025-06-18"), true));
+        assert_eq!(call(&st, "POST", "/mcp", &agent, json!({ "jsonrpc": "2.0", "method": "notifications/initialized" })).await.0, 202);
+        let (_, v) = call(&st, "POST", "/mcp", &agent, json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).await;
+        let tools = v["result"]["tools"].as_array().unwrap();
+        assert!(tools.iter().any(|t| t["name"] == "panels_configure" && t["inputSchema"]["type"] == "object"));
+        assert!(!tools.iter().any(|t| t["name"].as_str().unwrap().starts_with("tokens_")));
+        let (_, v) = call(&st, "POST", "/mcp", &agent, json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "nope" } })).await;
+        assert_eq!(v["error"]["code"], -32602);
+        assert_eq!(send(&st, "GET", "/mcp", &[("authorization", &format!("Bearer {agent}"))], String::new()).await.0, 405);
+        let other_site = [("authorization", format!("Bearer {agent}")), ("origin", "https://evil.example".to_string())];
+        let other_site: Vec<(&str, &str)> = other_site.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        assert_eq!(send(&st, "POST", "/mcp", &other_site, "{}".into()).await.0, 403);
+
+        // a tile, a page for it, a schedule that shows it all day
+        assert_eq!(tool(&st, &agent, "tiles_set", json!({ "key": "work.build", "kind": "status", "state": "ok", "label": "Build" })).await["isError"], false);
+        let r = tool(&st, &agent, "panels_configure", json!({ "id": "e1002_ddeeff", "mode": "own", "pages": { "desk": { "kind": "board", "title": "Desk", "tiles": ["work.build", "work.later"] } }, "schedule": [{ "from": "00:00", "until": "23:55", "every_minutes": 5, "page": "desk" }] })).await;
+        assert_eq!(r["isError"], false, "{r}");
+        let r = tool(&st, &agent, "panels_configure", json!({ "id": "e1002_ddeeff", "schedule": [{ "from": "07:00", "page": "nowhere" }] })).await;
+        assert_eq!(r["isError"], true);
+        let r = tool(&st, &agent, "panels_preview", json!({ "id": "e1002_ddeeff", "page": "desk" })).await;
+        assert_eq!((r["content"][0]["type"].as_str(), r["content"][0]["mimeType"].as_str()), (Some("image"), Some("image/png")));
+        let r = tool(&st, &agent, "tiles_preview", json!({ "kind": "number", "value": 3, "label": "Draft" })).await;
+        assert_eq!(r["content"][0]["type"], "image");
+        assert!(tiles::get(&st.db, "draft").is_none(), "a preview stores nothing");
+
+        // the panel gets the board; the same tiles make no new picture, a new value does
+        let auth = format!("Bearer {panel}");
+        let (code, h, body) = send(&st, "GET", "/api/v1/device/e1002_ddeeff/frame", &[("authorization", &auth)], String::new()).await;
+        assert_eq!((code, body.len()), (200, 800 * 480 / 2));
+        let sleep: i64 = h["x-sleep-seconds"].to_str().unwrap().parse().unwrap();
+        assert!((60..=400).contains(&sleep), "{sleep}");
+        let etag = h["etag"].to_str().unwrap().to_string();
+        let again = [("authorization", auth.as_str()), ("if-none-match", etag.as_str())];
+        assert_eq!(send(&st, "GET", "/api/v1/device/e1002_ddeeff/frame", &again, String::new()).await.0, 304);
+        tool(&st, &agent, "tiles_set", json!({ "key": "work.build", "state": "problem", "text": "main is red" })).await;
+        let (code, h, _) = send(&st, "GET", "/api/v1/device/e1002_ddeeff/frame", &again, String::new()).await;
+        assert_eq!(code, 200);
+        assert_ne!(h["etag"].to_str().unwrap(), etag);
+
+        // back to mirroring: the pages stay for later
+        let r = tool(&st, &agent, "panels_configure", json!({ "id": "e1002_ddeeff", "mode": "mirror" })).await;
+        assert!(r["content"][0]["text"].as_str().unwrap().contains("\"desk\""));
+        assert_eq!(send(&st, "GET", "/api/v1/device/e1002_ddeeff/frame", &[("authorization", &auth)], String::new()).await.0, 204);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn an_application_signs_in_with_oauth() {
+        let (st, dir) = state();
+        // somebody signed in at home
+        let session = "test-session";
+        let hash: String = Sha256::digest(session.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+        st.db.conn().execute("INSERT INTO sessions(token_hash, via, created_at, last_seen) VALUES(?,'password',?,?)", rusqlite::params![hash, now(), now()]).unwrap();
+        let cookie = format!("{}={session}", crate::auth::COOKIE);
+
+        let (code, v) = call(&st, "GET", "/.well-known/oauth-protected-resource/mcp", "", Value::Null).await;
+        assert_eq!((code, v["resource"].as_str(), v["authorization_servers"][0].as_str()), (200, Some("http://192.168.1.10:8765/mcp"), Some("http://192.168.1.10:8765")));
+        let (_, v) = call(&st, "GET", "/.well-known/oauth-authorization-server", "", Value::Null).await;
+        assert_eq!((v["issuer"].as_str(), v["code_challenge_methods_supported"][0].as_str()), (Some("http://192.168.1.10:8765"), Some("S256")));
+
+        assert_eq!(call(&st, "POST", "/oauth/register", "", json!({ "client_name": "Evil", "redirect_uris": ["http://evil.example/cb"] })).await.0, 400);
+        let (code, v) = call(&st, "POST", "/oauth/register", "", json!({ "client_name": "Assistant", "redirect_uris": ["http://localhost/callback"] })).await;
+        assert_eq!(code, 201);
+        let client = v["client_id"].as_str().unwrap().to_string();
+
+        let verifier = "a-verifier-that-is-long-enough-to-be-a-pkce-verifier-0123456789";
+        let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        let ask = |redirect: &str| format!("/oauth/authorize?response_type=code&client_id={client}&redirect_uri={redirect}&state=xyz&code_challenge={challenge}&code_challenge_method=S256&scope=values%20tiles%20all&resource=http%3A%2F%2F192.168.1.10%3A8765%2Fmcp");
+        let page = |b: Vec<u8>| String::from_utf8(b).unwrap();
+
+        // not signed in: off to the sign-in page, nothing is offered
+        let (_, _, body) = send(&st, "GET", &ask("http%3A%2F%2Flocalhost%3A5555%2Fcallback"), &[], String::new()).await;
+        assert!(page(body).contains("#/anmelden"));
+        // an address the application did not register is refused, not redirected to
+        let (code, h, _) = send(&st, "GET", &ask("https%3A%2F%2Fevil.example%2Fcb"), &[("cookie", &cookie)], String::new()).await;
+        assert!(code == 400 && !h.contains_key("location"));
+
+        let (code, _, body) = send(&st, "GET", &ask("http%3A%2F%2Flocalhost%3A5555%2Fcallback"), &[("cookie", &cookie)], String::new()).await;
+        let html = page(body);
+        assert!(code == 200 && html.contains("Assistant") && html.contains("localhost:5555"));
+        let id = html.split("name=\"id\" value=\"").nth(1).unwrap().split('"').next().unwrap().to_string();
+        let form = [("cookie", cookie.as_str()), ("content-type", "application/x-www-form-urlencoded")];
+        // the answer needs the session too
+        let (code, _, _) = send(&st, "POST", "/oauth/authorize", &form[1..], format!("id={id}&decision=allow&scope=all")).await;
+        assert_eq!(code, 400);
+        let (code, h, _) = send(&st, "POST", "/oauth/authorize", &form, format!("id={id}&decision=allow&scope=tiles&prefix=work.")).await;
+        let to = h["location"].to_str().unwrap().to_string();
+        assert!(code == 303 && to.starts_with("http://localhost:5555/callback?iss=http%3A%2F%2F192.168.1.10%3A8765&code=") && to.ends_with("&state=xyz"), "{code} {to}");
+        let grant = to.split("code=").nth(1).unwrap().split('&').next().unwrap().to_string();
+        // the page's answer works once
+        assert_eq!(send(&st, "POST", "/oauth/authorize", &form, format!("id={id}&decision=allow&scope=all")).await.0, 400);
+
+        let form = [("content-type", "application/x-www-form-urlencoded")];
+        let trade = |verifier: &str| format!("grant_type=authorization_code&code={grant}&client_id={client}&redirect_uri=http%3A%2F%2Flocalhost%3A5555%2Fcallback&code_verifier={verifier}");
+        // a wrong verifier burns the code
+        let (st2, dir2) = (st.clone(), dir.clone());
+        let (code, _, body) = send(&st2, "POST", "/oauth/token", &form, trade(verifier)).await;
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!((code, v["token_type"].as_str(), v["scope"].as_str(), v["expires_in"].as_i64()), (200, Some("Bearer"), Some("tiles"), Some(3600)));
+        assert_eq!(send(&st, "POST", "/oauth/token", &form, trade(verifier)).await.0, 400, "a code works once");
+        let (access, refresh) = (v["access_token"].as_str().unwrap().to_string(), v["refresh_token"].as_str().unwrap().to_string());
+
+        // what the person allowed: tiles under work., nothing else
+        let r = tool(&st, &access, "tiles_set", json!({ "key": "work.a", "kind": "text", "text": "hello" })).await;
+        assert_eq!(r["isError"], false, "{r}");
+        assert_eq!(tool(&st, &access, "tiles_set", json!({ "key": "home.a", "kind": "text", "text": "hello" })).await["isError"], true);
+        assert_eq!(tool(&st, &access, "panels_list", json!({})).await["isError"], true);
+
+        // renewed: the old pair is dead
+        let (code, _, body) = send(&st, "POST", "/oauth/token", &form, format!("grant_type=refresh_token&refresh_token={refresh}&client_id={client}")).await;
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(code, 200);
+        assert_eq!(call(&st, "GET", "/api/tiles", &access, Value::Null).await.0, 401);
+        assert_eq!(call(&st, "GET", "/api/tiles", v["access_token"].as_str().unwrap(), Value::Null).await.0, 200);
+        // … and it is a token like the others: listed for the person, revocable
+        let listed = tokens::list(&st.db);
+        assert_eq!((listed.len(), listed[0].name.as_str(), listed[0].client_id.is_some()), (1, "Assistant", true));
+        let _ = std::fs::remove_dir_all(dir2);
+    }
+}

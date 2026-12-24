@@ -6,6 +6,8 @@
 #[macro_use]
 mod i18n;
 mod api;
+mod board;
+mod cli;
 mod auth;
 mod cutout;
 mod info;
@@ -14,13 +16,18 @@ mod device;
 mod holidays;
 mod library;
 mod net;
+mod oauth;
+mod ops;
+mod pages;
 mod panels;
 mod render;
 mod sched;
 mod settings;
 mod sources;
 mod samsung;
+mod tiles;
 mod tizen;
+mod tokens;
 mod update;
 mod webcam;
 
@@ -60,6 +67,33 @@ enum Cmd {
         #[arg(required = true)]
         paths: Vec<PathBuf>,
     },
+    /// Use a rahmen server from a shell: tiles, panels and their pages (needs an access token).
+    /// `rahmen api` lists the operations, `rahmen api tiles_set key=work.open value=12` runs one.
+    Api(cli::ApiArgs),
+    /// Access tokens for scripts and agents (on the server itself; the web app can do the same).
+    Token {
+        #[command(subcommand)]
+        cmd: TokenCmd,
+    },
+}
+
+#[derive(clap::Subcommand)]
+pub enum TokenCmd {
+    /// Make a token and print it once.
+    Create {
+        /// What it is for, e.g. "work laptop"
+        name: String,
+        /// values (update tiles), tiles (also create and delete them) or all
+        #[arg(long, default_value = "tiles")]
+        scope: String,
+        /// Only keys that start with this, e.g. "work."
+        #[arg(long, default_value = "")]
+        prefix: String,
+    },
+    /// Show the tokens that work: number, scope, prefix, name.
+    List,
+    /// Make a token stop working.
+    Revoke { id: i64 },
 }
 
 pub struct AppState {
@@ -155,6 +189,11 @@ pub fn app(state: Shared) -> Router {
         .route("/share", post(api::share))
         // the web app's view of the prepared frames (the panel itself uses /renders, LAN only)
         .route("/previews/{name}", get(device::renders))
+        .route("/api/op", get(ops::index))
+        .route("/api/op/{name}", post(ops::http))
+        .route("/api/tiles", get(ops::tile_list))
+        .route("/api/tiles/{key}", get(ops::tile_get).put(ops::tile_put).delete(ops::tile_delete))
+        .route("/mcp", post(ops::mcp).get(ops::mcp_get))
         .route("/api/auth/code", post(auth::new_code))
         .route("/api/auth/access", get(auth::access))
         .route("/api/auth/passkeys/{id}", axum::routing::delete(auth::passkey_delete))
@@ -166,6 +205,13 @@ pub fn app(state: Shared) -> Router {
         .route("/frame-cert/samsung", post(api::samsung_finish))
         .route("/frame-cert/{file}", get(api::samsung_helper))
         .route("/api/auth", get(auth::status))
+        // how applications that speak MCP sign in (oauth.rs)
+        .route("/.well-known/oauth-protected-resource", get(oauth::resource_metadata).options(oauth::preflight))
+        .route("/.well-known/oauth-protected-resource/mcp", get(oauth::resource_metadata).options(oauth::preflight))
+        .route("/.well-known/oauth-authorization-server", get(oauth::server_metadata).options(oauth::preflight))
+        .route("/oauth/register", post(oauth::register).options(oauth::preflight))
+        .route("/oauth/authorize", get(oauth::authorize).post(oauth::decide))
+        .route("/oauth/token", post(oauth::token).options(oauth::preflight))
         .route("/api/auth/setup", post(auth::setup))
         .route("/api/auth/login", post(auth::login))
         .route("/api/auth/logout", post(auth::logout))
@@ -262,6 +308,7 @@ fn worker(st: Shared) {
                 }
                 if n % 60 == 0 {
                     library::purge_trash(&st2.db, &st2.paths);
+                    tiles::purge_trash(&st2.db);
                     sc.prune_renders(&st2.paths);
                 }
                 if update::nightly(&st2.db, &st2.paths.data, sc.tz) {
@@ -280,8 +327,14 @@ fn worker(st: Shared) {
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        // the log goes to stderr: what a command prints (a new token) stays clean for a script
+        .with_writer(std::io::stderr)
         .init();
     let mut args = Args::parse();
+    // a client of some server, not a server: no data folder is touched
+    if let Some(Cmd::Api(a)) = &args.cmd {
+        return cli::run(a);
+    }
     // `sudo rahmen set-password` on a Pi: no RAHMEN_DATA, no ./rahmen-data, but the installed
     // service's data folder exists – use that rather than start an empty database here.
     let installed = PathBuf::from("/var/lib/rahmen");
@@ -301,6 +354,9 @@ async fn main() -> anyhow::Result<()> {
     }
     if let Some(Cmd::Import { paths: files }) = &args.cmd {
         return library::import_cli(&db, &paths, files);
+    }
+    if let Some(Cmd::Token { cmd }) = &args.cmd {
+        return tokens::cli(&db, cmd);
     }
     let state = Arc::new(AppState { db, paths, port: args.listen.port(), auth: auth::Auth::default() });
     let (ver, listen) = (env!("CARGO_PKG_VERSION"), args.listen);
