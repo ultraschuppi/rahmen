@@ -49,8 +49,10 @@ have no titles; `Dense` levels tighten everything before anything is dropped; th
 dropped. In the afternoon „Today“ goes first when space runs out, then „The next days“; „Tomorrow“
 stays. Evening picture (from `sched::EVENING`, default 20:00): weather, appointments and timetable of
 the next (school) day. The column only appears when there is something to show; otherwise the photo
-with a weather overlay. Add new elements to the column (`draw_quarter`) or the overlay
-(`render_overlay`), no new layouts. Bump `info::VERSION` when drawing changes. Battery: last
+with a weather overlay. A frame hung in portrait gets the same tiles as a strip below the photo
+(`Layout::Strip`, two 720 px columns; the timetable moves to the second column when the first is
+full) – the one exception, decided by Tim on #2. Add new elements to the column (`draw_quarter`,
+which draws both) or the overlay (`render_overlay`), no other new layouts. Bump `info::VERSION` when drawing changes. Battery: last
 reported level as days left, bottom right.
 
 ## Frame and network
