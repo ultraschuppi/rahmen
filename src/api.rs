@@ -140,6 +140,8 @@ pub async fn state(State(st): State<Shared>) -> R {
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
                 )
                 .ok();
+            let small = crate::panels::small(d.kind.as_deref());
+            let cfg = crate::pages::config(&st.db, &d.device_id);
             json!({
                 "device": d,
                 "battery": tel.and_then(|t| t.0), "charging": tel.and_then(|t| t.1).map(|c| c != 0),
@@ -147,7 +149,9 @@ pub async fn state(State(st): State<Shared>) -> R {
                 "missed_wake": d.missed_wake(t),
                 "mount": d.hangs(&household),
                 "model": crate::panels::small(d.kind.as_deref()).map(|s| s.name),
-                "own_pages": crate::panels::small(d.kind.as_deref()).is_some() && crate::pages::config(&st.db, &d.device_id).own(),
+                "own_pages": small.is_some() && cfg.own(),
+                // what a panel that follows the frame shows: "photo", "strip" (photo and tiles) or "board"
+                "mirror_shows": match (cfg.mirror.kind.as_str(), cfg.mirror.tiles.is_empty()) { ("board", _) => "board", (_, true) => "photo", _ => "strip" },
             })
         };
         // "panel" is the frame the pages talk about: the large one where there is one (the

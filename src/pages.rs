@@ -1,6 +1,7 @@
 //! What a small panel shows and when: its pages and its schedule.
 //!
-//! A panel either mirrors the frame (the household's times, the slot's photo) or has its own
+//! A panel either mirrors the frame (the household's times, with one page the household chose:
+//! the slot's photo, the photo with a strip of tiles, or a board) or has its own
 //! schedule: a list of times, each naming a page. A page is a photo (optionally with a strip of
 //! tiles under it) or a board of tiles. The large frame is not configured here; its settings
 //! stay where they were.
@@ -65,15 +66,18 @@ pub struct Entry {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PanelConfig {
-    /// "mirror": the frame's times and photos. "own": the schedule below.
+    /// "mirror": the frame's times, showing `mirror`. "own": the schedule below.
     pub mode: String,
+    /// What a mirroring panel shows at each of the frame's times: the frame's photo (with a
+    /// strip of tiles when it names some) or a board.
+    pub mirror: Page,
     pub pages: BTreeMap<String, Page>,
     pub schedule: Vec<Entry>,
 }
 
 impl Default for PanelConfig {
     fn default() -> Self {
-        PanelConfig { mode: "mirror".into(), pages: BTreeMap::new(), schedule: Vec::new() }
+        PanelConfig { mode: "mirror".into(), mirror: Page { kind: "photo".into(), ..Default::default() }, pages: BTreeMap::new(), schedule: Vec::new() }
     }
 }
 
@@ -81,6 +85,22 @@ fn seconds(hhmm: &str) -> Option<u32> {
     let (h, m) = hhmm.trim().split_once(':')?;
     let (h, m): (u32, u32) = (h.parse().ok()?, m.parse().ok()?);
     (h < 24 && m < 60).then_some(h * 3600 + m * 60)
+}
+
+fn check_page(page: &mut Page, name: &str) -> Result<(), String> {
+    let max = match page.kind.as_str() {
+        "board" => board::MAX_BOARD,
+        "photo" => board::MAX_STRIP,
+        other => return Err(tr!("Page “{name}”: kind “{other}” is neither photo nor board.", "Seite „{name}“: Art „{other}“ ist weder photo noch board.")),
+    };
+    if page.tiles.len() > max {
+        return Err(tr!("Page “{name}” takes at most {max} tiles.", "Seite „{name}“ fasst höchstens {max} Kacheln."));
+    }
+    if let Some(bad) = page.tiles.iter().find(|k| !tiles::valid_key(k)) {
+        return Err(tr!("Page “{name}”: “{bad}” is not the name of a tile.", "Seite „{name}“: „{bad}“ ist kein Kachelname."));
+    }
+    page.title = page.title.trim().chars().take(40).collect();
+    Ok(())
 }
 
 impl PanelConfig {
@@ -97,22 +117,12 @@ impl PanelConfig {
         if self.pages.len() > MAX_PAGES || self.schedule.len() > MAX_ENTRIES {
             return Err(tr!("At most {MAX_PAGES} pages and {MAX_ENTRIES} times.", "Höchstens {MAX_PAGES} Seiten und {MAX_ENTRIES} Zeiten."));
         }
+        check_page(&mut self.mirror, &tr!("Like the frame", "Wie der Rahmen"))?;
         for (name, page) in &mut self.pages {
             if !tiles::valid_key(name) {
                 return Err(tr!("Page name “{name}”: 1 to 64 of a-z, 0-9, '.', '_', '-'.", "Seitenname „{name}“: 1 bis 64 Zeichen aus a-z, 0-9, '.', '_', '-'."));
             }
-            let max = match page.kind.as_str() {
-                "board" => board::MAX_BOARD,
-                "photo" => board::MAX_STRIP,
-                other => return Err(tr!("Page “{name}”: kind “{other}” is neither photo nor board.", "Seite „{name}“: Art „{other}“ ist weder photo noch board.")),
-            };
-            if page.tiles.len() > max {
-                return Err(tr!("Page “{name}” takes at most {max} tiles.", "Seite „{name}“ fasst höchstens {max} Kacheln."));
-            }
-            if let Some(bad) = page.tiles.iter().find(|k| !tiles::valid_key(k)) {
-                return Err(tr!("Page “{name}”: “{bad}” is not the name of a tile.", "Seite „{name}“: „{bad}“ ist kein Kachelname."));
-            }
-            page.title = page.title.trim().chars().take(40).collect();
+            check_page(page, name)?;
         }
         for (i, e) in self.schedule.iter_mut().enumerate() {
             let n = i + 1;
@@ -237,8 +247,9 @@ fn sha(bytes: &[u8]) -> String {
     sha1_smol::Sha1::from(bytes).digest().to_string()[..16].to_string()
 }
 
-/// Draws a page. `None` when it is a photo page and the library is empty.
-fn render_page(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, page: &Page, ts: i64, store: bool) -> Result<Option<Frame>> {
+/// Draws a page; `photo` names the picture of a photo page. `None` when it is a photo page and
+/// there is no picture.
+fn render_page(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, page: &Page, photo: &dyn Fn() -> Option<Photo>) -> Result<Option<Frame>> {
     let t = now();
     // the server's own tiles cost a look at the sources: only when the page asks for one
     let all: Vec<Tile> = if page.tiles.iter().any(|k| k.starts_with(tiles::BUILT_IN)) { tiles::all(sc) } else { tiles::list(sc.db, false) };
@@ -248,7 +259,7 @@ fn render_page(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, page: &
         let bytes = panel.pack(&panel.panel.inks.quantize(&img, panel.panel.inks.pure, false));
         return Ok(Some(Frame { key: format!("b{}-{}", board::VERSION, sha(&bytes)), bytes }));
     }
-    let Some(photo) = own_photo(sc, device_id, ts, store) else { return Ok(None) };
+    let Some(photo) = photo() else { return Ok(None) };
     if slots.is_empty() {
         let key = sc.ensure_small_render(paths, &photo, panel)?;
         let bytes = std::fs::read(paths.renders.join(format!("{key}.bin")))?;
@@ -281,18 +292,25 @@ pub fn show(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, t: i64) ->
         let (current, next) = cfg.plan(sc.tz, t);
         let wake_at = next.unwrap_or(t + 86_400);
         let frame = match current.and_then(|(ts, name)| cfg.pages.get(name).map(|p| (ts, p))) {
-            Some((ts, page)) => render_page(sc, paths, device_id, panel, page, ts, true)?,
+            Some((ts, page)) => render_page(sc, paths, device_id, panel, page, &|| own_photo(sc, device_id, ts, true))?,
             None => None,
         };
         return Ok(Shown { wake_at, frame });
     }
+    // like the frame: its times and, on a photo page, the slot's photo
     let wake_at = sc.next_wake(t);
-    let Some(slot) = sc.frame_slot(t) else { return Ok(Shown { wake_at, frame: None }) };
-    let Some(photo) = sc.photo_for(&slot, true).map(|p| sc.fresh_webcam(paths, &slot, p)) else { return Ok(Shown { wake_at, frame: None }) };
-    let key = sc.ensure_small_render(paths, &photo, panel)?;
-    let bytes = std::fs::read(paths.renders.join(format!("{key}.bin")))?;
-    sc.mark_served(&slot, &photo);
-    Ok(Shown { wake_at, frame: Some(Frame { key, bytes }) })
+    let slot = sc.frame_slot(t);
+    let shown = std::cell::RefCell::new(None);
+    let frame = render_page(sc, paths, device_id, panel, &cfg.mirror, &|| {
+        let slot = slot.as_ref()?;
+        let photo = sc.photo_for(slot, true).map(|p| sc.fresh_webcam(paths, slot, p))?;
+        *shown.borrow_mut() = Some(photo.clone());
+        Some(photo)
+    })?;
+    if let (Some(slot), Some(photo)) = (&slot, shown.into_inner()) {
+        sc.mark_served(slot, &photo);
+    }
+    Ok(Shown { wake_at, frame })
 }
 
 /// How a frame will roughly look on the glass, as a PNG.
@@ -312,19 +330,16 @@ pub fn preview(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, page: O
     if name.is_some() && named.is_none() {
         anyhow::bail!("there is no page '{}'", name.unwrap_or_default());
     }
+    let framed = || sc.frame_slot(t).and_then(|slot| sc.photo_for(&slot, false));
     let frame = match page.or(named) {
-        Some(page) => render_page(sc, paths, device_id, panel, page, t, false)?,
+        // a draft of the mirror page shows the frame's photo, as the panel will
+        Some(page) if !cfg.own() => render_page(sc, paths, device_id, panel, page, &|| framed().or_else(|| own_photo(sc, device_id, t, false)))?,
+        Some(page) => render_page(sc, paths, device_id, panel, page, &|| own_photo(sc, device_id, t, false))?,
         None if cfg.own() => match cfg.plan(sc.tz, t).0.and_then(|(ts, n)| cfg.pages.get(n).map(|p| (ts, p))) {
-            Some((ts, page)) => render_page(sc, paths, device_id, panel, page, ts, false)?,
+            Some((ts, page)) => render_page(sc, paths, device_id, panel, page, &|| own_photo(sc, device_id, ts, false))?,
             None => None,
         },
-        None => match sc.frame_slot(t).and_then(|slot| sc.photo_for(&slot, false)) {
-            Some(photo) => {
-                let key = sc.ensure_small_render(paths, &photo, panel)?;
-                Some(Frame { bytes: std::fs::read(paths.renders.join(format!("{key}.bin")))?, key })
-            }
-            None => None,
-        },
+        None => render_page(sc, paths, device_id, panel, &cfg.mirror, &framed)?,
     };
     frame.map(|f| simulated(sc, panel, &f)).transpose()
 }
@@ -395,7 +410,12 @@ mod tests {
         assert!(bad(|c| c.pages.get_mut("work").unwrap().kind = "collage".into()));
         assert!(bad(|c| c.schedule.clear()));
         assert!(serde_json::from_value::<PanelConfig>(serde_json::json!({ "moed": "own" })).is_err());
-        // a panel nobody configured mirrors the frame
+        assert!(bad(|c| c.mirror.kind = "collage".into()));
+        assert!(bad(|c| c.mirror.tiles = vec!["a".into(); 4]));
+        // a panel nobody configured mirrors the frame and shows its photo
         assert!(!PanelConfig::default().own());
+        let mut old: PanelConfig = serde_json::from_value(serde_json::json!({ "mode": "mirror" })).unwrap();
+        old.validate(5).unwrap();
+        assert_eq!((old.mirror.kind.as_str(), old.mirror.tiles.len()), ("photo", 0));
     }
 }

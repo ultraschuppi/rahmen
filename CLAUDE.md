@@ -94,7 +94,8 @@ per tile (`board.rs` decides by `w < h`).
 
 What it shows is decided in `src/pages.rs` (`pages::show`): by default it mirrors the frame (the
 one schedule, the slot's photo without information, `Sched::ensure_small_render`, files
-`<key>-e1002.bin`). With `panel_config.mode = "own"` it has its own schedule, each time naming a
+`<key>-e1002.bin`); `panel_config.mirror` is the one page it shows then, so the household can
+put a strip of tiles under that photo or show a board instead. With `panel_config.mode = "own"` it has its own schedule, each time naming a
 page: a board of tiles or a photo with a strip of tiles (`src/board.rs`, drawn in pure inks;
 bump `board::VERSION` when drawing changes). Its photos are chosen with `Sched::choose` and kept
 in `panel_slots`. The large frame is not configured there; its settings format is untouched.
