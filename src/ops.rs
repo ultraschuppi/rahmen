@@ -1149,16 +1149,20 @@ mod through_the_router {
         let mut jpg = vec![];
         image::RgbImage::from_fn(640, 360, |x, y| image::Rgb([(x / 3) as u8, (y / 2) as u8, 90])).write_to(&mut std::io::Cursor::new(&mut jpg), image::ImageFormat::Jpeg).unwrap();
         let boundary = "rahmen-test-boundary";
-        let form = |by: Option<&str>| {
+        let form_of = |by: Option<&str>, pics: &[&[u8]]| {
             let mut b: Vec<u8> = vec![];
             if let Some(by) = by {
                 b.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"by\"\r\n\r\n{by}\r\n").as_bytes());
             }
-            b.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"IMG_0001.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n").as_bytes());
-            b.extend(&jpg);
-            b.extend(format!("\r\n--{boundary}--\r\n").as_bytes());
+            for (i, pic) in pics.iter().enumerate() {
+                b.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"IMG_{i}.jpg\"\r\nContent-Type: image/jpeg\r\n\r\n").as_bytes());
+                b.extend(*pic);
+                b.extend(b"\r\n");
+            }
+            b.extend(format!("--{boundary}--\r\n").as_bytes());
             b
         };
+        let form = |by: Option<&str>| form_of(by, &[&jpg]);
         let post = |body: Vec<u8>| {
             let st = st.clone();
             let bearer = format!("Bearer {key}");
@@ -1177,13 +1181,32 @@ mod through_the_router {
                 (code, serde_json::from_slice::<Value>(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap_or(Value::Null))
             }
         };
-        let (code, v) = post(form(None)).await;
-        assert_eq!(code, 200, "{v}");
-        let id = v["added"][0].as_i64().expect("one picture added");
+        // the key names the giver, whoever the form claims to be; it learns counts, not ids
+        let (code, v) = post(form(Some("Mum"))).await;
+        assert_eq!((code, v["added"].as_u64()), (200, Some(1)), "{v}");
+        let id: i64 = st.db.conn().query_row("SELECT max(id) FROM photos", [], |r| r.get(0)).unwrap();
         assert_eq!(st.db.photo(id).unwrap().added_by.as_deref(), Some("Kim's iPhone"));
-        // the same picture again is no new one
+        // the same picture again is no new one; one in the trash stays there
+        st.db.conn().execute("UPDATE photos SET deleted_at=? WHERE id=?", rusqlite::params![now(), id]).unwrap();
         let (code, v) = post(form(None)).await;
-        assert_eq!((code, v["existing"][0].as_i64()), (200, Some(id)));
+        assert_eq!((code, v["added"].as_u64(), v["existing"].as_u64()), (200, Some(0), Some(1)));
+        assert!(st.db.photo(id).unwrap().deleted_at.is_some(), "an upload key brings nothing back from the trash");
+        // one picture per request
+        let mut other = vec![];
+        image::RgbImage::from_fn(300, 200, |x, _| image::Rgb([x as u8, 40, 200])).write_to(&mut std::io::Cursor::new(&mut other), image::ImageFormat::Jpeg).unwrap();
+        let mut third = vec![];
+        image::RgbImage::from_fn(300, 200, |_, y| image::Rgb([30, y as u8, 10])).write_to(&mut std::io::Cursor::new(&mut third), image::ImageFormat::Jpeg).unwrap();
+        let (code, v) = post(form_of(None, &[&other, &third])).await;
+        assert_eq!((code, v["added"].as_u64(), v["errors"].as_array().map(Vec::len)), (200, Some(1), Some(1)), "{v}");
+        // a picture that claims to be huge is refused before it is decoded
+        let mut huge = vec![];
+        image::GrayImage::new(crate::render::MAX_SIDE + 1, 2).write_to(&mut std::io::Cursor::new(&mut huge), image::ImageFormat::Png).unwrap();
+        let (code, v) = post(form_of(None, &[&huge])).await;
+        assert_eq!((code, v["added"].as_u64()), (200, Some(0)));
+        assert!(v["errors"][0].as_str().unwrap().contains("too large"), "{v}");
+        // a body beyond the limit is cut off
+        let big = vec![0u8; tokens::UPLOAD_BODY + 1];
+        assert_ne!(post(form_of(None, &[&big])).await.0, 200);
 
         let picture = format!("/photos/{id}/image");
         for (method, path) in [

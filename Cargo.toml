@@ -37,6 +37,10 @@ qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 p12 = "0.6"
 pkcs8 = { version = "0.10", features = ["encryption", "pkcs5"] }
 pkcs5 = { version = "0.7", features = ["pbes2", "alloc", "sha1-insecure", "3des"] }
+http-body-util = "0.1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [profile.release]
 opt-level = 3
@@ -49,4 +53,3 @@ opt-level = 2
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
-http-body-util = "0.1"

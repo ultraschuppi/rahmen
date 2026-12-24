@@ -41,6 +41,10 @@ CREATE TABLE IF NOT EXISTS tokens (
 
 /// Calls a token may make per hour, tiles it may own, and how large one delivery may be.
 pub const CALLS_PER_HOUR: u32 = 1200;
+/// An upload key (a phone's share sheet): pictures a day, and how large one request may be
+/// (one picture; a 48-megapixel JPEG is about 15 MB).
+pub const UPLOADS_PER_DAY: u32 = 100;
+pub const UPLOAD_BODY: usize = 30 * 1024 * 1024;
 pub const MAX_TILES: i64 = 200;
 pub const MAX_BODY: usize = 16 * 1024;
 
@@ -94,7 +98,8 @@ impl Token {
         Ok(Token {
             id: r.get("id")?,
             name: r.get("name")?,
-            // a scope this build does not know (written by a newer one) reaches as little as possible
+            // a scope this build does not know (written by a newer one): listed as the least,
+            // and `check` lets it in nowhere
             scope: Scope::parse(&scope).unwrap_or(Scope::Upload),
             prefix: r.get("prefix")?,
             created_at: r.get("created_at")?,
@@ -261,7 +266,13 @@ pub fn check(db: &Db, secret: &str) -> Option<Token> {
         return None;
     }
     let c = db.conn();
-    let t = c.query_row("SELECT * FROM tokens WHERE hash=? AND revoked_at IS NULL", [hash(secret)], Token::from_row).optional().ok().flatten()?;
+    let (t, scope) = c
+        .query_row("SELECT * FROM tokens WHERE hash=? AND revoked_at IS NULL", [hash(secret)], |r| Ok((Token::from_row(r)?, r.get::<_, String>("scope")?)))
+        .optional()
+        .ok()
+        .flatten()?;
+    // a scope this build does not know opens nothing
+    Scope::parse(&scope)?;
     let at = now();
     if t.expires_at.is_some_and(|e| e < at) {
         return None;
@@ -270,6 +281,19 @@ pub fn check(db: &Db, secret: &str) -> Option<Token> {
         let _ = c.execute("UPDATE tokens SET last_used=? WHERE id=?", params![at, t.id]);
     }
     Some(t)
+}
+
+/// Counts a picture sent with an upload key; false when the key has used up its day.
+pub fn within_uploads(id: i64) -> bool {
+    static SENT: Mutex<Option<HashMap<i64, (i64, u32)>>> = Mutex::new(None);
+    let mut m = SENT.lock().unwrap_or_else(|e| e.into_inner());
+    let day = now() / 86400;
+    let e = m.get_or_insert_with(HashMap::new).entry(id).or_insert((day, 0));
+    if e.0 != day {
+        *e = (day, 0);
+    }
+    e.1 += 1;
+    e.1 <= UPLOADS_PER_DAY
 }
 
 /// Counts a call; false when the token has used up its hour.
@@ -342,7 +366,22 @@ mod tests {
     }
 
     #[test]
-        fn scopes_reach_only_so_far() {
+    fn upload_keys_have_a_daily_cap_and_unknown_scopes_open_nothing() {
+        let id = 9_000_001;
+        assert!((0..UPLOADS_PER_DAY).all(|_| within_uploads(id)));
+        assert!(!within_uploads(id), "the 101st picture of the day is refused");
+        let dir = std::env::temp_dir().join(format!("rahmen-tok-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("rahmen.db")).unwrap();
+        let (t, secret) = create(&db, "future", Scope::Values, "").unwrap();
+        assert!(check(&db, &secret).is_some());
+        db.conn().execute("UPDATE tokens SET scope='everything' WHERE id=?", [t.id]).unwrap();
+        assert!(check(&db, &secret).is_none(), "a scope from a newer build is let in nowhere");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn scopes_reach_only_so_far() {
         let token = |scope, prefix: &str| Actor::Token(Token {
             id: 1, name: "laptop".into(), scope, prefix: prefix.into(), created_at: 0, last_used: None, revoked_at: None, expires_at: None, client_id: None,
         });

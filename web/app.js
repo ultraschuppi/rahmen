@@ -1895,7 +1895,11 @@ async function tokenSection(el) {
   // and reaches nothing else, so it may live on a phone
   $('#tkios', el).onclick = async () => {
     try {
-      const name = $('#tkname', el).value.trim() || t('iPhone', 'iPhone');
+      // "iPhone", or "iPhone 2" when there is one already
+      const base0 = $('#tkname', el).value.trim() || t('iPhone', 'iPhone');
+      const taken = new Set(tokens.map((k) => k.name));
+      let name = base0;
+      for (let n = 2; taken.has(name); n++) name = `${base0} ${n}`;
       const r = await op('tokens_create', { name, scope: 'upload' });
       await tokenSection(el);
       // from away the Shortcut needs the Funnel address; at home the address of this page does
@@ -1905,13 +1909,13 @@ async function tokenSection(el) {
       $('#tkbox', el).innerHTML = `<div class="hint stack"><div><b>${t(`Key for “${esc(r.token.name)}”, shown only now:`, `Schlüssel für „${esc(r.token.name)}“, nur jetzt zu sehen:`)}</b></div>
         <div class="code" style="font-size:14px;word-break:break-all;user-select:all">${esc(r.secret)}</div>
         <button id="tkcopy">${t('Copy', 'Kopieren')}</button>
-        <div class="small">${t('It can only add pictures: it sees no pictures, settings or tiles. Revoke it here if the phone is lost.', 'Er kann nur Bilder hinzufügen: Er sieht keine Bilder, Einstellungen oder Kacheln. Geht das Handy verloren, hier widerrufen.')}</div>
+        <div class="small">${t('It can only add pictures (one per request, 100 a day): it sees no pictures, settings or tiles. Do not share or export the Shortcut, it holds the key. Revoke it here if the phone is lost or the key leaks.', 'Er kann nur Bilder hinzufügen (eines je Anfrage, 100 am Tag): Er sieht keine Bilder, Einstellungen oder Kacheln. Den Kurzbefehl nicht teilen oder exportieren, er enthält den Schlüssel. Geht das Handy verloren oder der Schlüssel in falsche Hände, hier widerrufen.')}</div>
         <div class="small"><b>${t('In the Shortcuts app on the iPhone:', 'In der Kurzbefehle-App auf dem iPhone:')}</b><ol style="margin:4px 0 0 18px;padding:0">
           <li>${t('New shortcut › ⓘ › “Show in Share Sheet”, accepting images.', 'Neuer Kurzbefehl › ⓘ › „Im Share-Sheet anzeigen“, Eingabe: Bilder.')}</li>
           <li>${t('“Repeat with Each” item in the Shortcut Input; inside it “Convert Image” to JPEG (rahmen does not read HEIC).', '„Wiederholen mit jedem“ Element der Kurzbefehleingabe; darin „Bild konvertieren“ in JPEG (HEIC liest rahmen nicht).')}</li>
           <li>${t('Then “Get Contents of URL”:', 'Danach „Inhalte von URL abrufen“:')} <code style="word-break:break-all">${esc(url)}</code>${t(', method POST, request body “Form”, a field of type File, key <code>file</code> = Converted Image.', ', Methode POST, Anfragetext „Formular“, ein Feld vom Typ Datei, Schlüssel <code>file</code> = Konvertiertes Bild.')}</li>
           <li>${t('Header <code>Authorization</code> with the value <code>Bearer</code>, a space and the key.', 'Header <code>Authorization</code> mit dem Wert <code>Bearer</code>, einem Leerzeichen und dem Schlüssel.')}</li>
-          <li>${t('Optional: “Show result”, so you see “added”.', 'Optional: „Ergebnis anzeigen“, dann steht dort „added“.')}</li></ol></div>
+          <li>${t('Optional: “Show Notification” with the result, so you see “added”.', 'Optional: „Mitteilung anzeigen“ mit dem Ergebnis, dann steht dort „added“.')}</li></ol></div>
         ${access.remote_host ? '' : `<div class="small">${t('This address works on the home Wi-Fi only. With Tailscale Funnel it works from away too.', 'Diese Adresse geht nur im WLAN zu Hause. Mit Tailscale Funnel geht es auch von unterwegs.')}</div>`}
         <div class="small"><a href="${doc}" target="_blank" rel="noopener">${t('Step by step', 'Schritt für Schritt')}</a></div></div>`;
       $('#tkcopy', el).onclick = async () => { try { await navigator.clipboard.writeText(r.secret); toast(t('Copied', 'Kopiert')); } catch { toast(t('Please copy it by hand.', 'Bitte von Hand kopieren.')); } };

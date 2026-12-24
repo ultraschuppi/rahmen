@@ -75,7 +75,14 @@ fn taken_at(bytes: &[u8]) -> Option<String> {
 }
 
 /// Stores a photo (deduplicated by content) and makes its thumbnail. Blocking: run off the async pool.
+/// A picture that is there already comes back from the trash.
 pub fn add_bytes(db: &Db, paths: &Paths, bytes: &[u8], filename: &str, source: &str, added_by: Option<&str>) -> Result<Added> {
+    add_bytes_as(db, paths, bytes, filename, source, added_by, true)
+}
+
+/// As `add_bytes`; with `restore` false a picture in the trash stays there (an upload key
+/// must not undo what the household deleted).
+pub fn add_bytes_as(db: &Db, paths: &Paths, bytes: &[u8], filename: &str, source: &str, added_by: Option<&str>, restore: bool) -> Result<Added> {
     let Some(ext) = sniff_ext(bytes) else {
         bail!(tr!("{filename}: not a picture format I can read (JPEG, PNG, WebP …)", "{filename}: kein Bildformat, das ich lesen kann (JPEG, PNG, WebP …)"))
     };
@@ -83,14 +90,16 @@ pub fn add_bytes(db: &Db, paths: &Paths, bytes: &[u8], filename: &str, source: &
     let existing = db.conn().query_row("SELECT id FROM photos WHERE sha1=?", [&sha1], |r| r.get::<_, i64>(0)).ok();
     if let Some(id) = existing {
         // re-adding a photo from the trash brings it back
-        db.conn().execute("UPDATE photos SET deleted_at=NULL WHERE id=?", [id])?;
+        if restore {
+            db.conn().execute("UPDATE photos SET deleted_at=NULL WHERE id=?", [id])?;
+        }
         return Ok(Added::Existing(id));
     }
     let stored = format!("{sha1}.{ext}");
     let path = paths.originals.join(&stored);
     let tmp = path.with_extension("part");
     std::fs::write(&tmp, bytes)?;
-    let img = match render::open_photo(&tmp) {
+    let img = match render::open_photo_within(&tmp, Some(render::limits())) {
         Ok(i) => i,
         Err(e) => {
             let _ = std::fs::remove_file(&tmp);

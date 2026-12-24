@@ -5,6 +5,9 @@ the pictures to rahmen. It uses a key that can only add pictures. The key cannot
 settings, tiles or anything else, so a phone that gets lost or synced to iCloud gives nothing away.
 Revoke the key in the web app and it stops working at once.
 
+The key still lets anyone who has it add pictures (at most one per request and 100 a day).
+So **don't share or export the Shortcut** (it contains the key), and revoke the key if it leaks.
+
 ## 1. Make the key
 
 In the web app, open **Settings › Access** and press **Share from iPhone**. You can first type a
@@ -32,7 +35,7 @@ In the **Shortcuts** app: **+** (new shortcut), then:
    - *Request Body*: **Form**. Add a field of type **File** with the key `file` and the value
      *Converted Image*.
 5. Optional: add **Show Notification** with *Contents of URL*. The answer is
-   `{"added":[12],…}` for a new picture, or `"existing"` when rahmen has it already.
+   `{"added":1,"existing":0,…}` for a new picture, or `"existing":1` when rahmen has it already.
 
 Name the Shortcut "rahmen". It now shows up in the share sheet of the Photos app.
 
@@ -45,6 +48,8 @@ If it fails:
 
 - **401**: the key is wrong, or it was revoked. Check the space after `Bearer`.
 - **403**: the address is not `/api/photos`, or the method is not POST.
+- **413**: the picture is larger than 30 MB. **429**: the key has sent 100 pictures today.
+- **507**: the server's disk is nearly full.
 - **No connection** away from home: the `ts.net` address needs Tailscale Funnel on the server.
   The home address only works on the home Wi-Fi.
 
@@ -62,5 +67,6 @@ If it fails:
      `file`, Wert *Konvertiertes Bild*.
 4. Kurzbefehl „rahmen“ nennen. In Fotos: Bilder auswählen › Teilen › **rahmen**.
 
-Der Schlüssel kann nur Bilder hinzufügen. Geht das Handy verloren, unter Einstellungen › Zugang
-widerrufen.
+Der Schlüssel kann nur Bilder hinzufügen (eines je Anfrage, 100 am Tag). Den Kurzbefehl nicht
+teilen oder exportieren, er enthält den Schlüssel. Geht das Handy verloren oder der Schlüssel in
+falsche Hände, unter Einstellungen › Zugang widerrufen.

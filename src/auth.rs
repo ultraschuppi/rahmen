@@ -308,6 +308,17 @@ async fn with_token(st: &Shared, addr: SocketAddr, secret: &str, mut req: Reques
     if !token_may(t.scope, req.method(), &path) {
         return err(StatusCode::FORBIDDEN, "tokens reach the operations (/api/op), the tiles and /mcp; this is done signed in to the web app");
     }
+    if t.scope == crate::tokens::Scope::Upload {
+        // a key on a phone: one picture per request, so many a day, never a huge body
+        let declared = req.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<usize>().ok());
+        if declared.is_some_and(|n| n > crate::tokens::UPLOAD_BODY) {
+            return err(StatusCode::PAYLOAD_TOO_LARGE, "one picture of at most 30 MB per request");
+        }
+        if !crate::tokens::within_uploads(t.id) {
+            return err(StatusCode::TOO_MANY_REQUESTS, "this key has sent its pictures for today");
+        }
+        req = req.map(|b| axum::body::Body::new(http_body_util::Limited::new(b, crate::tokens::UPLOAD_BODY)));
+    }
     req.extensions_mut().insert(crate::tokens::Actor::Token(t));
     next.run(req).await
 }
