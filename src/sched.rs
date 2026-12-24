@@ -17,7 +17,7 @@ use crate::db::{now, Crop, Db, Photo, SlotRow};
 use crate::info;
 use crate::holidays;
 use crate::library::Paths;
-use crate::panels::{self, Small};
+use crate::panels::{self, Hung};
 use crate::render;
 use crate::settings::{Settings, Slot};
 use crate::sources;
@@ -56,10 +56,36 @@ pub struct Sched<'a> {
 }
 
 impl<'a> Sched<'a> {
+    /// The schedule as the household's main frame sees it: `s.display.mount` is how that
+    /// frame hangs (`Db::main_frame`), so previews show what it gets. Another device's
+    /// pictures come from `hung`.
     pub fn new(db: &'a Db) -> Sched<'a> {
-        let s = db.settings();
+        let mut s = db.settings();
+        if let Some(d) = db.main_frame() {
+            s.display.mount = d.hangs(&s.display.mount);
+        }
         let tz = s.schedule.timezone.parse().unwrap_or(chrono_tz::Europe::Berlin);
         Sched { db, s, tz }
+    }
+
+    /// The same schedule for a frame that hangs as `mount` says.
+    pub fn hung(&self, mount: &str) -> Sched<'a> {
+        let mut s = self.s.clone();
+        s.display.mount = mount.to_string();
+        Sched { db: self.db, s, tz: self.tz }
+    }
+
+    /// The ways the connected large frames hang, this one's first.
+    pub fn frame_mounts(&self) -> Vec<String> {
+        let household = self.db.settings().display.mount;
+        let mut all = vec![self.s.display.mount.clone()];
+        for d in self.db.devices().iter().filter(|d| d.approved && !d.small()) {
+            let m = d.hangs(&household);
+            if !all.contains(&m) {
+                all.push(m);
+            }
+        }
+        all
     }
 
     // -- time --------------------------------------------------------------
@@ -451,8 +477,8 @@ impl<'a> Sched<'a> {
 
     /// Renders the photo for a small panel if that wasn't done yet; returns its key
     /// (`<key>.bin` holds the frame, `<key>.sim.jpg` a preview).
-    pub fn ensure_small_render(&self, paths: &Paths, p: &Photo, panel: &Small) -> Result<String> {
-        let key = format!("{}-{}", self.render_key(p), panel.key);
+    pub fn ensure_small_render(&self, paths: &Paths, p: &Photo, panel: &Hung) -> Result<String> {
+        let key = format!("{}-{}", self.render_key(p), panel.key());
         let bin = paths.renders.join(format!("{key}.bin"));
         if bin.exists() {
             return Ok(key);
@@ -461,7 +487,8 @@ impl<'a> Sched<'a> {
         if bin.exists() {
             return Ok(key);
         }
-        let (frame, sim) = panel.render(&paths.original(p), p.crop_for(false), p.fit_for(false), &self.s.display, &self.s.tone)?;
+        let upright = panel.portrait();
+        let (frame, sim) = panel.render(&paths.original(p), p.crop_for(upright), p.fit_for(upright), &self.s.display, &self.s.tone)?;
         let tmp = paths.renders.join(format!("{key}.part"));
         std::fs::write(paths.renders.join(format!("{key}.sim.jpg")), sim)?;
         std::fs::write(&tmp, frame)?;
@@ -469,10 +496,17 @@ impl<'a> Sched<'a> {
         Ok(key)
     }
 
-    /// The small panels this household has connected.
-    fn small_panels(&self) -> Vec<&'static Small> {
-        let devices = self.db.devices();
-        panels::ALL.iter().copied().filter(|s| devices.iter().any(|d| d.approved && d.kind.as_deref() == Some(s.kind))).collect()
+    /// The small panels this household has connected, each kind once per way of hanging.
+    fn small_panels(&self) -> Vec<Hung> {
+        let mut all: Vec<Hung> = vec![];
+        for d in self.db.devices().iter().filter(|d| d.approved) {
+            if let Some(h) = panels::small(d.kind.as_deref()).map(|p| Hung::new(p, &d.hangs(""))) {
+                if !all.iter().any(|a| a.key() == h.key()) {
+                    all.push(h);
+                }
+            }
+        }
+        all
     }
 
     pub fn ensure_test_pattern(&self, paths: &Paths) -> Result<String> {
@@ -531,15 +565,19 @@ impl<'a> Sched<'a> {
     pub fn prepare_ahead(&self, paths: &Paths) {
         let t = now();
         let small = self.small_panels();
+        // one picture per way a frame hangs, not per frame
+        let frames: Vec<Sched> = self.frame_mounts().iter().map(|m| self.hung(m)).collect();
         for slot in [self.frame_slot(t), self.next_slot(t)].into_iter().flatten() {
             if let Some(p) = self.photo_for(&slot, true).map(|p| self.fresh_webcam(paths, &slot, p)) {
-                if let Err(e) = self.ensure_slot_render(paths, &slot, &p) {
-                    let id = p.id;
-                    self.db.event("error", &trh!("Picture {id} could not be prepared: {e}", "Bild {id} ließ sich nicht vorbereiten: {e}"), None);
+                for frame in &frames {
+                    if let Err(e) = frame.ensure_slot_render(paths, &slot, &p) {
+                        let id = p.id;
+                        self.db.event("error", &trh!("Picture {id} could not be prepared: {e}", "Bild {id} ließ sich nicht vorbereiten: {e}"), None);
+                    }
                 }
                 for panel in &small {
                     if let Err(e) = self.ensure_small_render(paths, &p, panel) {
-                        let (id, name) = (p.id, panel.name);
+                        let (id, name) = (p.id, panel.panel.name);
                         self.db.event("error", &trh!("Picture {id} could not be prepared for the {name}: {e}", "Bild {id} ließ sich für den {name} nicht vorbereiten: {e}"), None);
                     }
                 }
@@ -550,12 +588,16 @@ impl<'a> Sched<'a> {
     pub fn prune_renders(&self, paths: &Paths) {
         let mut keep = HashSet::new();
         let t = now();
+        let frames: Vec<Sched> = self.frame_mounts().iter().map(|m| self.hung(m)).collect();
         for (s, p) in self.slots_between(t - 2 * 86400, t + 3 * 86400).iter().map(|s| (s, self.photo_for(s, false))) {
-            let _ = s;
             if let Some(p) = p {
-                keep.insert(self.render_key(&p));
-                keep.extend(panels::ALL.iter().map(|s| format!("{}-{}", self.render_key(&p), s.key)));
-                keep.insert(self.slot_render_key(s, &p));
+                for frame in &frames {
+                    keep.insert(frame.render_key(&p));
+                    keep.insert(frame.slot_render_key(s, &p));
+                }
+                for panel in panels::ALL {
+                    keep.extend(crate::settings::MOUNTS.iter().map(|m| format!("{}-{}", self.render_key(&p), Hung::new(panel, m).key())));
+                }
             }
         }
         let Ok(rd) = std::fs::read_dir(&paths.renders) else { return };

@@ -253,6 +253,16 @@ pub fn to_native(idx: &GrayImage, mount: &str) -> GrayImage {
     }
 }
 
+/// The inverse of `to_native`: what the panel's buffer holds, as seen on the wall.
+pub fn from_native(idx: &GrayImage, mount: &str) -> GrayImage {
+    match mount {
+        "portrait_ccw" => imageops::rotate270(idx),
+        "portrait_cw" => imageops::rotate90(idx),
+        "landscape_flipped" => imageops::rotate180(idx),
+        _ => idx.clone(),
+    }
+}
+
 /// Ink indices → 4-bit indexed PNG with the pure ink colours.
 pub fn png_indexed(idx: &GrayImage) -> Result<Vec<u8>> {
     let (w, h) = idx.dimensions();

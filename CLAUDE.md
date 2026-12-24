@@ -55,6 +55,12 @@ reported level as days left, bottom right.
 
 ## Frame and network
 
+- Every device hangs its own way (`devices.mount`, set under Settings › Frame; `Device::hangs`):
+  a frame without one follows `settings.display.mount`, a small panel lies in landscape.
+  `Sched::new` is the schedule as the main frame sees it (`Db::main_frame`: of the large ones
+  that reported within 14 days the one seen first, else the one seen last; the web app's
+  previews are its pictures), `Sched::hung` the same for another
+  way of hanging. Pictures are made once per way (`Sched::frame_mounts`), not per device.
 - The frame installs its app from the address entered on it (`http://<server>:8765/install`); the
   server remembers that host (`net::note_frame_host`, kv `frame.host`) and builds the app with it.
 - Frame app signing: `src/tizen.rs` (signature XML byte-for-byte like Tizen Studio's), Samsung
@@ -78,6 +84,11 @@ the frame but uses only `discover` and `frame`: the frame request carries its te
 and answers with the raw picture and `X-Sleep-Seconds`. Battery shown in the picture and its
 history are the large frame's only. The pages' `panel` in `/api/state` stays the large frame;
 `panels` lists all.
+
+A small panel standing upright or upside down is a `panels::Hung`: everything is drawn as seen
+on the wall (480×800 upright) and turned into the controller's buffer in `Hung::pack`; the
+firmware knows nothing of it. Upright, a board has fewer columns and a photo's strip one line
+per tile (`board.rs` decides by `w < h`).
 
 What it shows is decided in `src/pages.rs` (`pages::show`): by default it mirrors the frame (the
 one schedule, the slot's photo without information, `Sched::ensure_small_render`, files

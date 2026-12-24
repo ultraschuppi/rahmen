@@ -23,7 +23,7 @@ use std::net::SocketAddr;
 
 use crate::db::{now, Device};
 use crate::library;
-use crate::panels::{self, Small};
+use crate::panels::{self, Hung};
 use crate::sched::Sched;
 use crate::{AppState, Shared};
 
@@ -222,13 +222,15 @@ pub async fn frame(
         Ok(d) => d,
         Err(r) => return r,
     };
-    if let Some(panel) = panels::small(d.kind.as_deref()) {
+    if let Some(panel) = panels::small(d.kind.as_deref()).map(|p| Hung::new(p, &d.hangs(""))) {
         let q = SmallQuery { battery_mv: q.get("battery_mv").and_then(|v| v.parse().ok()), fw: q.get("fw").cloned() };
         return small_frame(st, d, panel, q, headers).await;
     }
     let st2 = st.clone();
     let res = tokio::task::spawn_blocking(move || -> anyhow::Result<Option<String>> {
+        // this frame's picture: laid out and turned for the way it hangs
         let sc = Sched::new(&st2.db);
+        let sc = sc.hung(&d.hangs(&st2.db.settings().display.mount));
         if sc.s.display.test_pattern {
             return Ok(Some(sc.ensure_test_pattern(&st2.paths)?));
         }
@@ -249,7 +251,8 @@ pub async fn frame(
         Err(_) => return err(StatusCode::INTERNAL_SERVER_ERROR, "render failed"),
     };
     // what the frame shows now: the Now page tells when its preview is newer (issue #10)
-    if st.db.get_kv(crate::api::KV_SHOWN).as_deref() != Some(key.as_str()) {
+    let main = st.db.main_frame().is_none_or(|m| m.device_id == id);
+    if main && st.db.get_kv(crate::api::KV_SHOWN).as_deref() != Some(key.as_str()) {
         let _ = st.db.set_kv(crate::api::KV_SHOWN, &key);
     }
     let etag = format!("\"{key}\"");
@@ -273,18 +276,19 @@ pub struct SmallQuery {
 }
 
 /// One request does it all for a small panel: telemetry in, picture and sleep time out.
-async fn small_frame(st: Shared, d: Device, panel: &'static Small, q: SmallQuery, headers: HeaderMap) -> Response {
+async fn small_frame(st: Shared, d: Device, panel: Hung, q: SmallQuery, headers: HeaderMap) -> Response {
     let id = d.device_id.clone();
     let st2 = st.clone();
     let running = q.fw.clone();
+    let kind = panel.panel.kind;
     let res = tokio::task::spawn_blocking(move || -> anyhow::Result<(i64, Option<(String, Vec<u8>)>)> {
         let t = now();
         let sc = Sched::new(&st2.db);
         if let Some(mv) = q.battery_mv.filter(|mv| (2000.0..6000.0).contains(mv)) {
-            st2.db.conn().execute("INSERT INTO telemetry(device_id, at, battery_pct) VALUES(?,?,?)", params![d.device_id, t, panel.battery_pct(mv)])?;
+            st2.db.conn().execute("INSERT INTO telemetry(device_id, at, battery_pct) VALUES(?,?,?)", params![d.device_id, t, panel.panel.battery_pct(mv)])?;
         }
         let fw: Option<String> = q.fw.map(|f| f.chars().take(80).collect());
-        let shown = crate::pages::show(&sc, &st2.paths, &d.device_id, panel, t)?;
+        let shown = crate::pages::show(&sc, &st2.paths, &d.device_id, &panel, t)?;
         st2.db.conn().execute("UPDATE devices SET next_wake=?, fw_version=COALESCE(?, fw_version) WHERE device_id=?", params![shown.wake_at, fw, d.device_id])?;
         Ok((shown.wake_at, shown.frame.map(|f| (f.key, f.bytes))))
     })
@@ -320,7 +324,7 @@ async fn small_frame(st: Shared, d: Device, panel: &'static Small, q: SmallQuery
         }
     };
     // a newer firmware lies here: the panel fetches it, restarts and asks again
-    if let Some(build) = crate::firmware::offer(&st.paths, panel.kind, running.as_deref()).and_then(|b| b.parse::<axum::http::HeaderValue>().ok()) {
+    if let Some(build) = crate::firmware::offer(&st.paths, kind, running.as_deref()).and_then(|b| b.parse::<axum::http::HeaderValue>().ok()) {
         answer.headers_mut().insert("x-firmware", build);
     }
     answer
@@ -523,6 +527,71 @@ mod small_panel {
         let (code, h, body) = call(&st, "GET", "/api/v1/device/e1002_ddeeff/frame", &again, Value::Null).await;
         assert_eq!((code, body.len()), (304, 0));
         assert!(h.contains_key("x-sleep-seconds"));
+
+        // stood upright: another picture, drawn 480 wide and sent lying as the controller takes it
+        crate::api::set_mount(&st, "e1002_ddeeff", "portrait_cw").unwrap();
+        assert!(crate::api::set_mount(&st, "e1002_ddeeff", "sideways").is_err());
+        let (code, h, upright) = call(&st, "GET", "/api/v1/device/e1002_ddeeff/frame", &again, Value::Null).await;
+        assert_eq!((code, upright.len()), (200, 800 * 480 / 2));
+        assert!(h["etag"].to_str().unwrap().contains("e1002-portrait_cw"));
+        let seen = Hung::new(&panels::E1002, "portrait_cw").unpack(&upright);
+        assert_eq!(seen.dimensions(), (480, 800));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Two large frames that hang differently: each gets the slot's picture its own way.
+    #[tokio::test]
+    async fn every_frame_hangs_its_own_way() {
+        let dir = std::env::temp_dir().join(format!("rahmen-mounts-{}", rand::random::<u64>()));
+        let paths = library::Paths::new(&dir).unwrap();
+        let db = crate::db::Db::open(&dir.join("rahmen.db")).unwrap();
+        let st: Shared = Arc::new(AppState { db, paths, port: 8765, auth: Default::default() });
+        let mut jpg = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_fn(1600, 900, |x, y| image::Rgb([(x / 7) as u8, (y / 4) as u8, 120])).write_to(&mut jpg, image::ImageFormat::Jpeg).unwrap();
+        library::add_bytes(&st.db, &st.paths, jpg.get_ref(), "test.jpg", "upload", None).unwrap();
+
+        let mut tokens = vec![];
+        for id in ["em32dx_aaaaaa", "em32dx_bbbbbb"] {
+            let hello = json!({ "device_id": id, "kind": "samsung_em32dx" });
+            call(&st, "POST", "/api/v1/device/discover", &[], hello.clone()).await;
+            st.db.conn().execute("UPDATE devices SET approved=1 WHERE device_id=?", [id]).unwrap();
+            let (_, _, body) = call(&st, "POST", "/api/v1/device/discover", &[], hello).await;
+            let v: Value = serde_json::from_slice(&body).unwrap();
+            tokens.push(format!("Bearer {}", v["device_token"].as_str().unwrap()));
+        }
+        // the one seen first is the one the web app's pages talk about
+        st.db.conn().execute("UPDATE devices SET first_seen=first_seen-10 WHERE device_id='em32dx_aaaaaa'", []).unwrap();
+        let household = st.db.settings().display.mount;
+        let fetch = |id: &'static str, token: String| {
+            let st = st.clone();
+            async move {
+                let (code, _, body) = call(&st, "GET", &format!("/api/v1/device/{id}/frame"), &[("authorization", token.as_str())], Value::Null).await;
+                assert_eq!(code, 200);
+                serde_json::from_slice::<Value>(&body).unwrap()["render_id"].as_str().unwrap().to_string()
+            }
+        };
+        // nobody said how they hang: both as the household's setting says, one picture
+        let a = fetch("em32dx_aaaaaa", tokens[0].clone()).await;
+        assert_eq!(a, fetch("em32dx_bbbbbb", tokens[1].clone()).await);
+
+        let other = if household.starts_with("portrait") { "landscape" } else { "portrait_ccw" };
+        crate::api::set_mount(&st, "em32dx_bbbbbb", other).unwrap();
+        let b = fetch("em32dx_bbbbbb", tokens[1].clone()).await;
+        assert_ne!(a, b);
+        assert_eq!(a, fetch("em32dx_aaaaaa", tokens[0].clone()).await);
+        // both are the panel's native buffer; what the Now page calls "on the frame" is the first one's
+        for key in [&a, &b] {
+            let png = image::open(st.paths.renders.join(format!("{key}.png"))).unwrap();
+            assert_eq!((png.width(), png.height()), (2560, 1440));
+        }
+        assert_eq!(st.db.get_kv(crate::api::KV_SHOWN).as_deref(), Some(a.as_str()));
+        let sc = Sched::new(&st.db);
+        assert_eq!(sc.s.display.mount, household);
+        assert_eq!(sc.frame_mounts(), vec![household.clone(), other.to_string()]);
+        // the first frame turned: the web app's previews follow it
+        crate::api::set_mount(&st, "em32dx_aaaaaa", other).unwrap();
+        assert_eq!(Sched::new(&st.db).s.display.mount, other);
+        assert_eq!(Sched::new(&st.db).frame_mounts(), vec![other.to_string()]);
         let _ = std::fs::remove_dir_all(dir);
     }
 }
