@@ -11,9 +11,8 @@
 
 use anyhow::{anyhow, bail, Context, Result};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
-use rsa::{pkcs1v15::SigningKey, pkcs8::EncodePrivateKey, pkcs8::EncodePublicKey, signature::{SignatureEncoding, Signer as _}, RsaPrivateKey};
+use rsa::{pkcs1v15::SigningKey, pkcs8::EncodePrivateKey, pkcs8::EncodePublicKey, sha2::Sha512, signature::{SignatureEncoding, Signer as _}, PrivateKey};
 use serde_json::Value;
-use sha2::Sha512;
 use std::io::{Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream};
 use std::sync::{Arc, Mutex};
@@ -60,7 +59,7 @@ fn rdn(oid: &[u8], tag: u8, value: &str) -> Vec<u8> {
 
 /// A PKCS#10 request (PEM), SHA512withRSA like Samsung's own tool. With `duids` it gets the
 /// distributor subjectAltName: URN:tizen:packageid= and one URN:tizen:deviceid=… per frame.
-pub fn csr(key: &RsaPrivateKey, cn: &str, email: Option<&str>, duids: Option<&[String]>) -> Result<String> {
+pub fn csr(key: &PrivateKey, cn: &str, email: Option<&str>, duids: Option<&[String]>) -> Result<String> {
     let mut name = vec![rdn(OID_CN, 0x0C, cn)];
     if let Some(e) = email {
         name.push(rdn(OID_EMAIL, 0x16, e));
@@ -185,16 +184,16 @@ fn post_form(path: &str, fields: &[(&str, &str)], csr: (&str, &str)) -> Result<S
 }
 
 pub struct Keys {
-    pub author: RsaPrivateKey,
-    pub distributor: RsaPrivateKey,
+    pub author: PrivateKey,
+    pub distributor: PrivateKey,
 }
 
 pub fn new_keys() -> Result<Keys> {
-    let mut rng = argon2::password_hash::rand_core::OsRng;
-    Ok(Keys { author: RsaPrivateKey::new(&mut rng, 2048)?, distributor: RsaPrivateKey::new(&mut rng, 2048)? })
+    let mut rng = getrandom::SysRng;
+    Ok(Keys { author: PrivateKey::new(&mut rng, 2048)?, distributor: PrivateKey::new(&mut rng, 2048)? })
 }
 
-fn signer(key: &RsaPrivateKey, issued: &str, ca: &[u8]) -> Result<Signer> {
+fn signer(key: &PrivateKey, issued: &str, ca: &[u8]) -> Result<Signer> {
     let mut certs = pem_certs(issued);
     if certs.is_empty() {
         let start = issued.chars().take(200).collect::<String>();
@@ -564,6 +563,47 @@ mod tests {
         assert!(pl.contains("Laeuft noch Tizen Studio?") && pl.is_ascii());
         let pl = scope(Lang::En, async { helper_pl(o, "c").unwrap() }).await;
         assert!(pl.contains("No sign-in arrived") && pl.is_ascii());
+    }
+
+    /// A request is signed SHA512withRSA by its own key, over exactly its info part.
+    #[test]
+    fn csr_is_signed_by_its_key() {
+        use rsa::pkcs8::DecodePrivateKey;
+        use rsa::signature::Verifier;
+        // one DER element: tag, the whole element, and what follows it
+        fn el(b: &[u8]) -> (u8, &[u8], &[u8]) {
+            let (len, head) = match b[1] {
+                n if n < 0x80 => (n as usize, 2),
+                n => {
+                    let k = (n & 0x7f) as usize;
+                    (b[2..2 + k].iter().fold(0usize, |a, x| a << 8 | *x as usize), 2 + k)
+                }
+            };
+            (b[0], &b[..head + len], &b[head + len..])
+        }
+        fn inner(e: &[u8]) -> &[u8] {
+            let (_, whole, _) = el(e);
+            let head = if whole[1] < 0x80 { 2 } else { 2 + (whole[1] & 0x7f) as usize };
+            &whole[head..]
+        }
+        let der = B64.decode(include_str!("testdata/package-test.key.b64").trim()).unwrap();
+        let key = PrivateKey::from_pkcs8_der(&der).unwrap();
+        let pem = csr(&key, "TizenSDK", Some("a@b.de"), Some(&["ABCDEF12345".into()])).unwrap();
+        let body: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
+        let req = B64.decode(body).unwrap();
+        let (tag, _, _) = el(&req);
+        assert_eq!(tag, 0x30);
+        let (_, info, rest) = el(inner(&req));
+        let (_, _, rest) = el(rest); // the algorithm
+        let (tag, bits, _) = el(rest);
+        assert_eq!(tag, 0x03);
+        let sig = &inner(bits)[1..]; // no unused bits
+        let s = rsa::pkcs1v15::Signature::try_from(sig).unwrap();
+        let vk = rsa::pkcs1v15::VerifyingKey::<Sha512>::new(key.to_public_key());
+        assert!(vk.verify(info, &s).is_ok());
+        let mut other = info.to_vec();
+        *other.last_mut().unwrap() ^= 1;
+        assert!(vk.verify(&other, &s).is_err());
     }
 
     /// Writes test CSRs to the temp folder, to check with `openssl req -verify -text -in …`:

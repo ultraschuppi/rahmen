@@ -21,7 +21,8 @@ chrono-tz = "0.10"
 rand = "0.9"
 sha1_smol = "1"
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
-# miniz_oxide, as zip 2 used: the frame app .wgt stays byte for byte the same
+# miniz_oxide, as zip 2 used, so the frame app .wgt keeps its bytes. The real guard is the
+# test tizen::tests::package_bytes_unchanged, which pins its hash.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 clap = { version = "4", features = ["derive", "env"] }
 tracing = "0.1"
@@ -36,7 +37,9 @@ sha2 = "0.10"
 hmac = "0.12"
 base64 = "0.22"
 p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
-rsa = { version = "0.9", features = ["sha2"] }
+rsa = { version = "0.10", features = ["pkcs1v15"] }
+# the operating system RNG in the form rsa 0.10 takes (rand_core 0.10), for new Samsung keys
+getrandom = { version = "0.4", features = ["sys_rng"] }
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 p12 = "0.6"
 pkcs8 = { version = "0.10", features = ["encryption", "pkcs5"] }

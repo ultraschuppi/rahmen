@@ -15,10 +15,12 @@ use rsa::{
     pkcs1v15::SigningKey,
     pkcs8::DecodePrivateKey,
     signature::{SignatureEncoding, Signer as _},
-    RsaPrivateKey,
+    PrivateKey,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+// the hash rsa 0.10 signs with; the XML digests stay on sha2 0.10
+use rsa::sha2::Sha512 as SignSha512;
 use sha2::{Digest, Sha256, Sha512};
 use std::io::Write;
 
@@ -58,8 +60,8 @@ pub struct Signer {
 }
 
 impl Signer {
-    fn rsa(&self) -> Result<RsaPrivateKey> {
-        RsaPrivateKey::from_pkcs8_der(&B64.decode(&self.key)?).map_err(|e| anyhow!(tr!("Key unreadable: {e}", "Schlüssel unlesbar: {e}")))
+    fn rsa(&self) -> Result<PrivateKey> {
+        PrivateKey::from_pkcs8_der(&B64.decode(&self.key)?).map_err(|e| anyhow!(tr!("Key unreadable: {e}", "Schlüssel unlesbar: {e}")))
     }
     fn certs_der(&self) -> Vec<Vec<u8>> {
         self.certs.iter().filter_map(|c| B64.decode(c).ok()).collect()
@@ -70,7 +72,7 @@ impl Signer {
 
     /// From a PKCS#8 key and its chain (leaf first, DER).
     pub fn from_parts(key_pkcs8: &[u8], certs: Vec<Vec<u8>>) -> Result<Signer> {
-        let key = RsaPrivateKey::from_pkcs8_der(key_pkcs8).map_err(|e| anyhow!(tr!("Key unreadable: {e}", "Schlüssel unlesbar: {e}")))?;
+        let key = PrivateKey::from_pkcs8_der(key_pkcs8).map_err(|e| anyhow!(tr!("Key unreadable: {e}", "Schlüssel unlesbar: {e}")))?;
         let pubkey = key.to_public_key().to_pkcs1_der().map_err(|e| anyhow!("{e}"))?;
         if !certs.first().is_some_and(|c| contains(c, pubkey.as_bytes())) {
             bail!(tr!("The certificate does not match the key", "Das Zertifikat passt nicht zum Schlüssel"));
@@ -82,7 +84,7 @@ impl Signer {
     pub fn from_p12(der: &[u8], password: &str) -> Result<Signer> {
         let (keys, certs) = p12_contents(der, password)?;
         let key_der = keys.into_iter().next().ok_or_else(|| anyhow!(tr!("No key in the file", "Kein Schlüssel in der Datei")))?;
-        let key = RsaPrivateKey::from_pkcs8_der(&key_der).map_err(|_| anyhow!(tr!("The key is not an RSA key", "Der Schlüssel ist kein RSA-Schlüssel")))?;
+        let key = PrivateKey::from_pkcs8_der(&key_der).map_err(|_| anyhow!(tr!("The key is not an RSA key", "Der Schlüssel ist kein RSA-Schlüssel")))?;
         let pubkey = key.to_public_key().to_pkcs1_der().map_err(|e| anyhow!("{e}"))?;
         let (leaf, rest): (Vec<_>, Vec<_>) = certs.into_iter().partition(|c| contains(c, pubkey.as_bytes()));
         let leaf = leaf.into_iter().next().ok_or_else(|| anyhow!(tr!("No certificate for the key in the file", "Kein Zertifikat zum Schlüssel in der Datei")))?;
@@ -335,7 +337,7 @@ fn assemble(id: &str, si: &str, sig: &[u8], certs: &[Vec<u8>], object: &str) -> 
 
 fn signature(id: &str, role: &str, files: &[(String, Vec<u8>)], s: &Signer) -> Result<String> {
     let (si, object) = signed_info(id, role, files);
-    let sig = SigningKey::<Sha512>::new(s.rsa()?).sign(canonical(&si).as_bytes()).to_vec();
+    let sig = SigningKey::<SignSha512>::new(s.rsa()?).sign(canonical(&si).as_bytes()).to_vec();
     Ok(assemble(id, &si, &sig, &s.certs_der(), &object))
 }
 
@@ -350,8 +352,12 @@ pub fn package(files: &[(String, Vec<u8>)], author: &Signer, distributor: &Signe
     let mut all = dist_files;
     all.push(("signature1.xml".to_string(), dist_xml.into_bytes()));
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    // Made on Unix whatever the host (zip 9 says DOS on Windows), as zip 2 wrote it.
-    let opt = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated).system(zip::System::Unix);
+    // Made on Unix whatever the host (zip 9 says DOS on Windows), as zip 2 wrote it, and dated
+    // at the zip epoch: with zip's `time` feature on, the default would be now().
+    let opt = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .system(zip::System::Unix)
+        .last_modified_time(zip::DateTime::default());
     for (name, data) in &all {
         zip.start_file(name.as_str(), opt)?;
         zip.write_all(data)?;
@@ -504,7 +510,7 @@ mod tests {
     use rsa::pkcs8::EncodePrivateKey;
 
     fn fake_signer() -> Signer {
-        let key = RsaPrivateKey::new(&mut rand08(), 2048).unwrap();
+        let key = PrivateKey::new(&mut getrandom::SysRng, 2048).unwrap();
         let pk = key.to_public_key().to_pkcs1_der().unwrap();
         let mut cert = b"fake-cert:".to_vec();
         cert.extend_from_slice(pk.as_bytes());
@@ -512,10 +518,6 @@ mod tests {
         cert.extend_from_slice(b"URN:tizen:deviceid=ABCDEF1234");
         cert.push(0x30);
         Signer { key: B64.encode(key.to_pkcs8_der().unwrap().as_bytes()), certs: vec![B64.encode(&cert)] }
-    }
-
-    fn rand08() -> argon2::password_hash::rand_core::OsRng {
-        argon2::password_hash::rand_core::OsRng
     }
 
     #[test]
@@ -565,36 +567,12 @@ mod tests {
         assert!(Signer::from_p12(&pfx.to_der(), "falsch").is_err());
     }
 
-    /// A signer from a fixed seed, so a package can be compared byte for byte across versions.
+    /// A throwaway key made for this test only (PKCS#8, base64) and a fake certificate for it,
+    /// stored so the package hash checks packaging, not how a crate generates keys. It is the key
+    /// rsa 0.9 made from the old fixed seed (`Det(42)`), so the hash stayed the same.
     fn fixed_signer() -> Signer {
-        struct Det(u64);
-        impl rsa::rand_core::RngCore for Det {
-            fn next_u32(&mut self) -> u32 {
-                self.next_u64() as u32
-            }
-            fn next_u64(&mut self) -> u64 {
-                self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-                let mut x = self.0;
-                x ^= x >> 33;
-                x = x.wrapping_mul(0xff51afd7ed558ccd);
-                x ^ (x >> 33)
-            }
-            fn fill_bytes(&mut self, d: &mut [u8]) {
-                for c in d.chunks_mut(8) {
-                    let v = self.next_u64().to_le_bytes();
-                    c.copy_from_slice(&v[..c.len()]);
-                }
-            }
-            fn try_fill_bytes(&mut self, d: &mut [u8]) -> Result<(), rsa::rand_core::Error> {
-                self.fill_bytes(d);
-                Ok(())
-            }
-        }
-        impl rsa::rand_core::CryptoRng for Det {}
-        let key = RsaPrivateKey::new(&mut Det(42), 2048).unwrap();
-        let mut cert = b"fixed-cert:".to_vec();
-        cert.extend_from_slice(key.to_public_key().to_pkcs1_der().unwrap().as_bytes());
-        Signer { key: B64.encode(key.to_pkcs8_der().unwrap().as_bytes()), certs: vec![B64.encode(&cert)] }
+        let read = |s: &str| s.trim().to_string();
+        Signer { key: read(include_str!("testdata/package-test.key.b64")), certs: vec![read(include_str!("testdata/package-test.cert.b64"))] }
     }
 
     /// The whole .wgt, bytes included, stays the same for the same app, keys and server.
@@ -663,9 +641,9 @@ mod tests {
             let (si, object) = signed_info(id, role, &signed);
             assert_eq!(assemble(id, &si, &sig, &certs, &object), real, "{file} differs");
             let spki = tbs_fields(&certs[0]).unwrap()[5].2.to_vec();
-            let pk = rsa::RsaPublicKey::from_public_key_der(&spki).unwrap();
+            let pk = rsa::PublicKey::from_public_key_der(&spki).unwrap();
             let s = rsa::pkcs1v15::Signature::try_from(sig.as_slice()).unwrap();
-            VerifyingKey::<Sha512>::new(pk).verify(canonical(&si).as_bytes(), &s).expect("signature");
+            VerifyingKey::<SignSha512>::new(pk).verify(canonical(&si).as_bytes(), &s).expect("signature");
             println!("{file}: identical, signature valid, {}", json!({"duids": duids(&certs[0]), "until": not_after(&certs[0])}));
         }
     }

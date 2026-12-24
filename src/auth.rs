@@ -579,10 +579,10 @@ fn verify_sig(alg: i64, spki: &[u8], msg: &[u8], sig: &[u8]) -> bool {
         -257 => {
             use rsa::pkcs8::DecodePublicKey;
             use rsa::signature::Verifier;
-            let (Ok(k), Ok(s)) = (rsa::RsaPublicKey::from_public_key_der(spki), rsa::pkcs1v15::Signature::try_from(sig)) else {
+            let (Ok(k), Ok(s)) = (rsa::PublicKey::from_public_key_der(spki), rsa::pkcs1v15::Signature::try_from(sig)) else {
                 return false;
             };
-            rsa::pkcs1v15::VerifyingKey::<Sha256>::new(k).verify(msg, &s).is_ok()
+            rsa::pkcs1v15::VerifyingKey::<rsa::sha2::Sha256>::new(k).verify(msg, &s).is_ok()
         }
         _ => false,
     }
@@ -596,7 +596,7 @@ fn key_parses(alg: i64, spki: &[u8]) -> bool {
         }
         -257 => {
             use rsa::pkcs8::DecodePublicKey;
-            rsa::RsaPublicKey::from_public_key_der(spki).is_ok()
+            rsa::PublicKey::from_public_key_der(spki).is_ok()
         }
         _ => false,
     }
@@ -844,6 +844,27 @@ mod tests {
         assert!(key_parses(-7, spki.as_bytes()));
         assert!(verify_sig(-7, spki.as_bytes(), b"hello", sig.to_der().as_bytes()));
         assert!(!verify_sig(-7, spki.as_bytes(), b"hellO", sig.to_der().as_bytes()));
+    }
+
+    /// RS256 passkeys: reachable from outside, so the refusals matter as much as the yes.
+    #[test]
+    fn rs256_signature() {
+        use rsa::pkcs8::{DecodePrivateKey, EncodePublicKey};
+        use rsa::signature::{SignatureEncoding, Signer};
+        use base64::{engine::general_purpose::STANDARD as B64, Engine};
+        let der = B64.decode(include_str!("testdata/package-test.key.b64").trim()).unwrap();
+        let key = rsa::PrivateKey::from_pkcs8_der(&der).unwrap();
+        let spki = key.to_public_key().to_public_key_der().unwrap();
+        let sig = rsa::pkcs1v15::SigningKey::<rsa::sha2::Sha256>::new(key).sign(b"hello").to_vec();
+        assert!(key_parses(-257, spki.as_bytes()));
+        assert!(verify_sig(-257, spki.as_bytes(), b"hello", &sig));
+        assert!(!verify_sig(-257, spki.as_bytes(), b"hellO", &sig), "another message");
+        let mut flipped = sig.clone();
+        flipped[100] ^= 1;
+        assert!(!verify_sig(-257, spki.as_bytes(), b"hello", &flipped), "a flipped bit");
+        assert!(!verify_sig(-257, spki.as_bytes(), b"hello", &sig[..sig.len() - 1]), "too short");
+        assert!(!verify_sig(-257, spki.as_bytes(), b"hello", &[]), "empty");
+        assert!(!verify_sig(-257, b"junk", b"hello", &sig), "no key");
     }
 
     #[test]
