@@ -416,7 +416,9 @@ rahmen ist ein E-Paper-Rahmen für die Familie: Fotos und daneben der Tag, also 
 (WebUntis) mit Ausfällen und Hausaufgaben, Termine, Abfuhr, Skigebiete und der Countdown zum Urlaub.
 Es läuft auf einem Raspberry Pi im Heimnetz (oder jedem anderen Rechner, der läuft, wenn der Rahmen
 aufwacht, etwa einem NAS; siehe „Other ways to run it“) und versorgt den Samsung EM32DX und den
-Seeed reTerminal E1002; Schwarz-Weiß-Panels sind geplant. Die Daten bleiben zu Hause.
+Seeed reTerminal E1002, dazu über eine Bildadresse jedes Display, das ein Bild von einer Webadresse
+holen kann (ESPHome, ein Pi mit Inky Impression); Schwarz-Weiß-Panels mit eigener Firmware sind
+geplant. Die Daten bleiben zu Hause.
 Web-App und Bild gibt es auf Deutsch; die Web-App richtet sich nach der Sprache des Browsers, das Bild
 nach der Einstellung **Einstellungen › Language / Sprache**.
 
