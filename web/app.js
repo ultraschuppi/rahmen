@@ -1754,7 +1754,7 @@ routes.panel = async (id) => {
 /** Section of Settings › Access: tokens for scripts and assistants. */
 async function tokenSection(el) {
   const { tokens } = await op('tokens_list');
-  const scopes = { values: t('update tiles', 'Kacheln aktualisieren'), tiles: t('create and manage tiles', 'Kacheln anlegen und verwalten'), all: t('everything except access', 'alles außer Zugang') };
+  const scopes = { values: t('update tiles', 'Kacheln aktualisieren'), tiles: t('create and manage tiles', 'Kacheln anlegen und verwalten'), all: t('everything without secrets', 'alles ohne Geheimnisse') };
   el.innerHTML = `<b>${t('Scripts and assistants', 'Skripte und Assistenten')}</b>
     <p class="small muted">${t('An access token lets a script or an AI assistant fill tiles and, with “everything”, set up the pages of a panel. It works from away too. No token can change the password, passkeys or tokens. Assistants that speak MCP can also connect to <code>/mcp</code> and ask you here for permission; those show up in this list as well.', 'Mit einem Zugangs-Token füllt ein Skript oder ein KI-Assistent Kacheln und richtet mit „alles“ die Seiten eines Panels ein. Es gilt auch von unterwegs. Kein Token kann Passwort, Passkeys oder Tokens ändern. Assistenten, die MCP sprechen, können sich auch mit <code>/mcp</code> verbinden und fragen dann hier um Erlaubnis; auch sie stehen in dieser Liste.')}</p>
     ${tokens.map((k) => `<div class="spread" style="padding:8px 0;border-top:1px solid var(--line)"><span><b>${esc(k.name)}</b>${k.client_id ? ` <span class="pill">${t('signed in itself', 'selbst angemeldet')}</span>` : ''}<br>

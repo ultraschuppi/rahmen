@@ -261,18 +261,26 @@ fn bearer(h: &HeaderMap) -> Option<&str> {
     v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")).map(str::trim)
 }
 
-/// What a token reaches: the operations, the tiles and `/mcp`; with scope `all` also a short
-/// list of routes that only read and carry no secrets. Never the rest of the web app's API:
-/// settings hold calendar links and can make the server use stored passwords, and installing
-/// the frame app, updating the server or pairing a device are a person's business.
+/// What a token reaches: the operations, the tiles and `/mcp`; with scope `all` also the
+/// pictures themselves, uploading one, and the battery's course. Never the rest of the web
+/// app's API: settings hold calendar links and can make the server use stored passwords, lists
+/// carry webcam addresses, and installing the frame app, updating the server or pairing a
+/// device are a person's business. What an agent may know or change of those are operations
+/// that leave the secrets out (`ops.rs`).
 fn token_may(scope: crate::tokens::Scope, method: &axum::http::Method, path: &str) -> bool {
     if path == "/api/op" || path.starts_with("/api/op/") || path == "/api/tiles" || path.starts_with("/api/tiles/") || path == "/mcp" {
         return true;
     }
-    if scope != crate::tokens::Scope::All || method != axum::http::Method::GET {
+    if scope != crate::tokens::Scope::All {
         return false;
     }
-    const READ: [&str; 5] = ["/api/state", "/api/programme", "/api/photos", "/api/log", "/api/battery"];
+    if method == axum::http::Method::POST {
+        return path == "/api/photos";
+    }
+    if method != axum::http::Method::GET {
+        return false;
+    }
+    const READ: [&str; 1] = ["/api/battery"];
     let picture = path.strip_prefix("/photos/").and_then(|r| r.split_once('/')).is_some_and(|(id, what)| id.parse::<i64>().is_ok() && ["thumb", "image", "preview"].contains(&what));
     READ.contains(&path) || picture || path.strip_prefix("/previews/").is_some_and(|n| !n.contains('/'))
 }

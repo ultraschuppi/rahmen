@@ -53,10 +53,50 @@ pub fn agent() -> ureq::Agent {
 pub fn get(url: &str) -> Result<String> {
     let mut resp = agent().get(url).call()?;
     if !resp.status().is_success() {
-        let (status, from) = (resp.status().as_u16(), url.split('?').next().unwrap_or(url));
+        let (status, from) = (resp.status().as_u16(), host_of(url));
         anyhow::bail!(tr!("HTTP {status} from {from}", "HTTP {status} von {from}"));
     }
     Ok(resp.body_mut().with_config().limit(32 * 1024 * 1024).read_to_string()?)
+}
+
+/// The host of an address, for messages: path and query can hold a secret (calendar links).
+pub fn host_of(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    host.rsplit_once('@').map_or(host, |(_, h)| h)
+}
+
+/// A text with every address in it cut down to scheme and host.
+pub fn without_paths(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = [rest.find("http://"), rest.find("https://")].into_iter().flatten().min() {
+        let end = rest[at..].find(|c: char| c.is_whitespace() || ['"', '\'', '<', '>', ')', ']', '„', '“', '”'].contains(&c)).map_or(rest.len(), |e| at + e);
+        let url = &rest[at..end];
+        let scheme = &url[..url.find("://").map_or(0, |i| i + 3)];
+        out.push_str(&rest[..at]);
+        out.push_str(scheme);
+        out.push_str(host_of(url));
+        if url.len() > scheme.len() + host_of(url).len() + 1 {
+            out.push_str("/…");
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+mod address_tests {
+    use super::*;
+
+    #[test]
+    fn messages_name_the_host_only() {
+        assert_eq!(host_of("https://calendar.google.com/calendar/ical/x%40group/private-abc/basic.ics"), "calendar.google.com");
+        assert_eq!(host_of("https://user:pw@cam.example:8080/snap.jpg?key=1"), "cam.example:8080");
+        assert_eq!(without_paths("HTTP 404 from https://a.example/secret/x.ics then http://b.example and “https://c.example/y?k=1”."), "HTTP 404 from https://a.example/… then http://b.example and “https://c.example/…”.");
+        assert_eq!(without_paths("nothing here"), "nothing here");
+    }
 }
 
 fn short_hash(s: &str) -> String {
