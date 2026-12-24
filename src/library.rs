@@ -111,7 +111,10 @@ pub fn add_bytes_as(db: &Db, paths: &Paths, bytes: &[u8], filename: &str, source
     let mut shrunk_from = None;
     let img = match render::open_photo_within(&tmp, Some(render::limits())) {
         Ok(i) => {
-            std::fs::rename(&tmp, paths.originals.join(&stored))?;
+            if let Err(e) = std::fs::rename(&tmp, paths.originals.join(&stored)) {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e.into());
+            }
             i
         }
         Err(e) => {
@@ -130,8 +133,11 @@ pub fn add_bytes_as(db: &Db, paths: &Paths, bytes: &[u8], filename: &str, source
             let (img, full) = render::open_large_jpeg(bytes).map_err(|e| anyhow::anyhow!("{filename}: {e}"))?;
             stored = format!("{sha1}.jpg");
             let part = paths.originals.join(&stored).with_extension("part");
-            std::fs::write(&part, render::jpeg(&img, 92)?)?;
-            std::fs::rename(&part, paths.originals.join(&stored))?;
+            let written = render::jpeg(&img, 92).and_then(|b| Ok(std::fs::write(&part, b)?)).and_then(|_| Ok(std::fs::rename(&part, paths.originals.join(&stored))?));
+            if let Err(e) = written {
+                let _ = std::fs::remove_file(&part);
+                return Err(e);
+            }
             shrunk_from = Some(full);
             img
         }

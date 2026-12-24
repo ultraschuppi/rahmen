@@ -90,50 +90,65 @@ impl std::error::Error for TooLarge {}
 /// Opens a JPEG too large to open whole at the largest eighth (1/2, 1/4, 1/8: the scaling
 /// happens in the IDCT, so the full-size picture is never in memory) whose result stays within
 /// `MAX_SIDE` and `MAX_ALLOC`; upright, as `open_photo`. Returns the picture and its full size.
-/// A progressive JPEG keeps every coefficient at full size while it decodes, so it is opened
-/// only when those fit `MAX_ALLOC` too.
+///
+/// Only DCT JPEGs scale: a lossless one (SOF3) is decoded at full size whatever is asked, so it
+/// is refused. A progressive one keeps every coefficient while it decodes; that is bounded from
+/// the frame the decoder itself read, every component counted at full resolution.
 pub fn open_large_jpeg(bytes: &[u8]) -> Result<(RgbImage, (u32, u32))> {
+    use jpeg_decoder::{CodingProcess, PixelFormat};
+    let unreadable = |e: &dyn std::fmt::Display| anyhow::anyhow!(tr!("JPEG cannot be read: {e}", "JPEG nicht lesbar: {e}"));
     let mut dec = jpeg_decoder::Decoder::new(Cursor::new(bytes));
-    dec.read_info().map_err(|e| anyhow::anyhow!("JPEG: {e}"))?;
-    let info = dec.info().context("JPEG without a frame")?;
+    dec.read_info().map_err(|e| unreadable(&e))?;
+    let info = dec.info().ok_or_else(|| unreadable(&"no frame"))?;
     let (w, h) = (info.width as u32, info.height as u32);
-    let bytes_per_px = info.pixel_format.pixel_bytes() as u64;
-    if !matches!(info.pixel_format, jpeg_decoder::PixelFormat::RGB24 | jpeg_decoder::PixelFormat::L8 | jpeg_decoder::PixelFormat::L16) {
-        return Err(TooLarge(tr!("the picture is too large ({w}×{h}) and in a colour format that cannot be scaled down", "das Bild ist zu groß ({w}×{h}) und in einem Farbformat, das sich nicht verkleinern lässt")).into());
-    }
-    if info.coding_process == jpeg_decoder::CodingProcess::DctProgressive && progressive_coefficients(bytes).is_none_or(|n| n > MAX_ALLOC) {
+    let comps: u64 = match info.pixel_format {
+        PixelFormat::RGB24 => 3,
+        PixelFormat::L8 => 1,
+        _ => return Err(TooLarge(tr!("the picture is too large ({w}×{h}) and in a colour format that cannot be scaled down", "das Bild ist zu groß ({w}×{h}) und in einem Farbformat, das sich nicht verkleinern lässt")).into()),
+    };
+    let coefficients = match info.coding_process {
+        CodingProcess::DctSequential => 0,
+        CodingProcess::DctProgressive => progressive_bound(w, h, comps),
+        CodingProcess::Lossless => {
+            return Err(TooLarge(tr!("the picture is too large ({w}×{h}) and saved as lossless JPEG, which cannot be opened smaller", "das Bild ist zu groß ({w}×{h}) und als verlustfreies JPEG gespeichert, das sich nicht kleiner öffnen lässt")).into())
+        }
+    };
+    if coefficients > MAX_ALLOC / 2 {
         return Err(TooLarge(tr!(
             "the picture is too large ({w}×{h}) and saved as progressive JPEG, which cannot be opened smaller; save it as a normal (baseline) JPEG",
             "das Bild ist zu groß ({w}×{h}) und als progressives JPEG gespeichert, das sich nicht kleiner öffnen lässt; als normales (Baseline-)JPEG speichern"
         ))
         .into());
     }
-    // the largest eighth whose result fits, with room for the upright copy a rotation makes
-    // (and for the coefficients of a progressive one)
-    let coefficients = if info.coding_process == jpeg_decoder::CodingProcess::DctProgressive { progressive_coefficients(bytes).unwrap_or(u64::MAX) } else { 0 };
+    // the largest eighth whose result fits: 6 bytes a pixel covers the decoded buffer, its RGB
+    // form and the upright copy a rotation makes, for grey as for colour
     let scaled = |len: u32, s: u32| (len * s - 1) / 8 + 1;
     let Some(s) = [8u32, 4, 2, 1].into_iter().find(|&s| {
         let (sw, sh) = (scaled(w, s), scaled(h, s));
-        let out = sw as u64 * sh as u64 * 3;
-        sw.max(sh) <= MAX_SIDE && sw as u64 * sh as u64 * bytes_per_px + out <= MAX_ALLOC.saturating_sub(coefficients)
+        sw.max(sh) <= MAX_SIDE && sw as u64 * sh as u64 * 6 + coefficients <= MAX_ALLOC
     }) else {
         return Err(TooLarge(tr!("the picture is too large ({w}×{h})", "das Bild ist zu groß ({w}×{h})")).into());
     };
+    // the orientation before decoding, from the EXIF segment alone
+    let orientation = exif::Reader::new()
+        .read_from_container(&mut Cursor::new(bytes))
+        .ok()
+        .and_then(|x| x.get_field(exif::Tag::Orientation, exif::In::PRIMARY).and_then(|f| f.value.get_uint(0)))
+        .and_then(|o| image::metadata::Orientation::from_exif(o as u8));
     let (sw, sh) = (scaled(w, s), scaled(h, s));
-    dec.scale(sw as u16, sh as u16).map_err(|e| anyhow::anyhow!("JPEG: {e}"))?;
+    dec.scale(sw as u16, sh as u16).map_err(|e| unreadable(&e))?;
     dec.set_max_decoding_buffer_size(MAX_ALLOC as usize);
-    let px = dec.decode().map_err(|e| anyhow::anyhow!("JPEG: {e}"))?;
-    let info = dec.info().context("JPEG without a frame")?;
+    let px = dec.decode().map_err(|e| unreadable(&e))?;
+    let info = dec.info().ok_or_else(|| unreadable(&"no frame"))?;
     let (ow, oh) = (info.width as u32, info.height as u32);
-    let img = match info.pixel_format {
-        jpeg_decoder::PixelFormat::RGB24 => RgbImage::from_raw(ow, oh, px),
-        jpeg_decoder::PixelFormat::L8 => GrayImage::from_raw(ow, oh, px).map(|g| DynamicImage::ImageLuma8(g).to_rgb8()),
-        // 12-bit JPEGs: big-endian samples, the high byte is enough here
-        _ => GrayImage::from_raw(ow, oh, px.chunks_exact(2).map(|c| c[0]).collect()).map(|g| DynamicImage::ImageLuma8(g).to_rgb8()),
+    if ow.max(oh) > MAX_SIDE {
+        return Err(TooLarge(tr!("the picture is too large ({w}×{h})", "das Bild ist zu groß ({w}×{h})")).into());
     }
-    .context("JPEG: unexpected pixel data")?;
-    // upright: the orientation from the header (image's decoder reads only that here)
-    let orientation = ImageReader::new(Cursor::new(bytes)).with_guessed_format().ok().and_then(|r| r.into_decoder().ok()).and_then(|mut d| d.orientation().ok());
+    let img = match info.pixel_format {
+        PixelFormat::RGB24 => RgbImage::from_raw(ow, oh, px),
+        _ => GrayImage::from_raw(ow, oh, px).map(|g| DynamicImage::ImageLuma8(g).to_rgb8()),
+    }
+    .ok_or_else(|| unreadable(&"pixel data"))?;
     let mut img = DynamicImage::ImageRgb8(img);
     if let Some(o) = orientation {
         img.apply_orientation(o);
@@ -145,27 +160,10 @@ pub fn open_large_jpeg(bytes: &[u8]) -> Result<(RgbImage, (u32, u32))> {
     Ok((img, (w, h)))
 }
 
-/// What a progressive JPEG's coefficients take while it decodes (2 bytes each, every block of
-/// every component at full size), from its frame header (SOF2).
-fn progressive_coefficients(bytes: &[u8]) -> Option<u64> {
-    let mut i = 2;
-    while i + 4 <= bytes.len() {
-        if bytes[i] != 0xFF {
-            return None;
-        }
-        let marker = bytes[i + 1];
-        let len = u16::from_be_bytes([bytes[i + 2], bytes[i + 3]]) as usize;
-        if marker == 0xC2 {
-            let f = bytes.get(i + 4..i + 2 + len)?;
-            let (h, w, n) = (u16::from_be_bytes([f[1], f[2]]) as u64, u16::from_be_bytes([f[3], f[4]]) as u64, f[5] as usize);
-            let comps: Vec<(u64, u64)> = (0..n).map(|c| f.get(6 + c * 3 + 1).map(|s| ((s >> 4) as u64, (s & 15) as u64))).collect::<Option<_>>()?;
-            let (hmax, vmax) = (comps.iter().map(|c| c.0).max()?.max(1), comps.iter().map(|c| c.1).max()?.max(1));
-            let blocks = |len: u64, f: u64, max: u64| (len * f).div_ceil(max).div_ceil(8) + 1;
-            return Some(comps.iter().map(|&(hf, vf)| blocks(w, hf, hmax) * blocks(h, vf, vmax) * 64 * 2).sum());
-        }
-        i += 2 + len;
-    }
-    None
+/// What a progressive JPEG's coefficients may take while it decodes: 2 bytes each, every
+/// component at full resolution, padded to whole MCUs of the largest sampling (4 × 8 px).
+fn progressive_bound(w: u32, h: u32, comps: u64) -> u64 {
+    comps * (w as u64).div_ceil(32) * 4 * ((h as u64).div_ceil(32) * 4) * 64 * 2
 }
 
 /// Share of the photo lost when it is cropped to fill tw × th.
@@ -546,18 +544,39 @@ mod tests {
 mod large_jpeg_tests {
     use super::*;
 
-    /// A progressive JPEG's frame header (SOF2) says what its coefficients take.
+    fn too_large(r: Result<(RgbImage, (u32, u32))>) -> bool {
+        r.is_err_and(|e| e.downcast_ref::<TooLarge>().is_some())
+    }
+
+    /// SOI, a frame header (`sof` marker) of w × h with three components, a scan header.
+    fn header(prefix: &[u8], sof: u8, w: u16, h: u16) -> Vec<u8> {
+        let mut b = vec![0xFF, 0xD8];
+        b.extend(prefix);
+        b.extend([0xFF, sof, 0x00, 17, 8]);
+        b.extend(h.to_be_bytes());
+        b.extend(w.to_be_bytes());
+        b.extend([3, 1, 0x22, 0, 2, 0x11, 0, 3, 0x11, 0]);
+        b.extend([0xFF, 0xDA, 0x00, 12, 3, 1, 0, 2, 0, 3, 0, 0, 63, 0]);
+        b.extend([0xFF, 0xD9]);
+        b
+    }
+
+    /// A lossless JPEG decodes at full size whatever is asked: refused before decoding.
     #[test]
-    fn progressive_coefficients_from_the_frame_header() {
-        // SOI, SOF2 for 16000 × 4000, three components, 4:2:0 (Y 2×2, Cb and Cr 1×1)
-        let mut b = vec![0xFF, 0xD8, 0xFF, 0xC2, 0x00, 17, 8];
-        b.extend(4000u16.to_be_bytes());
-        b.extend(16000u16.to_be_bytes());
-        b.extend([3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]);
-        let n = progressive_coefficients(&b).unwrap();
-        // Y: 2001 × 501 blocks, Cb and Cr: 1001 × 251 blocks, 128 bytes each
-        assert_eq!(n, (2001 * 501 + 2 * 1001 * 251) * 128);
-        assert!(n > MAX_ALLOC, "such a picture is refused");
-        assert_eq!(progressive_coefficients(&[0xFF, 0xD8, 0xFF, 0xC0, 0, 2]), None, "baseline");
+    fn a_large_lossless_jpeg_is_refused() {
+        assert!(too_large(open_large_jpeg(&header(&[], 0xC3, 12000, 12000))));
+    }
+
+    /// The bound comes from the frame the decoder read, not from a header found elsewhere:
+    /// fill bytes before the real frame and a small fake one in an APP1 segment change nothing.
+    #[test]
+    fn a_progressive_jpeg_is_bounded_by_its_real_frame() {
+        let mut app1 = vec![0xFF, 0xE1, 0x00, 21];
+        app1.extend([0xFF, 0xC2, 0x00, 17, 8, 0, 8, 0, 8, 3, 1, 0x11, 0, 2, 0x11, 0, 3, 0x11, 0]);
+        let mut prefix = app1;
+        prefix.push(0xFF); // a fill byte: "FF FF C2"
+        assert!(too_large(open_large_jpeg(&header(&prefix, 0xC2, 16000, 4000))));
+        assert_eq!(progressive_bound(16000, 4000, 3), 3 * 2000 * 500 * 128);
+        assert!(progressive_bound(16000, 4000, 3) > MAX_ALLOC / 2);
     }
 }
