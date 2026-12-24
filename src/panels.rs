@@ -20,6 +20,7 @@ use image::GrayImage;
 use std::path::Path;
 
 use crate::db::Crop;
+use crate::inks::{InkSet, SPECTRA6};
 use crate::render;
 use crate::settings::{Display, Tone};
 
@@ -35,8 +36,8 @@ pub struct Small {
     pub name: &'static str,
     pub w: u32,
     pub h: u32,
-    /// What the display controller calls our inks 0..5 (black, white, yellow, red, blue, green).
-    codes: [u8; 6],
+    /// Its inks: colours, controller codes, bits per pixel (`inks.rs`).
+    pub inks: &'static InkSet,
     /// Battery voltage in mV → percent.
     battery: &'static [(f64, f64)],
 }
@@ -48,7 +49,7 @@ pub const E1002: Small = Small {
     name: "reTerminal E1002",
     w: 800,
     h: 480,
-    codes: [0, 1, 2, 3, 5, 6],
+    inks: &SPECTRA6,
     battery: &[(3270.0, 0.0), (3410.0, 10.0), (3750.0, 50.0), (3960.0, 90.0), (4150.0, 100.0)],
 };
 
@@ -110,8 +111,9 @@ impl Hung {
     /// The photo as this panel shows it: the frame's bytes and a preview.
     pub fn render(&self, path: &Path, crop: Option<Crop>, fit: &str, d: &Display, t: &Tone) -> Result<(Vec<u8>, Vec<u8>)> {
         let frame = self.panel.canvas(path, crop, fit, self.w(), self.h(), d, t)?;
-        let idx = render::quantize(&frame, &t.measured, t.dither != "none");
-        Ok((self.pack(&idx), render::jpeg(&render::simulate(&idx, &t.measured, 900), 85)?))
+        let inks = t.measured_for(self.panel.inks);
+        let idx = render::quantize(&frame, inks, t.dither != "none");
+        Ok((self.pack(&idx), render::jpeg(&render::simulate(&idx, inks, 900), 85)?))
     }
 }
 
@@ -127,25 +129,14 @@ impl Small {
         }
     }
 
-    /// Two pixels per byte, the left one in the high half.
+    /// The frame in the panel's own format (`InkSet::pack`).
     pub fn pack(&self, idx: &GrayImage) -> Vec<u8> {
-        let code = |x: u32, y: u32| self.codes[idx.get_pixel(x, y)[0].min(5) as usize];
-        let mut out = Vec::with_capacity((self.w * self.h / 2) as usize);
-        for y in 0..self.h {
-            for x in (0..self.w).step_by(2) {
-                out.push(code(x, y) << 4 | code(x + 1, y));
-            }
-        }
-        out
+        self.inks.pack(idx)
     }
 
     /// The inverse of `pack`: ink indices from a frame, for previews.
     pub fn unpack(&self, frame: &[u8]) -> GrayImage {
-        let ink = |code: u8| self.codes.iter().position(|c| *c == code).unwrap_or(1) as u8;
-        GrayImage::from_fn(self.w, self.h, |x, y| {
-            let b = frame.get((y * self.w / 2 + x / 2) as usize).copied().unwrap_or(0x11);
-            image::Luma([ink(if x % 2 == 0 { b >> 4 } else { b & 15 })])
-        })
+        self.inks.unpack(frame, self.w, self.h)
     }
 
     /// The photo laid into `w` × `h` with the tone applied, before quantizing.

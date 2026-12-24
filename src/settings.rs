@@ -144,6 +144,14 @@ pub struct Tone {
     pub measured: [[u8; 3]; 6],
 }
 
+impl Tone {
+    /// The ink colours to dither against on a panel with these inks: the household's calibration
+    /// is for Spectra 6; other sets bring their own. The curve (contrast, exposure …) applies to all.
+    pub fn measured_for(&self, inks: &crate::inks::InkSet) -> &[[u8; 3]] {
+        if inks.key == crate::inks::SPECTRA6.key { &self.measured } else { inks.measured }
+    }
+}
+
 impl Default for Tone {
     fn default() -> Self {
         Tone {

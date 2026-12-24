@@ -1,0 +1,155 @@
+//! The inks a panel has. The large frame and the reTerminal E1002 are Spectra 6 (six inks);
+//! other small panels may have only black and white. Everything that turns a picture into
+//! ink indices or bytes asks the panel's set: its colours, the controller's code for each,
+//! how many bits a pixel takes and how often the panel may change.
+//!
+//! In every set index 0 is black and 1 is white.
+
+use crate::settings::{MEASURED, PURE};
+
+pub struct InkSet {
+    pub key: &'static str,
+    /// What is sent: the pure colours, in index order.
+    pub pure: &'static [[u8; 3]],
+    /// What the inks look like on the panel; dithering is done against these.
+    pub measured: &'static [[u8; 3]],
+    /// What the display controller calls each index.
+    pub codes: &'static [u8],
+    /// Bits per pixel in the frame the firmware gets: 4 or 1 (2 later, for grey).
+    pub bits: u8,
+    /// The shortest time between two looks of a page, in minutes: a colour change takes long.
+    pub min_every: u32,
+}
+
+/// Black, white, yellow, red, blue, green.
+pub const SPECTRA6: InkSet = InkSet { key: "spectra6", pure: &PURE, measured: &MEASURED, codes: &[0, 1, 2, 3, 5, 6], bits: 4, min_every: 5 };
+
+/// Black and white (UC8179 class, 7.5" 800×480). No panel uses it yet (#31, part B).
+#[allow(dead_code)]
+pub const BW: InkSet = InkSet { key: "bw", pure: &[[0, 0, 0], [255, 255, 255]], measured: &[[30, 30, 30], [225, 225, 220]], codes: &[0, 1], bits: 1, min_every: 1 };
+
+/// How a mark shows a meaning: on Spectra 6 by its colour, on black and white by its fill.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Fill {
+    Solid,
+    Hatched,
+    Outline,
+}
+
+/// The colours tiles draw with, by what they mean, for one ink set. A meaning never rests on
+/// colour alone: the status word or the arrow stands beside it.
+#[derive(Clone, Copy, Debug)]
+pub struct Look {
+    pub black: [u8; 3],
+    pub white: [u8; 3],
+    pub good: [u8; 3],
+    pub warn: [u8; 3],
+    pub bad: [u8; 3],
+    /// Bars of the course, "+ 3 more".
+    pub accent: [u8; 3],
+    /// A tile that has not been updated for long.
+    pub stale: [u8; 3],
+    pub good_fill: Fill,
+    pub warn_fill: Fill,
+    pub bad_fill: Fill,
+}
+
+impl InkSet {
+    pub fn look(&self) -> Look {
+        let (black, white) = (self.pure[0], self.pure[1]);
+        if self.pure.len() >= 6 {
+            let (yellow, red, blue, green) = (self.pure[2], self.pure[3], self.pure[4], self.pure[5]);
+            Look { black, white, good: green, warn: yellow, bad: red, accent: blue, stale: red, good_fill: Fill::Solid, warn_fill: Fill::Solid, bad_fill: Fill::Solid }
+        } else {
+            Look { black, white, good: black, warn: black, bad: black, accent: black, stale: black, good_fill: Fill::Outline, warn_fill: Fill::Hatched, bad_fill: Fill::Solid }
+        }
+    }
+
+    /// Pixels per byte in the frame.
+    fn per_byte(&self) -> u32 {
+        8 / self.bits as u32
+    }
+
+    /// The frame's length for a panel of w×h.
+    pub fn frame_len(&self, w: u32, h: u32) -> usize {
+        (w.div_ceil(self.per_byte()) * h) as usize
+    }
+
+    /// Ink indices → the controller's codes, `8 / bits` pixels per byte, the leftmost pixel in the
+    /// highest bits, rows top to bottom (a row starts on a new byte).
+    pub fn pack(&self, idx: &image::GrayImage) -> Vec<u8> {
+        let (w, h) = idx.dimensions();
+        let (n, bits) = (self.per_byte(), self.bits as u32);
+        let last = self.codes.len() - 1;
+        let mut out = Vec::with_capacity(self.frame_len(w, h));
+        for y in 0..h {
+            for x0 in (0..w).step_by(n as usize) {
+                let mut b = 0u8;
+                for k in 0..n {
+                    let x = x0 + k;
+                    // a short last byte is filled with white
+                    let i = if x < w { (idx.get_pixel(x, y)[0] as usize).min(last) } else { 1 };
+                    b |= self.codes[i] << (8 - bits * (k + 1));
+                }
+                out.push(b);
+            }
+        }
+        out
+    }
+
+    /// The inverse of `pack`, for previews; a missing byte reads as white.
+    pub fn unpack(&self, frame: &[u8], w: u32, h: u32) -> image::GrayImage {
+        let (n, bits) = (self.per_byte(), self.bits as u32);
+        let row = w.div_ceil(n);
+        let mask = ((1u16 << bits) - 1) as u8;
+        let white = self.codes[1];
+        image::GrayImage::from_fn(w, h, |x, y| {
+            let code = match frame.get((y * row + x / n) as usize) {
+                Some(b) => (b >> (8 - bits * (x % n + 1))) & mask,
+                None => white,
+            };
+            image::Luma([self.codes.iter().position(|c| *c == code).unwrap_or(1) as u8])
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pattern(w: u32, h: u32, inks: u8) -> image::GrayImage {
+        image::GrayImage::from_fn(w, h, |x, y| image::Luma([((x * 7 + y * 3) % inks as u32) as u8]))
+    }
+
+    #[test]
+    fn frames_round_trip_for_every_set() {
+        for set in [&SPECTRA6, &BW] {
+            for (w, h) in [(800, 480), (13, 5)] {
+                let idx = pattern(w, h, set.pure.len() as u8);
+                let frame = set.pack(&idx);
+                assert_eq!(frame.len(), set.frame_len(w, h), "{} {w}×{h}", set.key);
+                assert_eq!(set.unpack(&frame, w, h), idx, "{} {w}×{h}", set.key);
+            }
+        }
+        assert_eq!(SPECTRA6.frame_len(800, 480), 192_000);
+        assert_eq!(BW.frame_len(800, 480), 48_000);
+    }
+
+    #[test]
+    fn spectra_packs_as_it_always_did() {
+        // two pixels per byte, the left one high, values the E1002's codes
+        let idx = image::GrayImage::from_raw(6, 1, vec![0, 1, 2, 3, 4, 5]).unwrap();
+        assert_eq!(SPECTRA6.pack(&idx), vec![0x01, 0x23, 0x56]);
+        let idx = image::GrayImage::from_raw(8, 1, vec![0, 1, 1, 0, 0, 0, 1, 1]).unwrap();
+        assert_eq!(BW.pack(&idx), vec![0b0110_0011]);
+    }
+
+    #[test]
+    fn black_and_white_marks_meanings_by_fill() {
+        let l = BW.look();
+        assert!([l.good, l.warn, l.bad, l.accent, l.stale].iter().all(|c| BW.pure.contains(c)));
+        assert!(l.good_fill != l.warn_fill && l.warn_fill != l.bad_fill && l.good_fill != l.bad_fill);
+        let s = SPECTRA6.look();
+        assert_eq!((s.good, s.warn, s.bad, s.accent), (PURE[5], PURE[2], PURE[3], PURE[4]));
+    }
+}

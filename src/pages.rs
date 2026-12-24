@@ -19,7 +19,6 @@ use crate::library::Paths;
 use crate::panels::Hung;
 use crate::render;
 use crate::sched::Sched;
-use crate::settings::PURE;
 use crate::tiles::{self, Tile};
 
 pub const SCHEMA: &str = r#"
@@ -35,7 +34,6 @@ CREATE TABLE IF NOT EXISTS panel_slots (
 const MAX_PAGES: usize = 12;
 const MAX_ENTRIES: usize = 24;
 /// A refresh takes half a minute and flickers: no page changes more often than this.
-const MIN_EVERY: u32 = 5;
 const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -91,7 +89,8 @@ impl PanelConfig {
     }
 
     /// Checks everything and tidies what is harmless (case of days, spaces).
-    pub fn validate(&mut self) -> Result<(), String> {
+    /// `min_every`: the shortest time between two looks the panel's inks allow, in minutes.
+    pub fn validate(&mut self, min_every: u32) -> Result<(), String> {
         if !["mirror", "own"].contains(&self.mode.as_str()) {
             return Err(tr!("Mode: mirror or own.", "Modus: mirror oder own."));
         }
@@ -129,8 +128,8 @@ impl PanelConfig {
             match (e.every_minutes, &e.until) {
                 (None, None) => {}
                 (Some(every), Some(until)) => {
-                    if every < MIN_EVERY {
-                        return Err(tr!("Time {n}: at least {MIN_EVERY} minutes between two looks.", "Zeit {n}: mindestens {MIN_EVERY} Minuten zwischen zweimal Nachsehen."));
+                    if every < min_every {
+                        return Err(tr!("Time {n}: at least {min_every} minutes between two looks.", "Zeit {n}: mindestens {min_every} Minuten zwischen zweimal Nachsehen."));
                     }
                     let until = seconds(until).ok_or_else(|| tr!("Time {n}: “until” must be HH:MM.", "Zeit {n}: „bis“ muss HH:MM sein."))?;
                     if until < from {
@@ -186,7 +185,8 @@ pub fn config(db: &Db, device_id: &str) -> PanelConfig {
 }
 
 pub fn save_config(db: &Db, device_id: &str, cfg: &mut PanelConfig) -> Result<(), String> {
-    cfg.validate()?;
+    let min_every = db.device(device_id).and_then(|d| crate::panels::small(d.kind.as_deref())).map_or(crate::inks::SPECTRA6.min_every, |p| p.inks.min_every);
+    cfg.validate(min_every)?;
     let json = serde_json::to_string(cfg).map_err(|e| e.to_string())?;
     db.conn()
         .execute("INSERT INTO panel_config(device_id, json) VALUES(?,?) ON CONFLICT(device_id) DO UPDATE SET json=excluded.json", params![device_id, json])
@@ -244,8 +244,8 @@ fn render_page(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, page: &
     let all: Vec<Tile> = if page.tiles.iter().any(|k| k.starts_with(tiles::BUILT_IN)) { tiles::all(sc) } else { tiles::list(sc.db, false) };
     let slots: Vec<Slot> = page.tiles.iter().map(|k| Slot { key: k, tile: all.iter().find(|t| &t.key == k) }).collect();
     if page.kind == "board" {
-        let img = board::draw(panel.w(), panel.h(), &page.title, &slots, &battery_line(sc.db, device_id), t, sc.tz);
-        let bytes = panel.pack(&render::quantize(&img, &PURE, false));
+        let img = board::draw(panel.w(), panel.h(), &panel.panel.inks.look(), &page.title, &slots, &battery_line(sc.db, device_id), t, sc.tz);
+        let bytes = panel.pack(&render::quantize(&img, panel.panel.inks.pure, false));
         return Ok(Some(Frame { key: format!("b{}-{}", board::VERSION, sha(&bytes)), bytes }));
     }
     let Some(photo) = own_photo(sc, device_id, ts, store) else { return Ok(None) };
@@ -256,9 +256,10 @@ fn render_page(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, page: &
     }
     // photo above, strip below: the strip is drawn on its own and laid over the dithered photo
     let (w, h) = (panel.w(), panel.h());
-    let mut band = RgbImage::from_pixel(w, h, image::Rgb(PURE[1]));
-    let strip_h = board::strip(&mut band, &slots, t);
-    let band = render::quantize(&band, &PURE, false);
+    let inks = panel.panel.inks;
+    let mut band = RgbImage::from_pixel(w, h, image::Rgb(inks.pure[1]));
+    let strip_h = board::strip(&mut band, &inks.look(), &slots, t);
+    let band = render::quantize(&band, inks.pure, false);
     let key = format!("{}-{}-s{}-{}", sc.render_key(&photo), panel.key(), board::VERSION, sha(band.as_raw()));
     let file = paths.renders.join(format!("{key}.bin"));
     if let Ok(bytes) = std::fs::read(&file) {
@@ -266,7 +267,7 @@ fn render_page(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, page: &
     }
     let (photo_h, upright) = (h - strip_h, panel.portrait());
     let top = panel.panel.canvas(&paths.original(&photo), photo.crop_for(upright), photo.fit_for(upright), w, photo_h, &sc.s.display, &sc.s.tone)?;
-    let top = render::quantize(&top, &sc.s.tone.measured, sc.s.tone.dither != "none");
+    let top = render::quantize(&top, sc.s.tone.measured_for(inks), sc.s.tone.dither != "none");
     let idx = GrayImage::from_fn(w, h, |x, y| if y < photo_h { *top.get_pixel(x, y) } else { *band.get_pixel(x, y) });
     let bytes = panel.pack(&idx);
     std::fs::write(&file, &bytes)?;
@@ -296,7 +297,7 @@ pub fn show(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, t: i64) ->
 
 /// How a frame will roughly look on the glass, as a PNG.
 fn simulated(sc: &Sched, panel: &Hung, frame: &Frame) -> Result<Vec<u8>> {
-    let sim = render::simulate(&panel.unpack(&frame.bytes), &sc.s.tone.measured, panel.w().max(panel.h()));
+    let sim = render::simulate(&panel.unpack(&frame.bytes), sc.s.tone.measured_for(panel.panel.inks), panel.w().max(panel.h()));
     let mut out = std::io::Cursor::new(Vec::new());
     sim.write_to(&mut out, image::ImageFormat::Png)?;
     Ok(out.into_inner())
@@ -330,8 +331,8 @@ pub fn preview(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, page: O
 
 /// One tile alone on a board, to see how it will look.
 pub fn tile_preview(sc: &Sched, panel: &Hung, tile: &Tile) -> Result<Vec<u8>> {
-    let img = board::draw(panel.w(), panel.h(), "", &[Slot { key: &tile.key, tile: Some(tile) }], "", now(), sc.tz);
-    let bytes = panel.pack(&render::quantize(&img, &PURE, false));
+    let img = board::draw(panel.w(), panel.h(), &panel.panel.inks.look(), "", &[Slot { key: &tile.key, tile: Some(tile) }], "", now(), sc.tz);
+    let bytes = panel.pack(&render::quantize(&img, panel.panel.inks.pure, false));
     simulated(sc, panel, &Frame { key: String::new(), bytes })
 }
 
@@ -364,7 +365,7 @@ mod tests {
     #[test]
     fn schedule_names_the_page_for_every_moment() {
         let mut cfg = desk();
-        cfg.validate().unwrap();
+        cfg.validate(5).unwrap();
         // 2026-12-23 is a Wednesday
         let (cur, next) = cfg.plan(TZ, at("2026-12-23 08:10"));
         assert_eq!((cur, next), (Some((at("2026-12-23 08:00"), "work")), Some(at("2026-12-23 08:30"))));
@@ -382,7 +383,7 @@ mod tests {
         let bad = |change: fn(&mut PanelConfig)| {
             let mut c = desk();
             change(&mut c);
-            c.validate().is_err()
+            c.validate(5).is_err()
         };
         assert!(bad(|c| c.mode = "sometimes".into()));
         assert!(bad(|c| c.schedule[0].page = "nowhere".into()));
