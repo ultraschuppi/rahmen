@@ -451,7 +451,7 @@ nach der Einstellung **Einstellungen › Language / Sprache**.
    Ein Display ohne unsere Firmware, das ein Bild von einer Webadresse holen kann (ESPHome, ein Pi
    mit Inky Impression, eine Bilderrahmen-Firmware), bekommt unter **Einstellungen › Rahmen ›
    Eine Bildadresse hinzufügen** eine Adresse im WLAN, die immer sein aktuelles Bild liefert. Sie ist
-   aus, bis ihr eine anlegt. Siehe [docs/picture-address.md](docs/picture-address.md), fÃ¼r alte Kindles
+   aus, bis ihr eine anlegt. Siehe [docs/picture-address.md](docs/picture-address.md), für alte Kindles
    [docs/kindle.md](docs/kindle.md) (ungetestet).
 
 5. Von unterwegs und „Teilen → rahmen“ unter Android: Tailscale Funnel auf dem Pi (siehe oben), zu

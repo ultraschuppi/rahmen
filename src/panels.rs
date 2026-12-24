@@ -67,10 +67,10 @@ pub const PIC_BW: Small = Small { kind: "picture_bw_800x480", id_prefix: "pic_",
 pub const PIC_S6_LARGE: Small = Small { kind: "picture_spectra6_1600x1200", id_prefix: "pic_", key: "pic6l", name: "Spectra 6 · 1600×1200", w: 1600, h: 1200, inks: &SPECTRA6, firmware: false, upright: false, battery: &[] };
 
 /// Old Kindles behind a picture address (#46): sixteen greys, their buffer in portrait. Untested on
-/// hardware. 600Ã800: Kindle 3/Keyboard, 4, Touch, Basic 7th, 8th and 10th generation.
-/// 1072Ã1448: Paperwhite 3 and 4, Voyage, Oasis 1.
-pub const PIC_KINDLE: Small = Small { kind: "picture_kindle_600x800", id_prefix: "pic_", key: "kin", name: "Kindle Â· 600Ã800", w: 600, h: 800, inks: &GREY16, firmware: false, upright: true, battery: &[] };
-pub const PIC_KINDLE_HD: Small = Small { kind: "picture_kindle_1072x1448", id_prefix: "pic_", key: "kinhd", name: "Kindle Â· 1072Ã1448", w: 1072, h: 1448, inks: &GREY16, firmware: false, upright: true, battery: &[] };
+/// hardware. 600×800: Kindle 3/Keyboard, 4, Touch, Basic 7th, 8th and 10th generation.
+/// 1072×1448: Paperwhite 3 and 4, Voyage, Oasis 1, Basic 2022 and 2024.
+pub const PIC_KINDLE: Small = Small { kind: "picture_kindle_600x800", id_prefix: "pic_", key: "kin", name: "Kindle · 600×800", w: 600, h: 800, inks: &GREY16, firmware: false, upright: true, battery: &[] };
+pub const PIC_KINDLE_HD: Small = Small { kind: "picture_kindle_1072x1448", id_prefix: "pic_", key: "kinhd", name: "Kindle · 1072×1448", w: 1072, h: 1448, inks: &GREY16, firmware: false, upright: true, battery: &[] };
 
 pub const ALL: [&Small; 6] = [&E1002, &PIC_S6, &PIC_BW, &PIC_S6_LARGE, &PIC_KINDLE, &PIC_KINDLE_HD];
 
@@ -254,6 +254,15 @@ mod tests {
         assert_eq!(E1002.battery_pct(3750.0), 50.0);
         assert_eq!(E1002.battery_pct(3000.0), 0.0);
         assert!((E1002.battery_pct(3855.0) - 70.0).abs() < 0.01);
+    }
+
+    /// Names are shown in the web app: no text that went through a wrong encoding (Ã, Â, â).
+    #[test]
+    fn preset_names_are_clean_text() {
+        for p in ALL {
+            assert!(!p.name.contains(['\u{c3}', '\u{c2}', '\u{e2}']), "{}", p.name);
+        }
+        assert_eq!(PIC_KINDLE.name, "Kindle · 600×800");
     }
 
     #[test]

@@ -29,7 +29,7 @@ pub const SPECTRA6: InkSet = InkSet { key: "spectra6", pure: &PURE, measured: &M
 /// Black and white (UC8179 class, 7.5" 800×480): the picture address preset (#42), later the E1001 (#31, part B).
 pub const BW: InkSet = InkSet { key: "bw", pure: &[[0, 0, 0], [255, 255, 255]], measured: &[[30, 30, 30], [225, 225, 220]], codes: &[0, 1], bits: 1, min_every: 1, grey: true };
 
-/// Sixteen greys, black and white first as in every set, then the 14 between them (17, 34 â¦ 238):
+/// Sixteen greys, black and white first as in every set, then the 14 between them (17, 34 … 238):
 /// a Kindle behind a picture address (#46). Not measured, so dithering is against the pure greys.
 pub const GREY16: InkSet = InkSet { key: "grey16", pure: &GREYS, measured: &GREYS, codes: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], bits: 4, min_every: 1, grey: true };
 
@@ -84,7 +84,7 @@ impl InkSet {
         }
     }
 
-    /// RGB â ink indices for this set: a grey set by luminance, every other one as it always was.
+    /// RGB → ink indices for this set: a grey set by luminance, every other one as it always was.
     pub fn quantize(&self, img: &image::RgbImage, measured: &[[u8; 3]], dither: bool) -> image::GrayImage {
         if self.grey && self.pure.len() > 2 {
             crate::render::quantize_grey(img, measured, dither)
