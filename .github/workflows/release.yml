@@ -52,8 +52,35 @@ jobs:
           name: ${{ matrix.asset }}
           path: ${{ matrix.asset }}
 
+  # The same program for desks: there it is mostly used as `rahmen api …` against the server at
+  # home. A build that fails here does not hold up the release of the server.
+  desktop:
+    needs: test
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, file: rahmen.exe, asset: rahmen-windows-x86_64.exe }
+          - { os: macos-latest, file: rahmen, asset: rahmen-macos-arm64 }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        shell: bash
+        run: |
+          cargo build --release
+          cp target/release/${{ matrix.file }} ${{ matrix.asset }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+
   release:
-    needs: build
+    needs: [build, desktop]
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -71,9 +98,12 @@ jobs:
           cp deploy/install.sh dist/
           cd dist
           sha256sum rahmen-linux-* > SHA256SUMS
+          # the desk builds, where they were made (SHA256SUMS stays as the updater expects it)
+          desk=$(ls rahmen-windows-* rahmen-macos-* 2>/dev/null || true)
+          [ -z "$desk" ] || sha256sum $desk > SHA256SUMS-desktop
           notes=$(git -C .. tag -l --format='%(contents)' "$GITHUB_REF_NAME")
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "rahmen ${GITHUB_REF_NAME#v}" \
-            --notes "${notes:-See the commits.}" rahmen-linux-* SHA256SUMS install.sh
+            --notes "${notes:-See the commits.}" rahmen-linux-* SHA256SUMS install.sh $desk $([ -z "$desk" ] || echo SHA256SUMS-desktop)
 
   image:
     needs: build

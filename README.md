@@ -159,7 +159,66 @@ on first start, you enter your Wi-Fi and the address of this server (`http://ras
 on its setup page, and the web app shows “A frame is calling in” → **Connect**.
 
 It follows the same schedule as the frame and shows the same photo, cut to its shape, without
-the information column. The firmware is not published yet; this is a first step.
+the information column, until you give it pages of its own (next section). The firmware is not
+published yet; this is a first step.
+
+### Pages of its own, tiles, scripts and assistants
+
+A small panel can show something else than the frame. Under **Settings › Frame › Pages and
+schedule** you switch it to *Its own pages*:
+
+- A **page** is a board of up to six tiles, or a photo from the library with up to three tiles
+  in a strip under it.
+- The **schedule** is a list of times, each naming a page: the work board every 30 minutes from
+  08:00 to 17:00 on weekdays, a photo at 19:00. The panel sleeps in between and only redraws when
+  the page has changed.
+- A **tile** is a small piece of information: a number with its course, a list, a status, a
+  text. The server brings three of its own from the Info tab (`rahmen.weather`, `rahmen.today`,
+  `rahmen.tomorrow`); all others you fill yourself under **Info › Tiles**, or let something else
+  fill them.
+
+That something else needs an **access token** (Settings › Access › Scripts and assistants). A
+token is shown once, can be revoked, and reaches as far as you say: `values` updates tiles of its
+own, `tiles` also creates and deletes them, `all` does everything you can do in the web app
+except managing access (password, passkeys, tokens). A prefix such as `work.` keeps it to one
+area. Tokens also work from outside the house, so a work laptop can report in.
+
+```sh
+# from anywhere, e.g. a cron job on the work laptop
+curl -X PUT http://raspberrypi.fritz.box:8765/api/tiles/work.open_prs \
+  -H "Authorization: Bearer rt_…" \
+  -d '{"kind": "number", "label": "Open PRs", "value": 12, "good": "down"}'
+# later only the value
+curl -X PUT http://raspberrypi.fritz.box:8765/api/tiles/work.open_prs -H "Authorization: Bearer rt_…" -d '{"value": 9}'
+```
+
+Everything a script can do is an **operation** with one name, reachable three ways:
+
+| Way | How |
+|-----|-----|
+| HTTP | `POST /api/op/<name>` with the arguments as JSON; `GET /api/op` lists them |
+| Shell | `rahmen api <name> key=value …` with `RAHMEN_URL` and `RAHMEN_TOKEN` set; `rahmen api` lists them. The releases carry the program for Windows and macOS too |
+| MCP | `http://raspberrypi.fritz.box:8765/mcp` (Streamable HTTP), the operations as tools |
+
+The operations: `tiles_kinds`, `tiles_list`, `tiles_get`, `tiles_set`, `tiles_delete`,
+`tiles_restore`, `tiles_preview`, `panels_list`, `panels_get`, `panels_configure`,
+`panels_preview`. The two previews answer with a picture, so an assistant can look at what it
+made. A token with scope `all` may also use the web app's other routes (pictures, settings).
+
+An assistant that speaks **MCP** connects in one of two ways: with a token in the
+`Authorization` header, or by signing in itself. For the second it only needs the address; rahmen
+then opens its sign-in in your browser and asks how far the assistant may reach (OAuth 2.1 with
+PKCE; dynamic client registration and client metadata documents). What it gets is listed under
+Settings › Access like any token and can be revoked there. Most applications insist on HTTPS for
+this, so use the Tailscale address (below); with a pasted token plain HTTP at home is enough.
+
+```sh
+claude mcp add --transport http rahmen https://<your-pi>.<tailnet>.ts.net/mcp
+```
+
+Per token: 1200 calls an hour, 200 tiles, 16 kB per call. Deleted tiles wait 30 days in the
+trash (Info › Tiles › Deleted tiles). Creating, deleting and changing a panel's pages are noted
+in the log with the token's name.
 
 ## 3. Information beside the picture
 
@@ -279,6 +338,11 @@ nach der Einstellung **Einstellungen › Language / Sprache**.
    Versuchsweise geht auch ein Seeed reTerminal E1002 (800×480) mit der tafel-Firmware als zweites,
    kleines Panel: auf seiner Einrichtungsseite WLAN und die Adresse dieses Servers eintragen, in der
    Web-App **Verbinden** tippen. Es zeigt dieselben Bilder im selben Takt, ohne die Info-Spalte.
+   Unter **Einstellungen › Rahmen › Seiten und Zeitplan** bekommt es eigene Seiten: Kacheln (Zahl,
+   Liste, Status, Text) oder ein Foto, jeweils zu eigenen Zeiten. Kacheln füllt ihr unter
+   **Infos › Kacheln** oder lasst sie von einem Skript oder KI-Assistenten füllen: Zugangs-Token
+   unter **Einstellungen › Zugang**, dann per HTTP (`PUT /api/tiles/<name>`), `rahmen api …` oder
+   MCP (`/mcp`). Näheres im englischen Abschnitt „Pages of its own, tiles, scripts and assistants“.
 
 5. Von unterwegs und „Teilen → rahmen“ unter Android: Tailscale Funnel auf dem Pi (siehe oben), zu
    Hause unter **Einstellungen › Zugang** einen Code holen, am Handy damit einen Passkey anlegen und

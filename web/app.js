@@ -142,7 +142,7 @@ async function route() {
   const [name, arg] = pathPart.split('/');
   const params = new URLSearchParams(query || '');
   document.body.classList.toggle('locked', name === 'anmelden');
-  const tab = { bild: 'bilder', ausschnitte: 'bilder', zugang: 'einstellungen', sprache: 'einstellungen', zeitplan: 'einstellungen', rahmen: 'einstellungen', farben: 'einstellungen', app: 'einstellungen', version: 'einstellungen', protokoll: 'einstellungen' }[name] || name;
+  const tab = { bild: 'bilder', ausschnitte: 'bilder', kacheln: 'infos', panel: 'einstellungen', zugang: 'einstellungen', sprache: 'einstellungen', zeitplan: 'einstellungen', rahmen: 'einstellungen', farben: 'einstellungen', app: 'einstellungen', version: 'einstellungen', protokoll: 'einstellungen' }[name] || name;
   $$('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
   const fn = routes[name] || routes.jetzt;
   const key = hash;
@@ -780,9 +780,9 @@ routes.rahmen = async () => {
   for (const p of st.panels) {
     const d = p.device;
     html += `<section class="card"><div class="spread"><h2>${esc(d.name || d.device_id)}</h2>${p.battery != null ? `<span class="pill">${batteryIcon(p.battery)} ${Math.round(p.battery)} %${p.charging ? t(' · charging', ' · lädt') : ''}</span>` : ''}</div>
-      <div class="small muted">${p.model ? `${esc(p.model)} · ${t('shows the photos without the information', 'zeigt die Bilder ohne die Informationen')}<br>` : ''}${t('Last checked in', 'Zuletzt gemeldet')} ${d.last_seen ? ago(d.last_seen) : '–'}${d.next_wake ? t(` · next wake-up ${when(d.next_wake)}`, ` · nächstes Aufwachen ${when(d.next_wake)}`) : ''}<br>${esc(d.ip || '')} · ${p.model ? 'Firmware' : 'App'} ${esc(d.fw_version || '?')} · ${esc(d.mac || '')}</div>
+      <div class="small muted">${p.model ? `${esc(p.model)} · ${p.own_pages ? t('shows its own pages', 'zeigt eigene Seiten') : t('shows the photos like the frame, without the information', 'zeigt die Bilder wie der Rahmen, ohne die Informationen')}<br>` : ''}${t('Last checked in', 'Zuletzt gemeldet')} ${d.last_seen ? ago(d.last_seen) : '–'}${d.next_wake ? t(` · next wake-up ${when(d.next_wake)}`, ` · nächstes Aufwachen ${when(d.next_wake)}`) : ''}<br>${esc(d.ip || '')} · ${p.model ? 'Firmware' : 'App'} ${esc(d.fw_version || '?')} · ${esc(d.mac || '')}</div>
       ${p.missed_wake && p.model ? `<div class="warn">${t(`Did not check in at its planned wake-up time ${when(d.next_wake)}.`, `Hat sich zur geplanten Weckzeit ${when(d.next_wake)} nicht gemeldet.`)}</div>` : ''}
-      <div class="row"><button data-rename="${esc(d.device_id)}" data-name="${esc(d.name || '')}">${t('Rename', 'Umbenennen')}</button><button class="danger" data-forget="${esc(d.device_id)}">${t('Remove', 'Entfernen')}</button></div></section>`;
+      <div class="row wrap">${p.model ? `<a class="btn" href="#/panel/${esc(d.device_id)}">${t('Pages and schedule', 'Seiten und Zeitplan')}</a>` : ''}<button data-rename="${esc(d.device_id)}" data-name="${esc(d.name || '')}">${t('Rename', 'Umbenennen')}</button><button class="danger" data-forget="${esc(d.device_id)}">${t('Remove', 'Entfernen')}</button></div></section>`;
   }
   if (!st.panels.length) {
     html += `<div class="hint">${t('No frame connected yet. <a href="#/app">Settings › Frame app</a> tells you what to enter on a Samsung frame. A reTerminal E1002 asks for this server’s address on its own setup page. Once a frame calls in, it shows up here to connect.', 'Noch kein Rahmen verbunden. Unter <a href="#/app">Einstellungen › Rahmen-App</a> steht, was in einem Samsung-Rahmen einzutragen ist. Ein reTerminal E1002 fragt auf seiner eigenen Einrichtungsseite nach der Adresse dieses Servers. Meldet sich ein Rahmen, erscheint er hier zum Verbinden.')}</div>`;
@@ -1126,6 +1126,7 @@ routes.infos = async (arg) => {
       ${hubRow('#/infos/ski', t('Ski resorts', 'Skigebiete'), errLine(isSki, ski), state((info.ski || []).length > 0, isSki))}
       ${hubRow('#/infos/kalender', t('Calendars and waste collection', 'Kalender und Abfuhr'), errLine((x) => x.source === 'calendar', cals.length ? cals.map((c) => c.name).join(', ') : t('No calendar', 'Kein Kalender')), state(cals.length > 0, (x) => x.source === 'calendar'))}
       ${hubRow('#/infos/schule', t('School', 'Schule'), errLine((x) => x.source === 'untis', kids.length ? t(`${kids.map((k) => k.name).join(', ')} · fetched at ${info.untis.fetch_time}`, `${kids.map((k) => k.name).join(', ')} · Abruf ${info.untis.fetch_time}`) : t('No child set up', 'Kein Kind eingerichtet')), state(kids.length > 0, (x) => x.source === 'untis'))}
+      ${hubRow('#/kacheln', t('Tiles', 'Kacheln'), t('Your own information for the pages of a small panel', 'Eigene Informationen für die Seiten eines kleinen Panels'), 'none')}
     </section>`;
   $$('[data-pv]').forEach((b) => b.onclick = () => { $$('[data-pv]').forEach((x) => x.classList.toggle('on', x === b)); $('#pv').src = preview(b.dataset.pv); });
   $('#infol').onchange = async (e) => {
@@ -1442,6 +1443,10 @@ function needLogin() {
   location.hash = '#/anmelden';
 }
 function afterLogin() {
+  // an application that sent the person here to sign in (OAuth) gets them back
+  const next = sessionStorage.getItem('rahmen.next');
+  sessionStorage.removeItem('rahmen.next');
+  if (next && next.startsWith('/oauth/authorize?')) { location.href = next; return; }
   const back = sessionStorage.getItem('rahmen.back');
   sessionStorage.removeItem('rahmen.back');
   location.hash = back && !back.startsWith('#/anmelden') ? back : '#/jetzt';
@@ -1545,7 +1550,9 @@ routes.zugang = async () => {
       <label class="field">${t('New password (at least 8 characters)', 'Neues Passwort (mindestens 8 Zeichen)')}<input type="password" id="new" autocomplete="new-password"></label>
       <button class="btn" id="chpw">${t('Change', 'Ändern')}</button>
       <p class="small muted">${t(`All other devices signed in with the password (currently ${z.password_sessions}) have to sign in again afterwards.`, `Alle anderen Geräte, die mit dem Passwort angemeldet sind (gerade ${z.password_sessions}), müssen sich danach neu anmelden.`)}</p></section>` : ''}
+    <section class="card stack" id="tokens"></section>
     <button class="btn big" id="logout">${t('Sign out on this device', 'Auf diesem Gerät abmelden')}</button>`;
+  tokenSection($('#tokens')).catch(fail);
   $$('[data-del]').forEach((b) => b.onclick = async () => {
     if (!confirm(t('Remove this passkey? That device can then no longer get in from away.', 'Diesen Passkey entfernen? Das Gerät kommt dann von unterwegs nicht mehr hinein.'))) return;
     try { await api(`/api/auth/passkeys/${b.dataset.del}`, { method: 'DELETE' }); toast(t('Removed', 'Entfernt')); route(); } catch (e) { fail(e); }
@@ -1567,6 +1574,215 @@ routes.zugang = async () => {
   };
   $('#logout').onclick = async () => { await api('/api/auth/logout', { method: 'POST' }); location.hash = '#/anmelden'; };
 };
+
+// -- Tiles, pages of small panels, access tokens -------------------------------------
+// All of it goes through the operations (/api/op/<name>), the same ones scripts and agents use.
+const op = (name, args = {}) => api(`/api/op/${name}`, { method: 'POST', json: args });
+async function opImage(name, args) {
+  const r = await fetch(`/api/op/${name}`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-lang': LANG }, body: JSON.stringify(args) });
+  if (!r.ok) throw new Error(((await r.json().catch(() => null)) || {}).error || t(`Error ${r.status}`, `Fehler ${r.status}`));
+  return URL.createObjectURL(await r.blob());
+}
+const previewImg = (src) => `<img src="${src}" alt="" style="width:100%;border:1px solid var(--line);border-radius:8px">`;
+const tileKinds = () => ({ number: t('Number', 'Zahl'), list: t('List', 'Liste'), status: t('Status', 'Status'), text: t('Text', 'Text') });
+const stateNames = () => ({ ok: 'OK', warning: t('Warning', 'Warnung'), problem: t('Problem', 'Problem') });
+function tileSummary(x) {
+  if (x.kind === 'number') return `${x.value}${x.unit ? ' ' + x.unit : ''}`;
+  if (x.kind === 'list') return x.lines.length ? x.lines.join(' · ') : '–';
+  if (x.kind === 'status') return `${stateNames()[x.state]}${x.text ? ' · ' + x.text : ''}`;
+  return x.text || '–';
+}
+
+routes.kacheln = async (_arg, params) => {
+  const trash = params && params.get('papierkorb') === '1';
+  const { tiles } = await op('tiles_list', { trash });
+  const row = (x) => `<a href="#" class="hubrow" data-tile="${esc(x.key)}"><span class="dot" style="background:${x.stale ? 'var(--red)' : x.built_in ? '#C9C4B8' : 'var(--green)'}"></span>
+    <span class="grow"><b>${esc(x.label)}</b> <span class="small muted">${esc(tileSummary(x))}</span><br>
+    <span class="small muted">${esc(x.key)} · ${tileKinds()[x.kind]}${x.built_in ? t(' · from the server', ' · vom Server') : x.owner ? ` · ${esc(x.owner)}` : ''}${x.built_in ? '' : ` · ${ago(x.updated)}`}${x.stale ? t(' · old', ' · veraltet') : ''}</span></span>
+    <span class="muted" aria-hidden="true">›</span></a>`;
+  view.innerHTML = `<div class="spread"><a class="btn" href="${trash ? '#/kacheln' : '#/infos'}">${trash ? t('‹ Tiles', '‹ Kacheln') : t('‹ Info', '‹ Infos')}</a>${trash ? '' : `<button class="primary" id="newtile">${t('New tile', 'Neue Kachel')}</button>`}</div>
+    <h1>${trash ? t('Deleted tiles', 'Gelöschte Kacheln') : t('Tiles', 'Kacheln')}</h1>
+    <p class="small muted">${trash ? t('Kept for 30 days. Tap one to restore it.', 'Bleiben 30 Tage erhalten. Antippen stellt eine wieder her.') : t('Small pieces of information for the pages of a small panel: a number with its course, a list, a status, a text. Fill them here, or let a script or an assistant fill them with an access token (Settings › Access).', 'Kleine Informationen für die Seiten eines kleinen Panels: eine Zahl mit Verlauf, eine Liste, ein Status, ein Text. Hier von Hand füllen, oder ein Skript oder einen Assistenten mit einem Zugangs-Token füllen lassen (Einstellungen › Zugang).')}</p>
+    ${tiles.length ? `<section class="card hub">${tiles.map(row).join('')}</section>` : `<div class="hint">${trash ? t('Nothing here.', 'Nichts da.') : t('No tiles yet.', 'Noch keine Kacheln.')}</div>`}
+    ${trash ? '' : `<p><a class="small" href="#/kacheln?papierkorb=1">${t('Deleted tiles', 'Gelöschte Kacheln')}</a></p>`}`;
+  if ($('#newtile')) $('#newtile').onclick = () => tileSheet(null);
+  $$('[data-tile]').forEach((a) => a.onclick = async (e) => {
+    e.preventDefault();
+    const x = tiles.find((y) => y.key === a.dataset.tile);
+    if (trash) {
+      if (!confirm(t(`Restore “${x.label}”?`, `„${x.label}“ wiederherstellen?`))) return;
+      try { await op('tiles_restore', { key: x.key }); toast(t('Restored', 'Wiederhergestellt')); route(); } catch (err) { fail(err); }
+    } else tileSheet(x);
+  });
+};
+
+/** Editor for one tile (null = a new one). */
+function tileSheet(x) {
+  const isNew = !x, ro = x && x.built_in;
+  const d = x ? { ...x } : { kind: 'number', key: '', label: '', unit: '', good: 'none', lines: [], state: 'ok', text: '' };
+  const fields = () => {
+    if (d.kind === 'number') return `<label class="field">${t('Value', 'Wert')}<input id="tv" type="number" step="any" value="${esc(d.value ?? '')}"></label>
+      <div class="row"><label class="field grow">${t('Unit (optional)', 'Einheit (optional)')}<input type="text" id="tu" maxlength="8" value="${esc(d.unit || '')}"></label>
+      <label class="field grow">${t('Good news is', 'Gut ist')}<select id="tg">${[['none', t('neither', 'egal')], ['up', t('more', 'mehr')], ['down', t('less', 'weniger')]].map(([k, l]) => `<option value="${k}" ${d.good === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>`;
+    if (d.kind === 'list') return `<label class="field">${t('Lines (up to 8, one per line)', 'Zeilen (bis zu 8, eine je Zeile)')}<textarea id="tl" rows="6">${esc((d.lines || []).join('\n'))}</textarea></label>`;
+    if (d.kind === 'status') return `<label class="field">${t('State', 'Zustand')}<select id="ts">${Object.entries(stateNames()).map(([k, l]) => `<option value="${k}" ${d.state === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="field">${t('Explanation (optional)', 'Erklärung (optional)')}<input type="text" id="tt" maxlength="160" value="${esc(d.text || '')}"></label>`;
+    return `<label class="field">${t('Text', 'Text')}<textarea id="tt" rows="3" maxlength="160">${esc(d.text || '')}</textarea></label>`;
+  };
+  const read = (card) => {
+    const v = (id) => { const el = $(id, card); return el ? el.value : undefined; };
+    const a = { key: isNew ? (v('#tk') || '').trim().toLowerCase() : x.key, kind: d.kind, label: v('#tb') };
+    if (d.kind === 'number') { a.value = parseFloat(v('#tv')); a.unit = v('#tu'); a.good = v('#tg'); }
+    if (d.kind === 'list') a.lines = v('#tl').split('\n').map((l) => l.trim()).filter(Boolean);
+    if (d.kind === 'status') { a.state = v('#ts'); a.text = v('#tt'); }
+    if (d.kind === 'text') a.text = v('#tt');
+    a.valid_minutes = parseInt(v('#tm'), 10) || 0;
+    if (d.kind === 'number' && Number.isNaN(a.value)) throw new Error(t('Please enter a value.', 'Bitte einen Wert eingeben.'));
+    return a;
+  };
+  const draw = (card) => {
+    card.innerHTML = `<h2>${isNew ? t('New tile', 'Neue Kachel') : esc(x.label)}</h2>
+      ${ro ? `<p class="small muted">${t('This tile comes from the server’s own sources (Info tab) and fills itself.', 'Diese Kachel kommt aus den eigenen Quellen des Servers (Reiter Infos) und füllt sich selbst.')}</p>` : `
+      ${isNew ? `<label class="field">${t('Name for scripts (a-z, 0-9, . _ -), e.g. work.open_prs', 'Name für Skripte (a-z, 0-9, . _ -), z. B. work.open_prs')}<input type="text" id="tk" maxlength="64" autocapitalize="off" autocomplete="off" value="${esc(d.key)}"></label>
+      <label class="field">${t('Kind', 'Art')}<select id="tkind">${Object.entries(tileKinds()).map(([k, l]) => `<option value="${k}" ${d.kind === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>` : `<p class="small muted">${esc(x.key)} · ${tileKinds()[x.kind]}</p>`}
+      <label class="field">${t('Label', 'Beschriftung')}<input type="text" id="tb" maxlength="60" value="${esc(d.label || '')}"></label>
+      ${fields()}
+      <label class="field">${t('Show as old after this many minutes without an update (0 = never)', 'Als veraltet zeigen nach so vielen Minuten ohne Aktualisierung (0 = nie)')}<input id="tm" type="number" min="0" value="${d.valid_minutes || 0}"></label>`}
+      <div id="tprev"></div>
+      <div class="row wrap"><button id="tshow">${t('Preview', 'Vorschau')}</button>${ro ? '' : `<button class="primary" id="tsave">${t('Save', 'Speichern')}</button>`}${!isNew && !ro ? `<button class="danger" id="tdel">${t('Delete', 'Löschen')}</button>` : ''}<button id="tclose">${t('Close', 'Schließen')}</button></div>`;
+    if ($('#tkind', card)) $('#tkind', card).onchange = (e) => { d.key = $('#tk', card).value; d.label = $('#tb', card).value; d.kind = e.target.value; draw(card); };
+    $('#tclose', card).onclick = closeSheet;
+    $('#tshow', card).onclick = async () => {
+      try {
+        const args = ro ? { key: x.key } : read(card);
+        if (!ro) { delete args.valid_minutes; if (!args.key) delete args.key; }
+        $('#tprev', card).innerHTML = previewImg(await opImage('tiles_preview', args));
+      } catch (e) { fail(e); }
+    };
+    if ($('#tsave', card)) $('#tsave', card).onclick = async () => {
+      try { await op('tiles_set', read(card)); closeSheet(); toast(t('Saved', 'Gespeichert')); route(); } catch (e) { fail(e); }
+    };
+    if ($('#tdel', card)) $('#tdel', card).onclick = async () => {
+      if (!confirm(t('Delete this tile? Pages that show it get an empty place. It can be restored for 30 days.', 'Diese Kachel löschen? Seiten, die sie zeigen, bekommen eine leere Stelle. 30 Tage lang lässt sie sich wiederherstellen.'))) return;
+      try { await op('tiles_delete', { key: x.key }); closeSheet(); toast(t('Deleted', 'Gelöscht')); route(); } catch (e) { fail(e); }
+    };
+  };
+  sheet('', draw);
+}
+
+// Pages and schedule of one small panel
+routes.panel = async (id) => {
+  const [p, { tiles }] = await Promise.all([op('panels_get', { id }), op('tiles_list')]);
+  if (!p.pages_of_its_own) { view.innerHTML = `<div class="spread"><a class="btn" href="#/rahmen">${t('‹ Frame', '‹ Rahmen')}</a></div><div class="hint">${t('The large frame is set up under Schedule, Info and Settings.', 'Der große Rahmen wird unter Programm, Infos und Einstellungen eingerichtet.')}</div>`; return; }
+  const cfg = { mode: p.mode, pages: Object.entries(p.pages).map(([name, pg]) => ({ name, ...pg })), schedule: p.schedule.map((e) => ({ ...e })) };
+  const days = [['mon', t('Mon', 'Mo')], ['tue', t('Tue', 'Di')], ['wed', t('Wed', 'Mi')], ['thu', t('Thu', 'Do')], ['fri', t('Fri', 'Fr')], ['sat', t('Sat', 'Sa')], ['sun', t('Sun', 'So')]];
+  const label = (key) => { const x = tiles.find((y) => y.key === key); return x ? x.label : key; };
+  const max = (pg) => pg.kind === 'board' ? p.limits.tiles_on_a_board : p.limits.tiles_under_a_photo;
+  let dirty = false;
+  const pageCard = (pg, i) => `<section class="card stack" data-page="${i}">
+      <div class="row"><label class="field grow">${t('Name of the page', 'Name der Seite')}<input type="text" data-f="name" maxlength="64" autocapitalize="off" value="${esc(pg.name)}"></label>
+      <label class="field grow">${t('Shows', 'Zeigt')}<select data-f="kind"><option value="board" ${pg.kind === 'board' ? 'selected' : ''}>${t('Tiles', 'Kacheln')}</option><option value="photo" ${pg.kind === 'photo' ? 'selected' : ''}>${t('A photo', 'Ein Foto')}</option></select></label></div>
+      ${pg.kind === 'board' ? `<label class="field">${t('Heading (optional)', 'Überschrift (optional)')}<input type="text" data-f="title" maxlength="40" value="${esc(pg.title || '')}"></label>` : ''}
+      <div class="small muted">${pg.kind === 'board' ? t(`Tiles in reading order (up to ${max(pg)})`, `Kacheln in Lesereihenfolge (bis zu ${max(pg)})`) : t(`Tiles in a strip under the photo (up to ${max(pg)}, optional)`, `Kacheln in einem Streifen unter dem Foto (bis zu ${max(pg)}, freiwillig)`)}</div>
+      <div class="row wrap">${(pg.tiles || []).map((k, n) => `<button class="chip on" data-untile="${n}" title="${esc(k)}">${esc(label(k))} ×</button>`).join('')}
+        ${(pg.tiles || []).length < max(pg) ? `<select data-addtile><option value="">${t('Add a tile …', 'Kachel hinzufügen …')}</option>${tiles.filter((x) => !(pg.tiles || []).includes(x.key)).map((x) => `<option value="${esc(x.key)}">${esc(x.label)} (${esc(x.key)})</option>`).join('')}</select>` : ''}</div>
+      <div data-prev></div>
+      <div class="row"><button data-preview>${t('Preview', 'Vorschau')}</button><button class="danger" data-delpage>${t('Remove page', 'Seite entfernen')}</button></div></section>`;
+  const entryCard = (e, i) => `<section class="card stack" data-entry="${i}">
+      <div class="row"><label class="field grow">${t('Page', 'Seite')}<select data-f="page">${cfg.pages.map((pg) => `<option ${pg.name === e.page ? 'selected' : ''}>${esc(pg.name)}</option>`).join('')}</select></label>
+      <label class="field">${e.every_minutes ? t('From', 'Von') : t('At', 'Um')}<input type="time" data-f="from" value="${esc(e.from)}"></label></div>
+      <div class="chips">${days.map(([k, l]) => `<button class="chip ${!(e.days || []).length || e.days.includes(k) ? 'on' : ''}" data-day="${k}">${l}</button>`).join('')}</div>
+      <label class="switch"><span>${t('Check again during the day', 'Tagsüber wieder nachsehen')}<br><span class="small muted">${t('The panel only redraws when the page has changed.', 'Das Panel zeichnet nur neu, wenn sich die Seite geändert hat.')}</span></span><input type="checkbox" data-repeat ${e.every_minutes ? 'checked' : ''}></label>
+      ${e.every_minutes ? `<div class="row"><label class="field grow">${t('Every … minutes', 'Alle … Minuten')}<input type="number" min="5" step="5" data-f="every_minutes" value="${e.every_minutes}"></label><label class="field">${t('Until', 'Bis')}<input type="time" data-f="until" value="${esc(e.until || '18:00')}"></label></div>` : ''}
+      <div class="row"><button class="danger" data-delentry>${t('Remove', 'Entfernen')}</button></div></section>`;
+  const draw = () => {
+    view.innerHTML = `<div class="spread"><a class="btn" href="#/rahmen">${t('‹ Frame', '‹ Rahmen')}</a><button class="primary" id="psave" ${dirty ? '' : 'disabled'}>${t('Save', 'Speichern')}</button></div>
+      <h1>${esc(p.name || p.id)}</h1>
+      <p class="small muted">${esc(p.model)} · ${p.width} × ${p.height}${p.next_wake ? t(` · wakes ${when(p.next_wake)}`, ` · wacht auf ${when(p.next_wake)}`) : ''}. ${t('Changes show when it wakes next.', 'Änderungen zeigen sich beim nächsten Aufwachen.')}</p>
+      <section class="card stack"><div class="seg"><button data-mode="mirror" class="${cfg.mode === 'mirror' ? 'on' : ''}">${t('Like the frame', 'Wie der Rahmen')}</button><button data-mode="own" class="${cfg.mode === 'own' ? 'on' : ''}">${t('Its own pages', 'Eigene Seiten')}</button></div>
+        <div class="small muted">${cfg.mode === 'mirror' ? t('The frame’s times and photos, without the information.', 'Zeiten und Bilder des Rahmens, ohne die Informationen.') : t('Its own schedule: each time names a page.', 'Ein eigener Zeitplan: jede Zeit nennt eine Seite.')}</div>
+        <div id="pnow"></div><button id="pshow">${t('What it shows now', 'Was es jetzt zeigt')}</button></section>
+      ${cfg.mode === 'own' ? `<h2>${t('Pages', 'Seiten')}</h2>${cfg.pages.map(pageCard).join('')}<button id="addpage">${t('Add a page', 'Seite hinzufügen')}</button>
+        <h2>${t('Schedule', 'Zeitplan')}</h2>${cfg.pages.length ? cfg.schedule.map(entryCard).join('') + `<button id="addentry">${t('Add a time', 'Zeit hinzufügen')}</button>` : `<div class="hint">${t('Add a page first.', 'Zuerst eine Seite hinzufügen.')}</div>`}` : ''}`;
+    const touch = (redraw) => { dirty = true; if (redraw) draw(); else $('#psave').disabled = false; };
+    $$('[data-mode]').forEach((b) => b.onclick = () => { cfg.mode = b.dataset.mode; touch(true); });
+    $('#pshow').onclick = async () => { try { $('#pnow').innerHTML = previewImg(await opImage('panels_preview', { id })) + (dirty ? `<div class="small muted">${t('As saved; your changes are not in yet.', 'Wie gespeichert; deine Änderungen sind noch nicht drin.')}</div>` : ''); } catch (e) { fail(e); } };
+    $$('[data-page]').forEach((el) => {
+      const pg = cfg.pages[+el.dataset.page];
+      $$('[data-f]', el).forEach((inp) => inp.onchange = () => {
+        const f = inp.dataset.f, old = pg.name;
+        pg[f] = f === 'name' ? inp.value.trim().toLowerCase() : inp.value;
+        if (f === 'name') cfg.schedule.forEach((e) => { if (e.page === old) e.page = pg.name; });
+        if (f === 'kind') pg.tiles = (pg.tiles || []).slice(0, max(pg));
+        touch(f !== 'title');
+      });
+      $$('[data-untile]', el).forEach((b) => b.onclick = () => { pg.tiles.splice(+b.dataset.untile, 1); touch(true); });
+      const add = $('[data-addtile]', el);
+      if (add) add.onchange = () => { if (add.value) { pg.tiles = [...(pg.tiles || []), add.value]; touch(true); } };
+      $('[data-preview]', el).onclick = async () => { try { $('[data-prev]', el).innerHTML = previewImg(await opImage('panels_preview', { id, draft: { kind: pg.kind, title: pg.title || '', tiles: pg.tiles || [] } })); } catch (e) { fail(e); } };
+      $('[data-delpage]', el).onclick = () => { cfg.schedule = cfg.schedule.filter((e) => e.page !== pg.name); cfg.pages.splice(+el.dataset.page, 1); touch(true); };
+    });
+    $$('[data-entry]').forEach((el) => {
+      const e = cfg.schedule[+el.dataset.entry];
+      $$('[data-f]', el).forEach((inp) => inp.onchange = () => { const f = inp.dataset.f; e[f] = f === 'every_minutes' ? Math.max(5, parseInt(inp.value, 10) || 30) : inp.value; touch(false); });
+      $$('[data-day]', el).forEach((b) => b.onclick = () => {
+        const all = days.map(([k]) => k), on = new Set((e.days || []).length ? e.days : all);
+        if (on.has(b.dataset.day)) on.delete(b.dataset.day); else on.add(b.dataset.day);
+        e.days = on.size === 7 || on.size === 0 ? [] : all.filter((k) => on.has(k));
+        touch(true);
+      });
+      $('[data-repeat]', el).onchange = (ev) => { if (ev.target.checked) { e.every_minutes = 30; e.until = e.until || '18:00'; } else { delete e.every_minutes; delete e.until; } touch(true); };
+      $('[data-delentry]', el).onclick = () => { cfg.schedule.splice(+el.dataset.entry, 1); touch(true); };
+    });
+    if ($('#addpage')) $('#addpage').onclick = () => { let n = 1; while (cfg.pages.some((pg) => pg.name === `page${n}`)) n++; cfg.pages.push({ name: `page${n}`, kind: 'board', title: '', tiles: [] }); touch(true); };
+    if ($('#addentry')) $('#addentry').onclick = () => { cfg.schedule.push({ days: [], from: '08:00', page: cfg.pages[0].name }); touch(true); };
+    $('#psave').onclick = async () => {
+      try {
+        if (cfg.mode === 'own' && !cfg.schedule.length) throw new Error(t('Its own pages need at least one time in the schedule.', 'Eigene Seiten brauchen mindestens eine Zeit im Zeitplan.'));
+        const names = cfg.pages.map((pg) => pg.name);
+        if (new Set(names).size !== names.length || names.some((n) => !/^[a-z0-9._-]{1,64}$/.test(n))) throw new Error(t('Page names: a-z, 0-9, . _ - and each only once.', 'Seitennamen: a-z, 0-9, . _ - und jeder nur einmal.'));
+        const pages = Object.fromEntries(cfg.pages.map(({ name, ...pg }) => [name, { kind: pg.kind, title: pg.kind === 'board' ? pg.title || '' : '', tiles: pg.tiles || [] }]));
+        const schedule = cfg.schedule.map((e) => (e.every_minutes ? { days: e.days || [], from: e.from, until: e.until, every_minutes: e.every_minutes, page: e.page } : { days: e.days || [], from: e.from, page: e.page }));
+        await op('panels_configure', { id, mode: cfg.mode, pages, schedule });
+        toast(t('Saved', 'Gespeichert')); routes.panel(id);
+      } catch (e) { fail(e); }
+    };
+  };
+  draw();
+};
+
+/** Section of Settings › Access: tokens for scripts and assistants. */
+async function tokenSection(el) {
+  const { tokens } = await op('tokens_list');
+  const scopes = { values: t('update tiles', 'Kacheln aktualisieren'), tiles: t('create and manage tiles', 'Kacheln anlegen und verwalten'), all: t('everything except access', 'alles außer Zugang') };
+  el.innerHTML = `<b>${t('Scripts and assistants', 'Skripte und Assistenten')}</b>
+    <p class="small muted">${t('An access token lets a script or an AI assistant fill tiles and, with “everything”, set up the pages of a panel. It works from away too. No token can change the password, passkeys or tokens. Assistants that speak MCP can also connect to <code>/mcp</code> and ask you here for permission; those show up in this list as well.', 'Mit einem Zugangs-Token füllt ein Skript oder ein KI-Assistent Kacheln und richtet mit „alles“ die Seiten eines Panels ein. Es gilt auch von unterwegs. Kein Token kann Passwort, Passkeys oder Tokens ändern. Assistenten, die MCP sprechen, können sich auch mit <code>/mcp</code> verbinden und fragen dann hier um Erlaubnis; auch sie stehen in dieser Liste.')}</p>
+    ${tokens.map((k) => `<div class="spread" style="padding:8px 0;border-top:1px solid var(--line)"><span><b>${esc(k.name)}</b>${k.client_id ? ` <span class="pill">${t('signed in itself', 'selbst angemeldet')}</span>` : ''}<br>
+      <span class="small muted">${scopes[k.scope]}${k.prefix ? t(`, only ${esc(k.prefix)}…`, `, nur ${esc(k.prefix)}…`) : ''} · ${t('since', 'seit')} ${fmtDay(k.created_at)}${k.last_used ? t(` · last used ${ago(k.last_used)}`, ` · zuletzt ${ago(k.last_used)}`) : t(' · never used', ' · nie benutzt')}</span></span>
+      <button class="btn" data-revoke="${k.id}">${t('Revoke', 'Widerrufen')}</button></div>`).join('') || `<p class="small muted">${t('None yet.', 'Noch keins.')}</p>`}
+    <div class="row wrap"><label class="field grow">${t('Name, e.g. work laptop', 'Name, z. B. Arbeitslaptop')}<input type="text" id="tkname" maxlength="40"></label>
+      <label class="field">${t('May', 'Darf')}<select id="tkscope">${Object.entries(scopes).map(([k, l]) => `<option value="${k}" ${k === 'tiles' ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
+    <label class="field">${t('Only tiles whose name starts with (optional), e.g. work.', 'Nur Kacheln, deren Name so beginnt (optional), z. B. work.')}<input type="text" id="tkprefix" maxlength="40" autocapitalize="off"></label>
+    <button class="primary" id="tkmake">${t('Create token', 'Token anlegen')}</button><div id="tkbox"></div>`;
+  $$('[data-revoke]', el).forEach((b) => b.onclick = async () => {
+    if (!confirm(t('Revoke this token? Whatever uses it stops working at once.', 'Dieses Token widerrufen? Was es benutzt, funktioniert sofort nicht mehr.'))) return;
+    try { await op('tokens_revoke', { id: +b.dataset.revoke }); toast(t('Revoked', 'Widerrufen')); tokenSection(el); } catch (e) { fail(e); }
+  });
+  $('#tkmake', el).onclick = async () => {
+    try {
+      const r = await op('tokens_create', { name: $('#tkname', el).value, scope: $('#tkscope', el).value, prefix: $('#tkprefix', el).value.trim().toLowerCase() });
+      await tokenSection(el);
+      const here = location.origin;
+      $('#tkbox', el).innerHTML = `<div class="hint stack"><div><b>${t('The token, shown only now:', 'Das Token, nur jetzt zu sehen:')}</b></div>
+        <div class="code" style="font-size:14px;word-break:break-all;user-select:all">${esc(r.secret)}</div>
+        <button id="tkcopy">${t('Copy', 'Kopieren')}</button>
+        <div class="small">${t('Fill a tile from a shell:', 'Eine Kachel aus einer Shell füllen:')}<br><code style="word-break:break-all">curl -X PUT ${esc(here)}/api/tiles/work.open -H "Authorization: Bearer …" -d '{"kind":"number","label":"Open PRs","value":12}'</code></div>
+        <div class="small">${t('With the rahmen program:', 'Mit dem rahmen-Programm:')} <code>RAHMEN_URL=${esc(here)} RAHMEN_TOKEN=… rahmen api</code></div>
+        <div class="small">${t('For an assistant (MCP):', 'Für einen Assistenten (MCP):')} <code>${esc(here)}/mcp</code></div></div>`;
+      $('#tkcopy', el).onclick = async () => { try { await navigator.clipboard.writeText(r.secret); toast(t('Copied', 'Kopiert')); } catch { toast(t('Please copy it by hand.', 'Bitte von Hand kopieren.')); } };
+    } catch (e) { fail(e); }
+  };
+}
 
 // last: every route above must exist before the first one runs (a direct link to #/infos)
 if ('serviceWorker' in navigator && window.isSecureContext) navigator.serviceWorker.register('/sw.js').catch(() => {});
