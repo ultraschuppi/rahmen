@@ -752,9 +752,12 @@ fn cal_events_ext(db: &Db, s: &Settings, date: NaiveDate) -> Vec<(bool, bool, ic
     out
 }
 
-/// A waste collection feed (the county's pickup calendar), by its name or address, or
-/// because every entry in it is a bin.
+/// A waste collection feed (the county's pickup calendar): as the household marked it, else
+/// by its name or address, or because every entry in it is a bin.
 fn waste_calendar(c: &crate::settings::Calendar, ev: &[ical::CalEvent]) -> bool {
+    if let Some(w) = c.waste {
+        return w;
+    }
     let tag = format!("{} {}", c.name, c.url).to_lowercase();
     ["abfuhr", "abfall", "müll", "muell", "wastemanagement", "entsorgung"].iter().any(|k| tag.contains(k))
         || (!ev.is_empty() && ev.iter().all(|e| waste_kind(&e.title).is_some()))
@@ -769,17 +772,27 @@ fn waste_kind(title: &str) -> Option<&'static str> {
         (&["gelbe", "gelber"], "Gelber Sack"),
         (&["wertstoff", "verpackung"], "Wertstoff"),
         (&["papier", "pappe"], "Papier"),
+        (&["karton"], "Karton"),
         (&["schadstoff"], "Schadstoffmobil"),
-        (&["sperrmüll", "sperrmuell"], "Sperrmüll"),
+        (&["sperrmüll", "sperrmuell", "sperrgut"], "Sperrmüll"),
         (&["glas"], "Glas"),
         (&["grünabfall", "gruenabfall", "grünschnitt", "gruenschnitt", "gartenabfall"], "Grünabfall"),
     ];
+    // OpenERZ (Switzerland) calls the general waste just "Abfall, PLZ: 8001"
+    if base(title).eq_ignore_ascii_case("abfall") {
+        return Some("Restmüll");
+    }
     kinds.iter().find(|(words, _)| words.iter().any(|w| t.contains(w))).map(|(_, k)| *k)
 }
 
-/// The short name on the frame: the bin, or the title up to its first bracket.
+/// The short name on the frame: the bin, or the title up to its first bracket or comma.
 pub fn waste_label(title: &str) -> String {
-    waste_kind(title).map(str::to_string).unwrap_or_else(|| title.split(" (").next().unwrap_or(title).trim().to_string())
+    waste_kind(title).map(str::to_string).unwrap_or_else(|| base(title).to_string())
+}
+
+/// A pickup title without its details: "Karton, PLZ: 8001" → "Karton", "Weihnachtsbaum (privat)" → "Weihnachtsbaum".
+fn base(title: &str) -> &str {
+    title.split([',', '(']).next().unwrap_or(title).trim()
 }
 
 /// The next pickup of every bin from `from` on, within the calendar window, soonest first.
@@ -1035,11 +1048,16 @@ mod waste_tests {
         assert_eq!(waste_label("Biotonne"), "Bio");
         assert_eq!(waste_label("Altpapier (4-wöchentl.)"), "Papier");
         assert_eq!(waste_label("Weihnachtsbaum-Abholung"), "Weihnachtsbaum-Abholung");
+        // OpenERZ (Switzerland), in German
+        assert_eq!(waste_label("Abfall, PLZ: 8001"), "Restmüll");
+        assert_eq!(waste_label("Bioabfall, Gebiet: Adlerweg"), "Bio");
+        assert_eq!(waste_label("Karton, PLZ: 8001"), "Karton");
+        assert_eq!(waste_label("Sperrgut, Gebiet: süd"), "Sperrmüll");
     }
 
     #[test]
     fn waste_calendar_by_name_address_or_content() {
-        let c = |name: &str, url: &str| crate::settings::Calendar { name: name.into(), url: url.into(), multiday: true };
+        let c = |name: &str, url: &str| crate::settings::Calendar { name: name.into(), url: url.into(), multiday: true, waste: None };
         let ev = |title: &str| ical::CalEvent {
             date: NaiveDate::from_ymd_opt(2026, 12, 29).unwrap(),
             start: None,
@@ -1054,6 +1072,10 @@ mod waste_tests {
         assert!(waste_calendar(&c("Stadt", "https://x/a.ics"), &[ev("Restabfall"), ev("Bio")]));
         assert!(!waste_calendar(&c("Familie", "https://x/a.ics"), &[ev("Zahnarzt"), ev("Biotonne rausstellen")]));
         assert!(!waste_calendar(&c("Familie", "https://x/a.ics"), &[]));
+        // what the household marked wins over the guess
+        let marked = |name: &str, w: bool| crate::settings::Calendar { waste: Some(w), ..c(name, "https://x/a.ics") };
+        assert!(waste_calendar(&marked("Gemeinde", true), &[ev("Karton")]));
+        assert!(!waste_calendar(&marked("Abfuhr-AG Elternbeirat", false), &[ev("Bio")]));
     }
 
     #[test]

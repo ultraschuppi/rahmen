@@ -262,8 +262,10 @@ All of it is optional and set up in the web app under **Info**:
   a second place if you like.
 - **Calendars**: any iCal address, e.g. the secret iCal address of a Google calendar. Multi-day
   entries (business trips, class trips) can be listed for the coming days.
-- **Rubbish collection**: many councils offer an iCal subscription per address; it becomes one line in
-  the weather tile. For the AWB Landkreis Karlsruhe the web app finds it by address.
+- **Rubbish collection**: many councils offer an iCal subscription per address; paste it under
+  Info › Calendars and waste collection and it becomes one line in the weather tile. The web app
+  finds it by address for the AWB Landkreis Karlsruhe and, through the open
+  [OpenERZ](https://openerz.metaodi.ch) API, for over 500 Swiss municipalities.
 - **Ski resorts**: search by name (snow reports from bergfex for Austria, Germany, Switzerland,
   South Tyrol, Italy and France).
 - **Holidays**: name, dates, destination and resorts; the countdown shows up beside the weather,
