@@ -57,7 +57,8 @@ fn upsert(st: &AppState, body: &Value, ip: &str) -> Result<Device, Response> {
     let t = now();
     let _ = st.db.conn().execute(
         "INSERT INTO devices(device_id, mac, name, kind, fw_version, first_seen, last_seen, ip) VALUES(?,?,?,?,?,?,?,?) \
-         ON CONFLICT(device_id) DO UPDATE SET mac=excluded.mac, \
+         ON CONFLICT(device_id) DO UPDATE SET \
+         mac=CASE WHEN devices.approved=1 AND devices.mac IS NOT NULL THEN devices.mac ELSE excluded.mac END, \
          kind=CASE WHEN devices.approved=1 THEN devices.kind ELSE excluded.kind END, \
          fw_version=excluded.fw_version, last_seen=excluded.last_seen, ip=excluded.ip, name=COALESCE(devices.name, excluded.name)",
         params![id, s(body, "mac"), s(body, "name"), s(body, "kind"), s(body, "fw_version"), t, t, ip],
@@ -92,7 +93,24 @@ pub async fn discover(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<S
         Err(r) => return r,
     };
     if d.approved {
-        return paired(&st, &d);
+        // A small panel gets its token once per connecting. Whoever asks again under its name
+        // (the panel after losing its settings, or something else on the network) gets nothing
+        // until a person connects it again in the web app: the token also proves to the panel
+        // which server is its own (`discover.rs`).
+        if panels::small(d.kind.as_deref()).is_none() {
+            return paired(&st, &d);
+        }
+        if !d.token_given {
+            let answer = paired(&st, &d);
+            let _ = st.db.conn().execute("UPDATE devices SET token_given=1 WHERE device_id=?", [&d.device_id]);
+            return answer;
+        }
+        if d.asks_again.is_none() {
+            let id = &d.device_id;
+            st.db.event("warn", &trh!("Panel {id} asks to be connected again", "Panel {id} möchte neu verbunden werden"), Some(id));
+        }
+        let _ = st.db.conn().execute("UPDATE devices SET asks_again=? WHERE device_id=?", params![now(), d.device_id]);
+        return Json(json!({ "registered": false, "discovered": true, "retry_after_s": 30 })).into_response();
     }
     if d.first_seen == d.last_seen {
         st.db.event(
@@ -148,7 +166,8 @@ fn auth(st: &AppState, id: &str, headers: &HeaderMap, ip: &str) -> Result<Device
         .unwrap_or("");
     match st.db.device(id) {
         Some(d) if d.approved && !tok.is_empty() && d.token.as_deref() == Some(tok) => {
-            let _ = st.db.conn().execute("UPDATE devices SET last_seen=?, ip=? WHERE device_id=?", params![now(), ip, id]);
+            // it works with its token: whatever asked for a new one was not this panel
+            let _ = st.db.conn().execute("UPDATE devices SET last_seen=?, ip=?, asks_again=NULL WHERE device_id=?", params![now(), ip, id]);
             Ok(d)
         }
         _ => Err(err(StatusCode::UNAUTHORIZED, "invalid device token")),
@@ -420,10 +439,16 @@ mod small_panel {
         assert_eq!((code, v["registered"].as_bool()), (200, Some(false)));
         assert_eq!(call(&st, "GET", "/api/v1/device/e1002_ddeeff/frame", &[("authorization", "Bearer guess")], Value::Null).await.0, 401);
         st.db.conn().execute("UPDATE devices SET approved=1 WHERE device_id='e1002_ddeeff'", []).unwrap();
-        let (_, _, body) = call(&st, "POST", "/api/v1/device/discover", &[], hello).await;
+        let (_, _, body) = call(&st, "POST", "/api/v1/device/discover", &[], hello.clone()).await;
         let v: Value = serde_json::from_slice(&body).unwrap();
         let bearer = format!("Bearer {}", v["device_token"].as_str().unwrap());
         let auth = [("authorization", bearer.as_str())];
+
+        // the token is handed out once: asking again under the panel's name gets nothing
+        let (_, _, body) = call(&st, "POST", "/api/v1/device/discover", &[], hello.clone()).await;
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!((v["registered"].as_bool(), v.get("device_token")), (Some(false), None));
+        assert!(st.db.device("e1002_ddeeff").unwrap().asks_again.is_some());
 
         // no photo yet: nothing to paint, but it learns when to ask again
         let (code, h, _) = call(&st, "GET", "/api/v1/device/e1002_ddeeff/frame?battery_mv=3750&fw=0.1.0-b2", &auth, Value::Null).await;

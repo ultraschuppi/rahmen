@@ -112,18 +112,18 @@ fn fetch_and_show(mut wifi: BlockingWifi<EspWifi<'static>>, settings: &Settings,
     log::info!("Wi-Fi up, I am {id}");
 
     // No address was entered: rahmen is somewhere on this network.
+    let mut token = store.token();
     let mut server = settings.server.clone();
     if server.is_empty() {
-        server = find::server().context("looking for rahmen: no server answered on this Wi-Fi")?;
+        server = find::server(own_server(&id, &token, store).as_ref()).context("looking for rahmen: no server answered on this Wi-Fi")?;
         store.set_server(&server)?;
     }
 
-    let mut token = store.token();
     if token.is_empty() {
         let answer = match discover(&server, &id, &mac) {
             Err(e) => {
                 // The server may have moved (a new address from the router): look for it once.
-                server = moved(&server, store).ok_or(e)?;
+                server = moved(&server, None, store).ok_or(e)?;
                 discover(&server, &id, &mac)?
             }
             Ok(answer) => answer,
@@ -159,7 +159,7 @@ fn fetch_and_show(mut wifi: BlockingWifi<EspWifi<'static>>, settings: &Settings,
     };
     let mut http = match ask(&server) {
         Err(e) => {
-            server = moved(&server, store).ok_or(e)?;
+            server = moved(&server, own_server(&id, &token, store).as_ref(), store).ok_or(e)?;
             ask(&server)?
         }
         Ok(http) => http,
@@ -236,9 +236,17 @@ fn fetch_and_show(mut wifi: BlockingWifi<EspWifi<'static>>, settings: &Settings,
     Ok(sleep)
 }
 
+/// What the server has to prove when the panel looks for it: nothing while the panel has no
+/// token, and nothing right after a setup (somebody stood in front of it and may have moved
+/// it to another server, which then answers 401 to the old token). Otherwise only the server
+/// that knows the token will do.
+fn own_server<'a>(id: &'a str, token: &'a str, store: &Store) -> Option<find::Known<'a>> {
+    (!token.is_empty() && !store.fresh()).then_some(find::Known { id, token })
+}
+
 /// The server did not answer at its address: where it is now, if it answers somewhere else.
-fn moved(old: &str, store: &Store) -> Option<String> {
-    let found = find::server().filter(|f| f != old)?;
+fn moved(old: &str, known: Option<&find::Known>, store: &Store) -> Option<String> {
+    let found = find::server(known).filter(|f| f != old)?;
     log::warn!("the server moved from {old} to {found}");
     store.set_server(&found).ok()?;
     Some(found)

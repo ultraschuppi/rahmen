@@ -29,6 +29,7 @@ ureq = { version = "3", default-features = false, features = ["rustls", "gzip", 
 argon2 = "0.5"
 rpassword = "7"
 sha2 = "0.10"
+hmac = "0.12"
 base64 = "0.22"
 p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
 rsa = { version = "0.9", features = ["sha2"] }

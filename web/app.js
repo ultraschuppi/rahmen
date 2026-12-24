@@ -175,7 +175,7 @@ routes.jetzt = async () => {
 
   let pending = '';
   for (const d of s.pending) {
-    pending += `<div class="warn stack"><div><b>${t('A frame is calling in', 'Ein Rahmen meldet sich')}</b><br><span class="small">${esc(d.device_id)} · ${esc(d.mac || '')} · ${ago(d.last_seen)}</span></div>
+    pending += `<div class="warn stack"><div><b>${d.asks_again ? t('A panel asks to be connected again', 'Ein Panel möchte neu verbunden werden') : t('A frame is calling in', 'Ein Rahmen meldet sich')}</b>${d.asks_again ? `<br><span class="small">${t('It was set up again or lost its settings. If nobody did that, something else on your network uses its name: then do not connect.', 'Es wurde neu eingerichtet oder hat seine Einstellungen verloren. Wenn das niemand getan hat, benutzt etwas anderes in eurem Netz seinen Namen: dann nicht verbinden.')}</span>` : ''}<br><span class="small">${esc(d.device_id)} · ${esc(d.mac || '')} · ${ago(d.last_seen)}</span></div>
       <div class="row"><button class="primary" data-approve="${esc(d.device_id)}">${t('Connect', 'Verbinden')}</button></div></div>`;
   }
   let setup = '';
@@ -645,7 +645,7 @@ routes.einstellungen = async () => {
   const problems = log.events.filter((e) => e.level === 'error' && e.at > day).length;
   let html = `<h1>${t('Settings', 'Einstellungen')}</h1>`;
   for (const d of st.pending) {
-    html += `<div class="warn stack"><div><b>${t('A frame is calling in', 'Ein Rahmen meldet sich')}</b><br><span class="small">${esc(d.device_id)} · ${esc(d.mac || '')}</span></div><button class="primary" data-approve="${esc(d.device_id)}">${t('Connect', 'Verbinden')}</button></div>`;
+    html += `<div class="warn stack"><div><b>${d.asks_again ? t('A panel asks to be connected again', 'Ein Panel möchte neu verbunden werden') : t('A frame is calling in', 'Ein Rahmen meldet sich')}</b>${d.asks_again ? `<br><span class="small">${t('It was set up again or lost its settings. If nobody did that, something else on your network uses its name: then do not connect.', 'Es wurde neu eingerichtet oder hat seine Einstellungen verloren. Wenn das niemand getan hat, benutzt etwas anderes in eurem Netz seinen Namen: dann nicht verbinden.')}</span>` : ''}<br><span class="small">${esc(d.device_id)} · ${esc(d.mac || '')}</span></div><button class="primary" data-approve="${esc(d.device_id)}">${t('Connect', 'Verbinden')}</button></div>`;
   }
   html += `<section class="card tight stack">`;
   if (panel) {
@@ -775,7 +775,7 @@ routes.rahmen = async () => {
   const s = data.settings;
   let html = `<div class="spread"><a href="#/einstellungen" class="btn">${t('‹ Settings', '‹ Einstellungen')}</a><button class="primary" id="save" disabled>${t('Save', 'Speichern')}</button></div><h1>${t('Frame', 'Rahmen')}</h1>`;
   for (const d of st.pending) {
-    html += `<div class="warn stack"><div><b>${t('A frame is calling in', 'Ein Rahmen meldet sich')}</b><br><span class="small">${esc(d.device_id)} · ${esc(d.mac || '')}</span></div><button class="primary" data-approve="${esc(d.device_id)}">${t('Connect', 'Verbinden')}</button></div>`;
+    html += `<div class="warn stack"><div><b>${d.asks_again ? t('A panel asks to be connected again', 'Ein Panel möchte neu verbunden werden') : t('A frame is calling in', 'Ein Rahmen meldet sich')}</b>${d.asks_again ? `<br><span class="small">${t('It was set up again or lost its settings. If nobody did that, something else on your network uses its name: then do not connect.', 'Es wurde neu eingerichtet oder hat seine Einstellungen verloren. Wenn das niemand getan hat, benutzt etwas anderes in eurem Netz seinen Namen: dann nicht verbinden.')}</span>` : ''}<br><span class="small">${esc(d.device_id)} · ${esc(d.mac || '')}</span></div><button class="primary" data-approve="${esc(d.device_id)}">${t('Connect', 'Verbinden')}</button></div>`;
   }
   for (const p of st.panels) {
     const d = p.device;

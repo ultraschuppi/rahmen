@@ -58,12 +58,18 @@ The panel trusts the home network, as the frame does:
 
 - Firmware over Wi-Fi is not signed and comes over plain HTTP, like the pictures. The server
   itself only takes images whose checksum its release lists.
-- Whoever answers the panel's `rahmen?` first is taken as the server. When the server stops
-  answering, the panel asks again, keeps the new address and sends its token there. A device
-  on the same network could pose as the server this way, show its own pictures and offer its
-  own firmware (which could read the stored Wi-Fi password). Do not run panels on a network
-  you share with strangers; an address entered in the setup is replaced in the same way.
-  Tying a panel to the server it was connected to is an open idea (see the issues).
+- A panel without a server (new, or just set up again) takes whoever answers its `rahmen?`
+  first. A device on the same network could pose as the server at that moment, show its own
+  pictures and offer its own firmware (which could read the stored Wi-Fi password).
+- A panel that is connected only follows its own server. When the server stops answering at
+  its address, the panel asks `rahmen? <device id> <random number>` and takes an answer only
+  with proof: `rahmen <port> <version> <proof>`, an HMAC-SHA256 with the panel's token as key
+  over `rahmen-discover\n<number>\n<ip>:<port>`, the address being the one the answer comes
+  from. For that the server hands a small panel its token only once per connecting. A panel
+  that lost it (settings erased) asks again and has to be connected again in the web app;
+  running the setup again keeps the token.
+- Panel and server talk in plain HTTP. Somebody who can redirect traffic on the home network
+  can still read pictures and the token on the way.
 
 The panel's own texts (setup page, hints on the screen) are English only so far: it has no
 language setting before it knows a server.

@@ -156,7 +156,8 @@ pub async fn state(State(st): State<Shared>) -> R {
         let main = main.or_else(|| approved.iter().copied().max_by_key(|d| d.last_seen.unwrap_or(0)));
         let panel = main.map(panel_json);
         let panels: Vec<Value> = approved.iter().copied().map(panel_json).collect();
-        let pending: Vec<_> = devices.iter().filter(|d| !d.approved && d.last_seen.unwrap_or(0) > t - 2 * 86400).collect();
+        // waiting to be connected, or (a small panel) to be connected again
+        let pending: Vec<_> = devices.iter().filter(|d| (!d.approved && d.last_seen.unwrap_or(0) > t - 2 * 86400) || d.asks_again.is_some_and(|a| a > t - 2 * 86400)).collect();
         let count = |w: &str| -> i64 {
             st2.db.conn().query_row(&format!("SELECT COUNT(*) FROM photos WHERE {w}"), [], |r| r.get(0)).unwrap_or(0)
         };
@@ -857,7 +858,12 @@ pub async fn panel_action(State(st): State<Shared>, Path((id, action)): Path<(St
     let d = st.db.device(&id).ok_or_else(not_found)?;
     match action.as_str() {
         "approve" => {
-            st.db.conn().execute("UPDATE devices SET approved=1 WHERE device_id=?", [&id])?;
+            // connecting again gives a new token; the old one stops working
+            st.db.conn().execute(
+                "UPDATE devices SET approved=1, token=CASE WHEN asks_again IS NULL THEN token ELSE NULL END, \
+                 token_given=CASE WHEN asks_again IS NULL THEN token_given ELSE 0 END, asks_again=NULL WHERE device_id=?",
+                [&id],
+            )?;
             st.db.event("info", &trh!("Frame {id} approved", "Rahmen {id} freigegeben"), Some(&id));
         }
         "forget" => {

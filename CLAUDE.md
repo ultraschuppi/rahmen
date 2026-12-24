@@ -68,7 +68,9 @@ reported level as days left, bottom right.
 A device whose `kind` is listed there (so far `seeed_e1002`, 800×480) runs the firmware in
 `firmware/` (a cargo project of its own with the ESP toolchain: boards in `src/board/`, see its
 README; protocol changes touch both sides). The panel finds the server by UDP broadcast
-(`src/discover.rs` ↔ `firmware/src/find.rs`) and is set up over USB by the web installer
+(`src/discover.rs` ↔ `firmware/src/find.rs`; a connected panel only follows a server that
+proves it knows the panel's token, which is why a small panel gets its token only once per
+connecting) and is set up over USB by the web installer
 (`firmware/installer/`, published as GitHub Pages by the release) or over its own Wi-Fi. The
 server offers `<data>/firmware/<kind>.bin` to panels with an older build (`src/firmware.rs`;
 release servers fetch it from their release). It pairs like

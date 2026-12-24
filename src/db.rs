@@ -229,6 +229,12 @@ pub struct Device {
     pub approved: bool,
     #[serde(skip)]
     pub token: Option<String>,
+    /// A small panel got its token; it is not handed out a second time (`device.rs`).
+    #[serde(skip)]
+    pub token_given: bool,
+    /// When a connected small panel last asked for a token it already got: it lost it, or
+    /// something else uses its name. Somebody has to connect it again.
+    pub asks_again: Option<i64>,
     pub first_seen: Option<i64>,
     pub last_seen: Option<i64>,
     pub ip: Option<String>,
@@ -256,6 +262,8 @@ impl Device {
             fw_version: r.get("fw_version")?,
             approved: r.get::<_, i64>("approved")? != 0,
             token: r.get("token")?,
+            token_given: r.get::<_, i64>("token_given")? != 0,
+            asks_again: r.get("asks_again")?,
             first_seen: r.get("first_seen")?,
             last_seen: r.get("last_seen")?,
             ip: r.get("ip")?,
@@ -294,6 +302,14 @@ impl Db {
         }
         if !c.prepare("SELECT 1 FROM pragma_table_info('photos') WHERE name='webcam'")?.exists([])? {
             c.execute_batch("ALTER TABLE photos ADD COLUMN webcam TEXT;")?;
+        }
+        if !c.prepare("SELECT 1 FROM pragma_table_info('devices') WHERE name='token_given'")?.exists([])? {
+            // small panels that are connected have their token already
+            c.execute_batch(
+                "ALTER TABLE devices ADD COLUMN token_given INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE devices ADD COLUMN asks_again INTEGER;
+                 UPDATE devices SET token_given=1 WHERE approved=1 AND token IS NOT NULL AND token<>'';",
+            )?;
         }
         Ok(Db(Mutex::new(c)))
     }
@@ -542,7 +558,7 @@ mod wake_tests {
     fn dev(last_seen: Option<i64>, next_wake: Option<i64>) -> Device {
         Device {
             device_id: "x".into(), mac: None, name: None, kind: None, fw_version: None, approved: true,
-            token: None, first_seen: None, last_seen, ip: None, next_wake,
+            token: None, token_given: false, asks_again: None, first_seen: None, last_seen, ip: None, next_wake,
         }
     }
 
