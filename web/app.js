@@ -826,7 +826,7 @@ routes.rahmen = async () => {
         <option value="picture_bw_800x480">${t('7.5″ black and white, 800 × 480', '7,5″ Schwarz-Weiß, 800 × 480')}</option>
         <option value="picture_spectra6_1600x1200">${t('13.3″ six colours, 1600 × 1200 (Inky Impression 13.3)', '13,3″ sechs Farben, 1600 × 1200 (Inky Impression 13.3)')}</option>
         <option value="picture_kindle_600x800">${t('Kindle, 16 greys, 600 × 800 (Kindle 3, 4, Touch, Basic) – untested', 'Kindle, 16 Graustufen, 600 × 800 (Kindle 3, 4, Touch, Basic) – ungetestet')}</option>
-        <option value="picture_kindle_1072x1448">${t('Kindle, 16 greys, 1072 × 1448 (Paperwhite 3/4, Voyage, Oasis 1) – untested', 'Kindle, 16 Graustufen, 1072 × 1448 (Paperwhite 3/4, Voyage, Oasis 1) – ungetestet')}</option>
+        <option value="picture_kindle_1072x1448">${t('Kindle, 16 greys, 1072 × 1448 (Paperwhite 3/4, Voyage, Oasis 1, Basic 2022/2024) – untested', 'Kindle, 16 Graustufen, 1072 × 1448 (Paperwhite 3/4, Voyage, Oasis 1, Basic 2022/2024) – ungetestet')}</option>
       </select></label>
       <label class="field">${t('Name', 'Name')}<input id="picname" placeholder="${t('Kitchen', 'Küche')}"></label>
       <button id="picadd">${t('Add', 'Hinzufügen')}</button>

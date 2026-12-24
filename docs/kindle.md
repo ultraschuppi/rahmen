@@ -18,10 +18,10 @@ community's pages first and decide for yourself.
 | Kindle | Screen | Choose in rahmen |
 |---|---|---|
 | Kindle 3 (Keyboard), Kindle 4, Kindle Touch, Kindle Basic (7th, 8th, 10th generation) | 600 × 800 | Kindle, 16 greys, 600 × 800 |
-| Kindle Paperwhite 3 and 4, Kindle Voyage, Kindle Oasis 1 | 1072 × 1448 | Kindle, 16 greys, 1072 × 1448 |
+| Kindle Paperwhite 3 and 4, Kindle Voyage, Kindle Oasis 1, Kindle Basic 2022 and 2024 | 1072 × 1448 | Kindle, 16 greys, 1072 × 1448 |
 
-Other Kindles (Paperwhite 1 and 2, Oasis 2 and 3, newer models) have other screen sizes and no
-preset yet. Open an issue if you have one and can test.
+Other Kindles (Paperwhite 1 and 2: 758 × 1024; Oasis 2 and 3: 1264 × 1680; Paperwhite 5 and
+later) have other screen sizes and no preset yet. Open an issue if you have one and can test.
 
 The picture is in the Kindle's own portrait orientation. By default the Kindle stands upright;
 under **Settings › Frame** you can set it to hang in landscape instead (its top then points to
@@ -36,7 +36,11 @@ the left).
 - [FBInk](https://github.com/NiLuJe/FBInk): a tool that draws images on the Kindle's screen
   (`fbink -g file=…`). Many KUAL packages include it.
 - [eips](https://wiki.mobileread.com/wiki/Eips): the Kindle's own screen tool (`eips -g file.png`),
-  present without anything extra.
+  present without anything extra. It does not scale: the picture must have the screen's exact size,
+  which is what the presets give.
+- [kindle-dash](https://github.com/pascalw/kindle-dash): a dashboard for the Kindle 4 that sleeps
+  between pictures and wakes by the clock, a good model for running on battery. Check its licence
+  before copying from it.
 
 ## The script
 
@@ -59,4 +63,9 @@ The Kindle's own screen saver and sleep will cover the picture or stop the scrip
 Kindle awake and on its charger is up to you; the community pages above describe how people do it.
 A Kindle that stays awake needs power: plan for a cable.
 
-The picture address works only on your home network, like every picture address.
+The picture address works only on your home network, like every picture address. It still shows
+your family's photos and appointments to whoever has it: treat the copy on the Kindle like a
+password.
+
+Kindles from 2012 and older can no longer be registered with Amazon after a reset. Don't reset
+one you want to keep using.

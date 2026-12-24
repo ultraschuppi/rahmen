@@ -15,7 +15,7 @@ next holiday. Everything stays at home; you set it up and run it from your phone
 | Samsung EM32DX | 32″ colour (E Ink Spectra 6), 2560×1440, mains | tested daily |
 | Seeed reTerminal E1002 | 7.3″ colour (Spectra 6), 800×480, battery | tested |
 | Any display that loads a picture from a web address: ESPHome, a Raspberry Pi with a Pimoroni Inky Impression (7.3″ or 13.3″), photo frame firmware | 800×480 or 1600×1200, six colours or black and white | via [picture address](docs/picture-address.md) |
-| An old Kindle (jailbroken; Kindle 3, 4, Touch, Basic, Paperwhite 3/4, Voyage, Oasis 1) with a small script | 600×800 or 1072×1448, 16 greys | via [picture address](docs/kindle.md), untested |
+| An old Kindle (jailbroken; Kindle 3, 4, Touch, Basic, Paperwhite 3/4, Voyage, Oasis 1, Basic 2022/2024) with a small script | 600×800 or 1072×1448, 16 greys | via [picture address](docs/kindle.md), untested |
 | 7.5″ black and white with rahmen's firmware (reTerminal E1001 and other UC8179 boards) | 800×480, battery | planned ([#31](https://github.com/ultraschuppi/rahmen/issues/31)) |
 
 *Tested daily*: hangs at the maintainer's home. *Tested*: run by the maintainer, not every
