@@ -190,11 +190,11 @@ pub const ALL: &[Op] = &[
     },
     Op {
         name: "panels_configure",
-        about: "Sets what a small panel shows and when. mode 'mirror': the frame's times and photos. mode 'own': the schedule below. pages: name → {kind: 'board' (up to 6 tiles, with a title) or 'photo' (a picture from the library, up to 3 tiles in a strip under it), title, tiles: [keys]}. schedule: list of {days: ['mon'…'sun'] (empty = every day), from: 'HH:MM', page, and for a page that repeats: until: 'HH:MM' and every_minutes (5 or more)}. mount: how the panel hangs ('landscape', 'landscape_flipped', 'portrait_ccw', 'portrait_cw'); upright it is higher than wide and a board puts its tiles in fewer columns. Parts left out stay as they are; a part given replaces the old one whole. The panel takes the change at its next wake.",
+        about: "Sets what a small panel shows and when. mode 'mirror': the frame's times, showing the page 'mirror' ({kind, title, tiles} like a page below; kind 'photo' is the frame's photo, with tiles a strip under it, kind 'board' only tiles, e.g. rahmen.weather, rahmen.today, rahmen.tomorrow). mode 'own': the schedule below. pages: name → {kind: 'board' (up to 6 tiles, with a title) or 'photo' (a picture from the library, up to 3 tiles in a strip under it), title, tiles: [keys]}. schedule: list of {days: ['mon'…'sun'] (empty = every day), from: 'HH:MM', page, and for a page that repeats: until: 'HH:MM' and every_minutes (5 or more)}. mount: how the panel hangs ('landscape', 'landscape_flipped', 'portrait_ccw', 'portrait_cw'); upright it is higher than wide and a board puts its tiles in fewer columns. Parts left out stay as they are; a part given replaces the old one whole. The panel takes the change at its next wake.",
         needs: Needs::All,
         reads: false,
         args: schema!(
-            r#""id": {"type": "string"}, "mode": {"type": "string", "enum": ["mirror", "own"]}, "mount": {"type": "string", "enum": ["landscape", "landscape_flipped", "portrait_ccw", "portrait_cw"]}, "pages": {"type": "object", "additionalProperties": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["photo", "board"]}, "title": {"type": "string"}, "tiles": {"type": "array", "items": {"type": "string"}}}, "required": ["kind"]}}, "schedule": {"type": "array", "items": {"type": "object", "properties": {"days": {"type": "array", "items": {"type": "string"}}, "from": {"type": "string"}, "until": {"type": "string"}, "every_minutes": {"type": "integer"}, "page": {"type": "string"}}, "required": ["from", "page"]}}"#,
+            r#""id": {"type": "string"}, "mode": {"type": "string", "enum": ["mirror", "own"]}, "mirror": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["photo", "board"]}, "title": {"type": "string"}, "tiles": {"type": "array", "items": {"type": "string"}}}, "required": ["kind"]}, "mount": {"type": "string", "enum": ["landscape", "landscape_flipped", "portrait_ccw", "portrait_cw"]}, "pages": {"type": "object", "additionalProperties": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["photo", "board"]}, "title": {"type": "string"}, "tiles": {"type": "array", "items": {"type": "string"}}}, "required": ["kind"]}}, "schedule": {"type": "array", "items": {"type": "object", "properties": {"days": {"type": "array", "items": {"type": "string"}}, "from": {"type": "string"}, "until": {"type": "string"}, "every_minutes": {"type": "integer"}, "page": {"type": "string"}}, "required": ["from", "page"]}}"#,
             r#"["id"]"#
         ),
         run: panels_configure,
@@ -472,6 +472,7 @@ fn panel_json(st: &Shared, d: &crate::db::Device, detail: bool) -> Value {
         let sc = Sched::new(&st.db);
         let (current, next) = if cfg.own() { cfg.plan(sc.tz, now()) } else { (None, None) };
         v["mode"] = json!(cfg.mode);
+        v["mirror"] = json!(cfg.mirror);
         v["pages"] = json!(cfg.pages);
         v["schedule"] = json!(cfg.schedule);
         v["now"] = json!(current.map(|(since, page)| json!({ "page": page, "since": since })));
@@ -501,6 +502,9 @@ fn panels_configure(st: &Shared, a: &Actor, v: &Map<String, Value>) -> Res {
     let mut cfg = pages::config(&st.db, &d.device_id);
     if let Some(m) = v.get("mode") {
         cfg.mode = m.as_str().unwrap_or_default().to_string();
+    }
+    if let Some(p) = v.get("mirror") {
+        cfg.mirror = serde_json::from_value(p.clone()).map_err(|e| bad(format!("mirror: {e}")))?;
     }
     if let Some(p) = v.get("pages") {
         cfg.pages = serde_json::from_value(p.clone()).map_err(|e| bad(format!("pages: {e}")))?;
@@ -1176,6 +1180,12 @@ mod through_the_router {
         let r = tool(&st, &agent, "panels_configure", json!({ "id": "e1002_ddeeff", "mode": "mirror" })).await;
         assert!(r["content"][0]["text"].as_str().unwrap().contains("\"desk\""));
         assert_eq!(send(&st, "GET", "/api/v1/device/e1002_ddeeff/frame", &[("authorization", &auth)], String::new()).await.0, 204);
+        // like the frame, but tiles instead of its photo: a board at the frame's times
+        let r = tool(&st, &agent, "panels_configure", json!({ "id": "e1002_ddeeff", "mirror": { "kind": "board", "tiles": ["work.build"] } })).await;
+        assert_eq!(r["isError"], false, "{r}");
+        let (code, _, body) = send(&st, "GET", "/api/v1/device/e1002_ddeeff/frame", &[("authorization", &auth)], String::new()).await;
+        assert_eq!((code, body.len()), (200, 800 * 480 / 2));
+        assert_eq!(tool(&st, &agent, "panels_configure", json!({ "id": "e1002_ddeeff", "mirror": { "kind": "collage" } })).await["isError"], true);
         let _ = std::fs::remove_dir_all(dir);
     }
 

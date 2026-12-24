@@ -1822,20 +1822,21 @@ function tileSheet(x) {
 routes.panel = async (id) => {
   const [p, { tiles }] = await Promise.all([op('panels_get', { id }), op('tiles_list')]);
   if (!p.pages_of_its_own) { view.innerHTML = `<div class="spread"><a class="btn" href="#/rahmen">${t('‹ Frame', '‹ Rahmen')}</a></div><div class="hint">${t('The large frame is set up under Schedule, Info and Settings.', 'Der große Rahmen wird unter Programm, Infos und Einstellungen eingerichtet.')}</div>`; return; }
-  const cfg = { mode: p.mode, pages: Object.entries(p.pages).map(([name, pg]) => ({ name, ...pg })), schedule: p.schedule.map((e) => ({ ...e })) };
+  const cfg = { mode: p.mode, mirror: { kind: 'photo', title: '', tiles: [], ...p.mirror }, pages: Object.entries(p.pages).map(([name, pg]) => ({ name, ...pg })), schedule: p.schedule.map((e) => ({ ...e })) };
   const days = [['mon', t('Mon', 'Mo')], ['tue', t('Tue', 'Di')], ['wed', t('Wed', 'Mi')], ['thu', t('Thu', 'Do')], ['fri', t('Fri', 'Fr')], ['sat', t('Sat', 'Sa')], ['sun', t('Sun', 'So')]];
   const label = (key) => { const x = tiles.find((y) => y.key === key); return x ? x.label : key; };
   const max = (pg) => pg.kind === 'board' ? p.limits.tiles_on_a_board : p.limits.tiles_under_a_photo;
   let dirty = false;
+  // i === 'mirror': the one page a panel shows that follows the frame's times
   const pageCard = (pg, i) => `<section class="card stack" data-page="${i}">
-      <div class="row"><label class="field grow">${t('Name of the page', 'Name der Seite')}<input type="text" data-f="name" maxlength="64" autocapitalize="off" value="${esc(pg.name)}"></label>
-      <label class="field grow">${t('Shows', 'Zeigt')}<select data-f="kind"><option value="board" ${pg.kind === 'board' ? 'selected' : ''}>${t('Tiles', 'Kacheln')}</option><option value="photo" ${pg.kind === 'photo' ? 'selected' : ''}>${t('A photo', 'Ein Foto')}</option></select></label></div>
+      <div class="row">${i === 'mirror' ? '' : `<label class="field grow">${t('Name of the page', 'Name der Seite')}<input type="text" data-f="name" maxlength="64" autocapitalize="off" value="${esc(pg.name)}"></label>`}
+      <label class="field grow">${t('Shows', 'Zeigt')}<select data-f="kind"><option value="board" ${pg.kind === 'board' ? 'selected' : ''}>${t('Tiles', 'Kacheln')}</option><option value="photo" ${pg.kind === 'photo' ? 'selected' : ''}>${i === 'mirror' ? t('The frame’s photo', 'Das Foto des Rahmens') : t('A photo', 'Ein Foto')}</option></select></label></div>
       ${pg.kind === 'board' ? `<label class="field">${t('Heading (optional)', 'Überschrift (optional)')}<input type="text" data-f="title" maxlength="40" value="${esc(pg.title || '')}"></label>` : ''}
       <div class="small muted">${pg.kind === 'board' ? t(`Tiles in reading order (up to ${max(pg)})`, `Kacheln in Lesereihenfolge (bis zu ${max(pg)})`) : t(`Tiles in a strip under the photo (up to ${max(pg)}, optional)`, `Kacheln in einem Streifen unter dem Foto (bis zu ${max(pg)}, freiwillig)`)}</div>
       <div class="row wrap">${(pg.tiles || []).map((k, n) => `<button class="chip on" data-untile="${n}" title="${esc(k)}">${esc(label(k))} ×</button>`).join('')}
         ${(pg.tiles || []).length < max(pg) ? `<select data-addtile><option value="">${t('Add a tile …', 'Kachel hinzufügen …')}</option>${tiles.filter((x) => !(pg.tiles || []).includes(x.key)).map((x) => `<option value="${esc(x.key)}">${esc(x.label)} (${esc(x.key)})</option>`).join('')}</select>` : ''}</div>
       <div data-prev></div>
-      <div class="row"><button data-preview>${t('Preview', 'Vorschau')}</button><button class="danger" data-delpage>${t('Remove page', 'Seite entfernen')}</button></div></section>`;
+      <div class="row"><button data-preview>${t('Preview', 'Vorschau')}</button>${i === 'mirror' ? '' : `<button class="danger" data-delpage>${t('Remove page', 'Seite entfernen')}</button>`}</div></section>`;
   const entryCard = (e, i) => `<section class="card stack" data-entry="${i}">
       <div class="row"><label class="field grow">${t('Page', 'Seite')}<select data-f="page">${cfg.pages.map((pg) => `<option ${pg.name === e.page ? 'selected' : ''}>${esc(pg.name)}</option>`).join('')}</select></label>
       <label class="field">${e.every_minutes ? t('From', 'Von') : t('At', 'Um')}<input type="time" data-f="from" value="${esc(e.from)}"></label></div>
@@ -1848,27 +1849,30 @@ routes.panel = async (id) => {
       <h1>${esc(p.name || p.id)}</h1>
       <p class="small muted">${esc(p.model)} · ${p.width} × ${p.height}${p.next_wake ? t(` · wakes ${when(p.next_wake)}`, ` · wacht auf ${when(p.next_wake)}`) : ''}. ${t('Changes show when it wakes next.', 'Änderungen zeigen sich beim nächsten Aufwachen.')}</p>
       <section class="card stack"><div class="seg"><button data-mode="mirror" class="${cfg.mode === 'mirror' ? 'on' : ''}">${t('Like the frame', 'Wie der Rahmen')}</button><button data-mode="own" class="${cfg.mode === 'own' ? 'on' : ''}">${t('Its own pages', 'Eigene Seiten')}</button></div>
-        <div class="small muted">${cfg.mode === 'mirror' ? t('The frame’s times and photos, without the information.', 'Zeiten und Bilder des Rahmens, ohne die Informationen.') : t('Its own schedule: each time names a page.', 'Ein eigener Zeitplan: jede Zeit nennt eine Seite.')}</div>
+        <div class="small muted">${cfg.mode === 'mirror' ? t('It wakes at the frame’s times. Below you choose what it shows then: the frame’s photo, the photo with a strip of tiles, or only tiles.', 'Es wacht zu den Zeiten des Rahmens auf. Unten wählst du, was es dann zeigt: das Foto des Rahmens, das Foto mit einem Kachelstreifen oder nur Kacheln.') : t('Its own schedule: each time names a page.', 'Ein eigener Zeitplan: jede Zeit nennt eine Seite.')}</div>
         <div id="pnow"></div><button id="pshow">${t('What it shows now', 'Was es jetzt zeigt')}</button></section>
+      ${cfg.mode === 'mirror' ? pageCard(cfg.mirror, 'mirror') : ''}
       ${cfg.mode === 'own' ? `<h2>${t('Pages', 'Seiten')}</h2>${cfg.pages.map(pageCard).join('')}<button id="addpage">${t('Add a page', 'Seite hinzufügen')}</button>
         <h2>${t('Schedule', 'Zeitplan')}</h2>${cfg.pages.length ? cfg.schedule.map(entryCard).join('') + `<button id="addentry">${t('Add a time', 'Zeit hinzufügen')}</button>` : `<div class="hint">${t('Add a page first.', 'Zuerst eine Seite hinzufügen.')}</div>`}` : ''}`;
     const touch = (redraw) => { dirty = true; if (redraw) draw(); else $('#psave').disabled = false; };
     $$('[data-mode]').forEach((b) => b.onclick = () => { cfg.mode = b.dataset.mode; touch(true); });
     $('#pshow').onclick = async () => { try { $('#pnow').innerHTML = previewImg(await opImage('panels_preview', { id })) + (dirty ? `<div class="small muted">${t('As saved; your changes are not in yet.', 'Wie gespeichert; deine Änderungen sind noch nicht drin.')}</div>` : ''); } catch (e) { fail(e); } };
     $$('[data-page]').forEach((el) => {
-      const pg = cfg.pages[+el.dataset.page];
+      const mirror = el.dataset.page === 'mirror', pg = mirror ? cfg.mirror : cfg.pages[+el.dataset.page];
       $$('[data-f]', el).forEach((inp) => inp.onchange = () => {
         const f = inp.dataset.f, old = pg.name;
         pg[f] = f === 'name' ? inp.value.trim().toLowerCase() : inp.value;
         if (f === 'name') cfg.schedule.forEach((e) => { if (e.page === old) e.page = pg.name; });
         if (f === 'kind') pg.tiles = (pg.tiles || []).slice(0, max(pg));
+        // only tiles, like the frame: start with what the frame's column tells
+        if (f === 'kind' && mirror && pg.kind === 'board' && !pg.tiles.length) pg.tiles = ['rahmen.weather', 'rahmen.today', 'rahmen.tomorrow'].filter((k) => tiles.some((x) => x.key === k));
         touch(f !== 'title');
       });
       $$('[data-untile]', el).forEach((b) => b.onclick = () => { pg.tiles.splice(+b.dataset.untile, 1); touch(true); });
       const add = $('[data-addtile]', el);
       if (add) add.onchange = () => { if (add.value) { pg.tiles = [...(pg.tiles || []), add.value]; touch(true); } };
       $('[data-preview]', el).onclick = async () => { try { $('[data-prev]', el).innerHTML = previewImg(await opImage('panels_preview', { id, draft: { kind: pg.kind, title: pg.title || '', tiles: pg.tiles || [] } })); } catch (e) { fail(e); } };
-      $('[data-delpage]', el).onclick = () => { cfg.schedule = cfg.schedule.filter((e) => e.page !== pg.name); cfg.pages.splice(+el.dataset.page, 1); touch(true); };
+      if (!mirror) $('[data-delpage]', el).onclick = () => { cfg.schedule = cfg.schedule.filter((e) => e.page !== pg.name); cfg.pages.splice(+el.dataset.page, 1); touch(true); };
     });
     $$('[data-entry]').forEach((el) => {
       const e = cfg.schedule[+el.dataset.entry];
@@ -1891,7 +1895,8 @@ routes.panel = async (id) => {
         if (new Set(names).size !== names.length || names.some((n) => !/^[a-z0-9._-]{1,64}$/.test(n))) throw new Error(t('Page names: a-z, 0-9, . _ - and each only once.', 'Seitennamen: a-z, 0-9, . _ - und jeder nur einmal.'));
         const pages = Object.fromEntries(cfg.pages.map(({ name, ...pg }) => [name, { kind: pg.kind, title: pg.kind === 'board' ? pg.title || '' : '', tiles: pg.tiles || [] }]));
         const schedule = cfg.schedule.map((e) => (e.every_minutes ? { days: e.days || [], from: e.from, until: e.until, every_minutes: e.every_minutes, page: e.page } : { days: e.days || [], from: e.from, page: e.page }));
-        await op('panels_configure', { id, mode: cfg.mode, pages, schedule });
+        const mirror = { kind: cfg.mirror.kind, title: cfg.mirror.kind === 'board' ? cfg.mirror.title || '' : '', tiles: cfg.mirror.tiles || [] };
+        await op('panels_configure', { id, mode: cfg.mode, mirror, pages, schedule });
         toast(t('Saved', 'Gespeichert')); routes.panel(id);
       } catch (e) { fail(e); }
     };
