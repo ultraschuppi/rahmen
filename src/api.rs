@@ -1207,22 +1207,22 @@ pub async fn info_waste_providers() -> R {
     Ok(Json(json!({ "providers": sources::waste::list() })).into_response())
 }
 
-pub async fn info_waste_towns(Json(b): Json<WasteBody>) -> R {
-    let r = blocking(move || sources::waste::provider(&b.provider).and_then(sources::waste::towns)).await?;
+pub async fn info_waste_towns(State(st): State<Shared>, Json(b): Json<WasteBody>) -> R {
+    let r = blocking(move || sources::waste::provider(&b.provider).and_then(|p| sources::waste::towns(&st.db, p))).await?;
     r.map(|items| Json(json!({ "items": items })).into_response()).map_err(|e| bad(&e.to_string()))
 }
 
-pub async fn info_waste_streets(Json(b): Json<WasteBody>) -> R {
+pub async fn info_waste_streets(State(st): State<Shared>, Json(b): Json<WasteBody>) -> R {
     if b.town.trim().is_empty() {
         return Err(bad(&tr!("Choose the town first.", "Erst den Ort wählen.")));
     }
-    let r = blocking(move || sources::waste::provider(&b.provider).and_then(|p| sources::waste::streets(p, &b.town))).await?;
+    let r = blocking(move || sources::waste::provider(&b.provider).and_then(|p| sources::waste::streets(&st.db, p, &b.town))).await?;
     r.map(|(items, hint)| Json(json!({ "items": items, "hint": hint })).into_response()).map_err(|e| bad(&e.to_string()))
 }
 
 /// The iCal link for one address, to be added as a calendar.
-pub async fn info_waste_feed(Json(b): Json<WasteBody>) -> R {
-    let r = blocking(move || sources::waste::provider(&b.provider).and_then(|p| sources::waste::feed(p, &b.town, &b.street, &b.number))).await?;
+pub async fn info_waste_feed(State(st): State<Shared>, Json(b): Json<WasteBody>) -> R {
+    let r = blocking(move || sources::waste::provider(&b.provider).and_then(|p| sources::waste::feed(&st.db, p, &b.town, &b.street, &b.number))).await?;
     r.map(|url| Json(json!({ "url": url })).into_response()).map_err(|e| bad(&e.to_string()))
 }
 

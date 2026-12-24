@@ -1339,6 +1339,7 @@ infoPages.ski = () => {
 };
 
 // Kalender und Abfuhr
+let wasteProvider = ''; // the collection service chosen last, kept across redraws
 infoPages.kalender = () => infoPage({
   title: t('Calendars and waste collection', 'Kalender und Abfuhr'), status: (x) => x.source === 'calendar',
   intro: t('The grown-ups’ appointments from their calendars. A waste collection calendar is recognized and appears as a line like “Tomorrow: residual waste” in the weather tile, not among the appointments.', 'Die Termine der Erwachsenen aus ihren Kalendern. Ein Abfuhrkalender wird erkannt und steht als Zeile „Morgen: Restmüll“ in der Wetterkachel, nicht unter den Terminen.'),
@@ -1390,10 +1391,10 @@ infoPages.kalender = () => infoPage({
     let provs = [];
     const say = (msg, bad) => { out.textContent = msg; out.style.color = bad ? 'var(--red)' : ''; };
     const fill = (sel, items, first) => { sel.innerHTML = `<option value="">${first}</option>` + items.map((i) => `<option value="${esc(i.id)}">${esc(i.label)}</option>`).join(''); };
-    const addCal = (url) => {
+    const addCal = (url, note) => {
       if (!info.calendars.some((c) => c.url === url)) info.calendars.push({ name: t('Waste collection', 'Abfuhrtermine'), url, multiday: false, waste: true });
       ctx.redraw();
-      toast(t('Waste collection calendar added. Save at the top, then it will be fetched.', 'Abfuhrkalender eingetragen. Oben speichern, dann wird er geholt.'));
+      toast((note ? note + ' · ' : '') + t('Added. Save at the top, then it will be fetched.', 'Eingetragen. Oben speichern, dann wird er geholt.'));
     };
     const cur = () => provs.find((x) => x.id === prov.value) || {};
     // a street to choose, or none (an OpenERZ municipality with a single area)
@@ -1401,6 +1402,7 @@ infoPages.kalender = () => infoPage({
     const ready = () => { go.disabled = !town.value || (needStreet && !street.value); };
     const pick = async () => {
       const p = cur();
+      wasteProvider = p.id || '';
       $('#wlink').hidden = !!p.search; $('#wsearch').hidden = !p.search; nr.hidden = !p.number;
       street.disabled = true; go.disabled = true; hint.textContent = ''; say('');
       fill(street, [], t('Street …', 'Straße …'));
@@ -1416,14 +1418,26 @@ infoPages.kalender = () => infoPage({
       try {
         provs = (await api('/api/info/waste-providers')).providers;
         prov.innerHTML = provs.map((x) => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('');
+        if (provs.some((x) => x.id === wasteProvider)) prov.value = wasteProvider;
         pick();
       } catch (e) { say(e.message, true); }
     })();
     prov.onchange = pick;
-    $('#wadd').onclick = () => {
+    // the link is tried before it is added; webcal:// is https:// or, failing that, http://
+    $('#wadd').onclick = async () => {
       const url = $('#wurl').value.trim();
       if (!/^(https?|webcal):\/\//i.test(url)) { say(t('That is not a link (https://…)', 'Das ist kein Link (https://…)'), true); return; }
-      addCal(url.replace(/^webcal:/i, 'https:'));
+      const tries = /^webcal:/i.test(url) ? [url.replace(/^webcal:/i, 'https:'), url.replace(/^webcal:/i, 'http:')] : [url];
+      const add = $('#wadd'); add.disabled = true; say(t('Fetching …', 'Hole …'));
+      let last = '';
+      for (const u of tries) {
+        try {
+          const r = await api('/api/info/calendar-test', { method: 'POST', json: { url: u } });
+          if (r.ok) { add.disabled = false; addCal(u, r.message); return; }
+          last = r.message;
+        } catch (e) { last = e.message; }
+      }
+      add.disabled = false; say(last, true);
     };
     town.onchange = async () => {
       street.disabled = true; go.disabled = true; hint.textContent = ''; needStreet = true; fill(street, [], t('Street …', 'Straße …'));

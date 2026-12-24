@@ -14,6 +14,8 @@ use anyhow::{anyhow, bail, Result};
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use crate::db::Db;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Kind {
     /// No search: the household enters the service's iCal link.
@@ -78,32 +80,31 @@ impl Item {
 }
 
 /// The towns the provider serves.
-pub fn towns(p: &Provider) -> Result<Vec<Item>> {
+pub fn towns(db: &Db, p: &Provider) -> Result<Vec<Item>> {
     match p.kind {
         Kind::Link => Ok(vec![]),
         Kind::Athos { .. } => Ok(athos_towns(p)?.into_iter().map(Item::same).collect()),
-        Kind::OpenErz => Ok(erz_towns(&erz_regions()?, &chrono::Local::now().date_naive().to_string())),
+        Kind::OpenErz => Ok(erz_towns(&erz_regions(db)?, &chrono::Local::now().date_naive().to_string())),
     }
 }
 
 /// The streets (collection areas) of a town, and a hint what they mean. Empty when the town
 /// needs no choice.
-pub fn streets(p: &Provider, town: &str) -> Result<(Vec<Item>, Option<String>)> {
+pub fn streets(db: &Db, p: &Provider, town: &str) -> Result<(Vec<Item>, Option<String>)> {
     match p.kind {
         Kind::Link => Ok((vec![], None)),
         Kind::Athos { .. } => Ok((athos_streets(p, town)?.into_iter().map(Item::same).collect(), None)),
         Kind::OpenErz => {
-            let regions = erz_regions()?;
+            let regions = erz_regions(db)?;
             let region = regions.iter().find(|r| r["region"] == town).ok_or_else(|| anyhow!(tr!("Unknown municipality", "Unbekannte Gemeinde")))?;
             let hint = region["area_label"].as_str().map(str::to_string);
-            let v: Value = serde_json::from_str(&super::get(&format!("{OPENERZ}/parameter/areas?region={}", url_encode(town)))?)?;
-            Ok((erz_areas(&v), hint))
+            Ok((erz_areas_of(town)?, hint))
         }
     }
 }
 
 /// The iCal subscription link for one address.
-pub fn feed(p: &Provider, town: &str, street: &str, number: &str) -> Result<String> {
+pub fn feed(db: &Db, p: &Provider, town: &str, street: &str, number: &str) -> Result<String> {
     match p.kind {
         Kind::Link => bail!(tr!("Paste the service's iCal link instead.", "Hier bitte den iCal-Link des Dienstes einfügen.")),
         Kind::Athos { .. } => {
@@ -116,11 +117,15 @@ pub fn feed(p: &Provider, town: &str, street: &str, number: &str) -> Result<Stri
             if town.trim().is_empty() {
                 bail!(tr!("Choose the municipality first.", "Erst die Gemeinde wählen."));
             }
-            let (areas, _) = streets(p, town)?;
+            if !erz_regions(db)?.iter().any(|r| r["region"] == town) {
+                bail!(tr!("Unknown municipality", "Unbekannte Gemeinde"));
+            }
+            let areas = erz_areas_of(town)?;
             if !areas.is_empty() && !areas.iter().any(|a| a.id == street) {
                 bail!(tr!("Choose the collection area.", "Bitte das Sammelgebiet wählen."));
             }
-            let url = erz_feed(town, street);
+            // a municipality with a single area takes none, whatever the form sent
+            let url = erz_feed(town, if areas.is_empty() { "" } else { street });
             // the feed has to hold pickups, or the household would wait for nothing
             if !super::get(&url)?.contains("BEGIN:VEVENT") {
                 bail!(tr!("OpenERZ has no pickups for this area yet", "OpenERZ hat für dieses Gebiet noch keine Abfuhrtermine"));
@@ -132,9 +137,24 @@ pub fn feed(p: &Provider, town: &str, street: &str, number: &str) -> Result<Stri
 
 // -- OpenERZ ---------------------------------------------------------------------------------
 
-fn erz_regions() -> Result<Vec<Value>> {
-    let v: Value = serde_json::from_str(&super::get(&format!("{OPENERZ}/regions.json"))?)?;
-    v["result"].as_array().cloned().ok_or_else(|| anyhow!(tr!("The provider's answer could not be read", "Antwort des Anbieters unverständlich")))
+/// The regions with their names and hints, fetched once a day (OpenERZ is a volunteer
+/// project: a search should not cost it several downloads of the whole list).
+fn erz_regions(db: &Db) -> Result<Vec<Value>> {
+    const KEY: &str = "openerz-regions";
+    if super::stale(db, super::WEATHER, KEY, 24 * 3600, false) {
+        let got = super::get(&format!("{OPENERZ}/regions.json")).and_then(|body| {
+            let v: Value = serde_json::from_str(&body)?;
+            let list = v["result"].as_array().filter(|a| !a.is_empty()).ok_or_else(|| anyhow!(tr!("The provider's answer could not be read", "Antwort des Anbieters unverständlich")))?;
+            Ok(serde_json::to_string(list)?)
+        });
+        super::note(db, super::WEATHER, KEY, &trh!("OpenERZ municipalities", "OpenERZ-Gemeinden"), got);
+    }
+    super::parsed(db, super::WEATHER, KEY).ok_or_else(|| anyhow!(tr!("OpenERZ cannot be reached right now.", "OpenERZ ist gerade nicht erreichbar.")))
+}
+
+fn erz_areas_of(region: &str) -> Result<Vec<Item>> {
+    let v: Value = serde_json::from_str(&super::get(&format!("{OPENERZ}/parameter/areas?region={}", url_encode(region)))?)?;
+    Ok(erz_areas(&v))
 }
 
 /// The municipalities with pickups from `today` on, "Aarau (AG)", by name.
@@ -159,6 +179,7 @@ fn erz_towns(regions: &[Value], today: &str) -> Vec<Item> {
 
 fn erz_areas(v: &Value) -> Vec<Item> {
     let mut out: Vec<Item> = v["result"].as_array().map(|a| a.iter().filter_map(|x| x["area"].as_str()).map(|s| Item::same(s.to_string())).collect()).unwrap_or_default();
+    out.sort_by(|a, b| a.label.to_lowercase().cmp(&b.label.to_lowercase()).then(a.id.cmp(&b.id)));
     out.dedup();
     out
 }
@@ -363,7 +384,7 @@ mod tests {
         let towns = erz_towns(&regions, "2026-12-24");
         assert_eq!(towns.iter().map(|t| t.label.as_str()).collect::<Vec<_>>(), ["Aarau (AG)", "Aesch (ZH)", "Aesch BL", "Zürich (ZH)"]);
         assert_eq!(towns[3].id, "zurich");
-        let areas = erz_areas(&json!({"result": [{"region": "aarau", "area": "nord"}, {"region": "aarau", "area": "süd"}]}));
+        let areas = erz_areas(&json!({"result": [{"region": "aarau", "area": "süd"}, {"region": "aarau", "area": "nord"}, {"region": "aarau", "area": "süd"}]}));
         assert_eq!(areas, [Item::same("nord".into()), Item::same("süd".into())]);
         assert_eq!(erz_feed("aarau", "süd"), "https://openerz.metaodi.ch/api/calendar.ics?region=aarau&lang=de&area=s%C3%BCd");
         assert_eq!(erz_feed("chur", "Allemannweg 1 - 7"), "https://openerz.metaodi.ch/api/calendar.ics?region=chur&lang=de&area=Allemannweg%201%20-%207");
@@ -377,6 +398,10 @@ mod tests {
         assert_eq!(l[0]["search"], false);
         assert_eq!(l.iter().find(|p| p["id"] == "awb-ka").unwrap()["number"], true);
         assert_eq!(l.iter().find(|p| p["id"] == "openerz").unwrap()["number"], false);
-        assert!(feed(provider("link").unwrap(), "", "", "").is_err());
+        let dir = std::env::temp_dir().join(format!("rahmen-waste-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("rahmen.db")).unwrap();
+        assert!(feed(&db, provider("link").unwrap(), "", "", "").is_err());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
