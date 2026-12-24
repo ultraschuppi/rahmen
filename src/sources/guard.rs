@@ -22,8 +22,9 @@ pub enum Reach {
     Loopback,
 }
 
-/// Names that only mean something in a home network.
-const HOME_SUFFIXES: [&str; 7] = [".local", ".lan", ".home", ".home.arpa", ".internal", ".fritz.box", ".ts.net"];
+/// Names that only mean something in a home network. Not `.ts.net`: anybody can serve the
+/// internet under a name of their own tailnet (Funnel). `.fritz.box` rests on AVM holding it.
+const HOME_SUFFIXES: [&str; 6] = [".local", ".lan", ".home", ".home.arpa", ".internal", ".fritz.box"];
 
 /// The host of an address without brackets, port or user.
 fn bare_host(url: &str) -> String {
@@ -88,6 +89,10 @@ fn class6(ip: Ipv6Addr) -> Reach {
     if s[..6] == [0; 6] || s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
         return class4(Ipv4Addr::new((s[6] >> 8) as u8, s[6] as u8, (s[7] >> 8) as u8, s[7] as u8));
     }
+    // Teredo hides its IPv4, a local NAT64 prefix leads into the network it serves
+    if (s[0], s[1]) == (0x2001, 0) || s[..3] == [0x64, 0xff9b, 1] {
+        return Reach::Home;
+    }
     if s[0] == 0x2002 {
         return class4(Ipv4Addr::new((s[1] >> 8) as u8, s[1] as u8, (s[2] >> 8) as u8, s[2] as u8));
     }
@@ -96,6 +101,35 @@ fn class6(ip: Ipv6Addr) -> Reach {
         || (s[0] & 0xffc0) == 0xfec0 // site-local (old)
         || (s[0] & 0xff00) == 0xff00; // multicast
     if home { Reach::Home } else { Reach::Public }
+}
+
+/// The server's own global IPv6 address: the one it would send from. No packet goes out.
+fn own_v6() -> Option<Ipv6Addr> {
+    let s = std::net::UdpSocket::bind("[::]:0").ok()?;
+    s.connect("[2001:4860:4860::8888]:53").ok()?;
+    match s.local_addr().ok()?.ip() {
+        IpAddr::V6(v6) if class6(v6) == Reach::Public => Some(v6),
+        _ => None,
+    }
+}
+
+/// Like `class`, and with IPv6 every device at home has a global address in the household's
+/// prefix: the server's own /56 (what a Fritz!Box gets from the provider) counts as home, the
+/// server's own address as itself.
+fn class_here(ip: IpAddr) -> Reach {
+    match (class(ip), ip) {
+        (Reach::Public, IpAddr::V6(v6)) => match own_v6() {
+            Some(me) if me == v6 => Reach::Loopback,
+            Some(me) if same_56(me, v6) => Reach::Home,
+            _ => Reach::Public,
+        },
+        (c, _) => c,
+    }
+}
+
+fn same_56(a: Ipv6Addr, b: Ipv6Addr) -> bool {
+    let (a, b) = (a.octets(), b.octets());
+    a[..7] == b[..7]
 }
 
 type Lookup = fn(&str) -> std::io::Result<Vec<SocketAddr>>;
@@ -136,8 +170,11 @@ impl Resolver for Guard {
                 }
             }
         };
+        // a hop may narrow the reach, never widen it: a home address that sends on to a public
+        // name gets public reach for that name
+        let reach = self.reach.min(reach_of(&uri.to_string()));
         let mut out = self.empty();
-        for a in found.iter().filter(|a| (self.class)(a.ip()) <= self.reach) {
+        for a in found.iter().filter(|a| (self.class)(a.ip()) <= reach) {
             let _ = out.try_push(*a);
         }
         if out.is_empty() {
@@ -145,7 +182,7 @@ impl Resolver for Guard {
                 return Err(ureq::Error::HostNotFound);
             }
             let host = uri.host().unwrap_or_default().to_string();
-            let msg = match self.reach {
+            let msg = match reach {
                 Reach::Public => tr!(
                     "{host} leads into the home network, which an internet address may not do. For a device at home, enter its IP address or its .local or .fritz.box name.",
                     "{host} führt ins Heimnetz, was eine Internetadresse nicht darf. Für ein Gerät zu Hause seine IP-Adresse oder seinen .local- oder .fritz.box-Namen eintragen."
@@ -161,12 +198,12 @@ impl Resolver for Guard {
 /// The agent for one address as entered: like `sources::agent`, without a proxy (the resolver
 /// would check the proxy instead of the target) and with the guard.
 pub fn agent_for(url: &str, redirects: u32) -> ureq::Agent {
-    with_guard(Guard { reach: reach_of(url), lookup: None, class }, redirects, 25)
+    with_guard(Guard { reach: reach_of(url), lookup: None, class: class_here }, redirects, 25)
 }
 
 /// The agent for an address from outside: public addresses only, whatever its name.
 pub fn agent_public(redirects: u32, timeout_s: u64) -> ureq::Agent {
-    with_guard(Guard { reach: Reach::Public, lookup: None, class }, redirects, timeout_s)
+    with_guard(Guard { reach: Reach::Public, lookup: None, class: class_here }, redirects, timeout_s)
 }
 
 fn with_guard(guard: Guard, redirects: u32, timeout_s: u64) -> ureq::Agent {
@@ -224,6 +261,8 @@ mod tests {
             ("::127.0.0.1", Reach::Loopback),
             ("64:ff9b::a00:1", Reach::Home),
             ("2002:c0a8:0101::1", Reach::Home),
+            ("2001:0:4136:e378::1", Reach::Home),
+            ("64:ff9b:1::a00:1", Reach::Home),
         ] {
             assert_eq!(class(ip(a)), r, "{a}");
         }
@@ -237,7 +276,7 @@ mod tests {
             ("http://nas:5000/cal.ics", Reach::Home),
             ("http://nas.fritz.box/cal.ics", Reach::Home),
             ("http://Cam.Local./snap.jpg", Reach::Home),
-            ("http://heimat.example.ts.net/x", Reach::Home),
+            ("http://cal.someone.ts.net/x", Reach::Public),
             ("http://192.168.1.50:8080/snap.jpg", Reach::Home),
             ("http://[fd00::5]:80/snap.jpg", Reach::Home),
             ("http://user:pw@192.168.1.50/snap.jpg", Reach::Home),
@@ -314,6 +353,24 @@ mod tests {
         let port = serve(format!("HTTP/1.1 302 Found\r\nLocation: http://other.example.com:{target}/x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
         let url = format!("http://calendar.example.com:{port}/x.ics");
         assert_eq!(get(Guard { reach: Reach::Public, lookup: Some(to_loopback), class: test_class }, &url).unwrap(), "ok");
+    }
+
+    #[test]
+    fn a_home_address_cannot_hand_on_to_a_public_name_that_points_home() {
+        let target = serve(ok_answer());
+        let port = serve(format!("HTTP/1.1 302 Found\r\nLocation: http://evil.example.com:{target}/x\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"));
+        // 127.0.0.1 stands for a device at home here
+        let class_home = |a: IpAddr| if a == ip("127.0.0.1") { Reach::Home } else { class(a) };
+        let url = format!("http://nas.fritz.box:{port}/cal.ics");
+        let e = get(Guard { reach: reach_of(&url), lookup: Some(to_loopback), class: class_home }, &url).unwrap_err();
+        assert!(e.contains("evil.example.com"), "{e}");
+    }
+
+    #[test]
+    fn the_households_ipv6_prefix_is_home() {
+        let me: Ipv6Addr = "2a02:8070:1234:5600::10".parse().unwrap();
+        assert!(same_56(me, "2a02:8070:1234:56ff::1".parse().unwrap()));
+        assert!(!same_56(me, "2a02:8070:1234:5700::1".parse().unwrap()));
     }
 
     #[test]

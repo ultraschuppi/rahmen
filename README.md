@@ -282,6 +282,13 @@ Public and school holidays come from [OpenHolidays](https://www.openholidaysapi.
 35 countries with their regions; Settings › Times). Without a connection, Germany falls back to its
 built-in public holidays.
 
+**Addresses at home.** rahmen fetches what you enter (calendars, webcams, the WebUntis server) so
+that an internet address can never lead it into your home network, not even by a redirect. A
+calendar on a NAS or a camera at home works when you enter it by its IP address or a home name
+(`nas`, `nas.local`, `nas.fritz.box`); with IPv6, addresses in the server's own prefix count as
+home. A home device under an internet name (`cloud.example.org`, `*.myfritz.net`, a `.ts.net`
+name) is treated as on the internet and refused if it resolves into the home network.
+
 The picture is prepared in the morning, in the afternoon (homework, tomorrow's timetable and
 appointments) and in the evening from 20:00 (tomorrow), at the wake times you set.
 
@@ -397,4 +404,5 @@ einfügen.
 Webcams: unter **Bilder › ＋ Webcam** die Adresse des Standbilds einer Kamera eintragen (nur Kameras,
 deren Betreiber das erlaubt). Sie kommt dran, wenn keine Bilder da sind, an Urlaubstagen oder im
 Wechsel mit den Fotos, wird kurz vor dem Aufwachen des Rahmens geholt und bei Dunkelheit oder
-Ausfall durch ein Foto ersetzt.
+Ausfall durch ein Foto ersetzt. Geräte zu Hause (NAS-Kalender, Kamera) per IP-Adresse oder
+Heimnamen eintragen (`nas.local`, `nas.fritz.box`): Internetnamen dürfen nicht ins Heimnetz führen.
