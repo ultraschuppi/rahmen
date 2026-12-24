@@ -14,6 +14,7 @@ mod device;
 mod holidays;
 mod library;
 mod net;
+mod panels;
 mod render;
 mod sched;
 mod settings;

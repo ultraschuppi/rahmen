@@ -63,6 +63,15 @@ reported level as days left, bottom right.
 - The frame fetches `/install/sssp_config.xml` on every start; four failures show „Cannot reach
   Tesserae“. A missed wake-up is reported 20 minutes after `next_wake`.
 
+## Small panels (`src/panels.rs`)
+
+A device whose `kind` is listed there (so far `seeed_e1002`, 800×480, tafel firmware) pairs like
+the frame but uses only `discover` and `frame`: the frame request carries its telemetry as query
+and answers with the raw picture and `X-Sleep-Seconds`. It follows the one schedule and gets the
+slot's photo without information (`Sched::ensure_small_render`, files `<key>-e1002.bin`). The
+pages' `panel` in `/api/state` stays the large frame; `panels` lists all. Battery shown in the
+picture and its history are the large frame's only.
+
 ## Web app (`web/app.js`)
 
 Tabs: Now, Schedule, Pictures, Info, Settings. Info and Settings are overviews with one row per

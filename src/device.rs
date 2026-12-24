@@ -8,9 +8,11 @@
 //!   POST /api/v1/device/{id}/log        a log line
 //!   GET  /renders/{file}.png            the frame itself (no token)
 //!   GET  /install/{file}                sssp_config.xml + .wgt for the panel's Custom source
+//! A small panel (see `panels.rs`) uses discover and frame only, and gets its picture as the
+//! frame request's body.
 //! Everything about time lives here: the app sleeps until wake_at, measured on server_time.
 
-use axum::extract::{ConnectInfo, Path, State};
+use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -21,10 +23,11 @@ use std::net::SocketAddr;
 
 use crate::db::{now, Device};
 use crate::library;
+use crate::panels::{self, Small};
 use crate::sched::Sched;
 use crate::{AppState, Shared};
 
-const KINDS: [&str; 2] = ["samsung_em32dx", "circuitpython_generic"];
+const KINDS: [&str; 3] = ["samsung_em32dx", "circuitpython_generic", panels::E1002.kind];
 
 fn err(code: StatusCode, msg: &str) -> Response {
     (code, Json(json!({ "error": msg }))).into_response()
@@ -54,7 +57,8 @@ fn upsert(st: &AppState, body: &Value, ip: &str) -> Result<Device, Response> {
     let t = now();
     let _ = st.db.conn().execute(
         "INSERT INTO devices(device_id, mac, name, kind, fw_version, first_seen, last_seen, ip) VALUES(?,?,?,?,?,?,?,?) \
-         ON CONFLICT(device_id) DO UPDATE SET mac=excluded.mac, kind=excluded.kind, \
+         ON CONFLICT(device_id) DO UPDATE SET mac=excluded.mac, \
+         kind=CASE WHEN devices.approved=1 THEN devices.kind ELSE excluded.kind END, \
          fw_version=excluded.fw_version, last_seen=excluded.last_seen, ip=excluded.ip, name=COALESCE(devices.name, excluded.name)",
         params![id, s(body, "mac"), s(body, "name"), s(body, "kind"), s(body, "fw_version"), t, t, ip],
     );
@@ -155,10 +159,16 @@ pub async fn frame(
     State(st): State<Shared>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     Path(id): Path<String>,
+    Query(q): Query<std::collections::HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(r) = auth(&st, &id, &headers, &addr.ip().to_string()) {
-        return r;
+    let d = match auth(&st, &id, &headers, &addr.ip().to_string()) {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
+    if let Some(panel) = panels::small(d.kind.as_deref()) {
+        let q = SmallQuery { battery_mv: q.get("battery_mv").and_then(|v| v.parse().ok()), fw: q.get("fw").cloned() };
+        return small_frame(st, d, panel, q, headers).await;
     }
     let st2 = st.clone();
     let res = tokio::task::spawn_blocking(move || -> anyhow::Result<Option<String>> {
@@ -196,6 +206,64 @@ pub async fn frame(
         "panel_w": 2560, "panel_h": 1440, "native_w": 2560, "native_h": 1440,
     });
     ([("etag", etag)], Json(body)).into_response()
+}
+
+/// What a small panel tells with its frame request, in place of a status call.
+/// Read leniently: a value the panel garbles must not cost it its picture.
+#[derive(Default)]
+pub struct SmallQuery {
+    battery_mv: Option<f64>,
+    fw: Option<String>,
+}
+
+/// One request does it all for a small panel: telemetry in, picture and sleep time out.
+async fn small_frame(st: Shared, d: Device, panel: &'static Small, q: SmallQuery, headers: HeaderMap) -> Response {
+    let id = d.device_id.clone();
+    let st2 = st.clone();
+    let res = tokio::task::spawn_blocking(move || -> anyhow::Result<(i64, Option<(String, Vec<u8>)>)> {
+        let t = now();
+        let sc = Sched::new(&st2.db);
+        let wake_at = sc.next_wake(t);
+        if let Some(mv) = q.battery_mv.filter(|mv| (2000.0..6000.0).contains(mv)) {
+            st2.db.conn().execute("INSERT INTO telemetry(device_id, at, battery_pct) VALUES(?,?,?)", params![d.device_id, t, panel.battery_pct(mv)])?;
+        }
+        let fw: Option<String> = q.fw.map(|f| f.chars().take(80).collect());
+        st2.db.conn().execute("UPDATE devices SET next_wake=?, fw_version=COALESCE(?, fw_version) WHERE device_id=?", params![wake_at, fw, d.device_id])?;
+        let Some(slot) = sc.frame_slot(t) else { return Ok((wake_at, None)) };
+        let Some(photo) = sc.photo_for(&slot, true).map(|p| sc.fresh_webcam(&st2.paths, &slot, p)) else { return Ok((wake_at, None)) };
+        let key = sc.ensure_small_render(&st2.paths, &photo, panel)?;
+        let frame = std::fs::read(st2.paths.renders.join(format!("{key}.bin")))?;
+        sc.mark_served(&slot, &photo);
+        Ok((wake_at, Some((key, frame))))
+    })
+    .await;
+    let (wake_at, picture) = match res {
+        Ok(Ok(r)) => r,
+        // on battery: say when to try again, and note a failure that repeats only once
+        failed => {
+            let why = match failed {
+                Ok(Err(e)) => e.to_string(),
+                _ => "panic".to_string(),
+            };
+            static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+            let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+            if *last != why {
+                st.db.event("error", &trh!("Panel picture failed: {why}", "Panelbild fehlgeschlagen: {why}"), Some(&id));
+                *last = why;
+            }
+            return (StatusCode::INTERNAL_SERVER_ERROR, [("x-sleep-seconds", "1800")], "render failed").into_response();
+        }
+    };
+    // a little late rather than early: its clock is coarse, and early would find the old picture
+    let sleep = ((wake_at - now()).max(60) + 20).to_string();
+    let Some((key, frame)) = picture else {
+        return (StatusCode::NO_CONTENT, [("x-sleep-seconds", sleep)]).into_response();
+    };
+    let etag = format!("\"{key}\"");
+    if headers.get("if-none-match").and_then(|v| v.to_str().ok()).unwrap_or("").replace("W/", "") == etag {
+        return (StatusCode::NOT_MODIFIED, [("etag", etag), ("x-sleep-seconds", sleep)]).into_response();
+    }
+    ([("etag", etag), ("x-sleep-seconds", sleep), ("content-type", "application/octet-stream".into())], frame).into_response()
 }
 
 pub async fn status(
@@ -290,5 +358,75 @@ pub async fn install(State(st): State<Shared>, Path(name): Path<String>, headers
         }
         (n, Some(p)) if n == format!("{}.wgt", p.package_id) => file(&st.paths.install.join(&p.file), "application/widget"),
         _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// A small panel over HTTP: connect, fetch its picture, find it unchanged.
+#[cfg(test)]
+mod small_panel {
+    use super::*;
+    use crate::{app, AppState};
+    use axum::body::Body;
+    use axum::http::Request;
+    use http_body_util::BodyExt;
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    async fn call(st: &Shared, method: &str, path: &str, headers: &[(&str, &str)], body: Value) -> (u16, HeaderMap, Vec<u8>) {
+        let mut r = Request::builder().method(method).uri(path).header("host", "192.168.1.10:8765").header("content-type", "application/json");
+        for (k, v) in headers {
+            r = r.header(*k, *v);
+        }
+        let mut req = r.body(Body::from(if body.is_null() { String::new() } else { body.to_string() })).unwrap();
+        req.extensions_mut().insert(ConnectInfo("192.168.1.50:40000".parse::<SocketAddr>().unwrap()));
+        let resp = app(st.clone()).oneshot(req).await.unwrap();
+        let (status, headers) = (resp.status().as_u16(), resp.headers().clone());
+        (status, headers, resp.into_body().collect().await.unwrap().to_bytes().to_vec())
+    }
+
+    #[tokio::test]
+    async fn connects_and_gets_its_frame() {
+        let dir = std::env::temp_dir().join(format!("rahmen-small-{}", rand::random::<u64>()));
+        let paths = library::Paths::new(&dir).unwrap();
+        let db = crate::db::Db::open(&dir.join("rahmen.db")).unwrap();
+        let st: Shared = Arc::new(AppState { db, paths, port: 8765, auth: Default::default() });
+        let hello = json!({ "device_id": "e1002_ddeeff", "mac": "aa:bb:cc:dd:ee:ff", "kind": "seeed_e1002", "fw_version": "0.1.0-b1" });
+
+        // waits until someone connects it in the web app
+        let (code, _, body) = call(&st, "POST", "/api/v1/device/discover", &[], hello.clone()).await;
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!((code, v["registered"].as_bool()), (200, Some(false)));
+        assert_eq!(call(&st, "GET", "/api/v1/device/e1002_ddeeff/frame", &[("authorization", "Bearer guess")], Value::Null).await.0, 401);
+        st.db.conn().execute("UPDATE devices SET approved=1 WHERE device_id='e1002_ddeeff'", []).unwrap();
+        let (_, _, body) = call(&st, "POST", "/api/v1/device/discover", &[], hello).await;
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        let bearer = format!("Bearer {}", v["device_token"].as_str().unwrap());
+        let auth = [("authorization", bearer.as_str())];
+
+        // no photo yet: nothing to paint, but it learns when to ask again
+        let (code, h, _) = call(&st, "GET", "/api/v1/device/e1002_ddeeff/frame?battery_mv=3750&fw=0.1.0-b2", &auth, Value::Null).await;
+        assert_eq!(code, 204);
+        assert!(h["x-sleep-seconds"].to_str().unwrap().parse::<i64>().unwrap() >= 80);
+        let d = st.db.device("e1002_ddeeff").unwrap();
+        assert_eq!(d.fw_version.as_deref(), Some("0.1.0-b2"));
+        assert!(d.next_wake.is_some());
+        let pct: f64 = st.db.conn().query_row("SELECT battery_pct FROM telemetry WHERE device_id='e1002_ddeeff'", [], |r| r.get(0)).unwrap();
+        assert_eq!(pct, 50.0);
+        // … and that battery is not the frame's, which the information column shows
+        assert!(crate::sources::last_battery(&st.db, &Sched::new(&st.db).s).is_none());
+
+        // with a photo: the frame itself, in the panel's size
+        let mut jpg = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_fn(1600, 900, |x, y| image::Rgb([(x / 7) as u8, (y / 4) as u8, 120])).write_to(&mut jpg, image::ImageFormat::Jpeg).unwrap();
+        library::add_bytes(&st.db, &st.paths, jpg.get_ref(), "test.jpg", "upload", None).unwrap();
+        let (code, h, body) = call(&st, "GET", "/api/v1/device/e1002_ddeeff/frame", &auth, Value::Null).await;
+        assert_eq!((code, body.len()), (200, 800 * 480 / 2));
+        assert!(body.iter().all(|b| [b >> 4, b & 15].iter().all(|c| [0, 1, 2, 3, 5, 6].contains(c))));
+        let etag = h["etag"].to_str().unwrap().to_string();
+        let again = [auth[0], ("if-none-match", etag.as_str())];
+        let (code, h, body) = call(&st, "GET", "/api/v1/device/e1002_ddeeff/frame", &again, Value::Null).await;
+        assert_eq!((code, body.len()), (304, 0));
+        assert!(h.contains_key("x-sleep-seconds"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

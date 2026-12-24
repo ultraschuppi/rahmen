@@ -123,7 +123,7 @@ pub async fn state(State(st): State<Shared>) -> R {
             slot_json(&sc, &st2, &s, p.as_ref())
         });
         let devices = st2.db.devices();
-        let panel = devices.iter().filter(|d| d.approved).max_by_key(|d| d.last_seen.unwrap_or(0)).map(|d| {
+        let panel_json = |d: &crate::db::Device| {
             let tel: Option<(Option<f64>, Option<i64>, i64)> = st2
                 .db
                 .conn()
@@ -138,8 +138,17 @@ pub async fn state(State(st): State<Shared>) -> R {
                 "battery": tel.and_then(|t| t.0), "charging": tel.and_then(|t| t.1).map(|c| c != 0),
                 "reported_at": tel.map(|t| t.2),
                 "missed_wake": d.missed_wake(t),
+                "model": crate::panels::small(d.kind.as_deref()).map(|s| s.name),
             })
-        });
+        };
+        // "panel" is the frame the pages talk about: the large one where there is one.
+        // A small panel shows the same slots; "panels" lists them all.
+        let approved: Vec<_> = devices.iter().filter(|d| d.approved).collect();
+        let large = |d: &&crate::db::Device| crate::panels::small(d.kind.as_deref()).is_none();
+        let main = approved.iter().copied().filter(large).max_by_key(|d| d.last_seen.unwrap_or(0));
+        let main = main.or_else(|| approved.iter().copied().max_by_key(|d| d.last_seen.unwrap_or(0)));
+        let panel = main.map(panel_json);
+        let panels: Vec<Value> = approved.iter().copied().map(panel_json).collect();
         let pending: Vec<_> = devices.iter().filter(|d| !d.approved && d.last_seen.unwrap_or(0) > t - 2 * 86400).collect();
         let count = |w: &str| -> i64 {
             st2.db.conn().query_row(&format!("SELECT COUNT(*) FROM photos WHERE {w}"), [], |r| r.get(0)).unwrap_or(0)
@@ -150,7 +159,7 @@ pub async fn state(State(st): State<Shared>) -> R {
         json!({
             "now": t,
             "current": cur, "next": next,
-            "panel": panel, "pending": pending,
+            "panel": panel, "panels": panels, "pending": pending,
             "photos": { "pool": count("enabled=1 AND deleted_at IS NULL"), "all": count("deleted_at IS NULL"), "trash": count("deleted_at IS NOT NULL") },
             "paused": sc.s.schedule.paused,
             "portrait": sc.s.display.portrait(),
@@ -824,6 +833,8 @@ pub async fn panel_action(State(st): State<Shared>, Path((id, action)): Path<(St
         }
         "forget" => {
             st.db.conn().execute("DELETE FROM devices WHERE device_id=?", [&id])?;
+            // its battery readings go too: without the device row nobody knows whose they were
+            st.db.conn().execute("DELETE FROM telemetry WHERE device_id=?", [&id])?;
             st.db.event("info", &trh!("Frame {id} removed", "Rahmen {id} entfernt"), Some(&id));
         }
         "rename" => {
@@ -882,7 +893,12 @@ pub async fn log(State(st): State<Shared>) -> R {
 pub async fn battery_history(State(st): State<Shared>) -> R {
     let rows: Vec<(i64, f64)> = {
         let c = st.db.conn();
-        let mut s = c.prepare("SELECT at, battery_pct FROM telemetry WHERE battery_pct IS NOT NULL AND at > ? ORDER BY at")?;
+        // the frame's battery; a small panel's would zigzag through it
+        let mut s = c.prepare(&format!(
+            "SELECT at, battery_pct FROM telemetry WHERE battery_pct IS NOT NULL AND at > ? \
+             AND device_id NOT IN (SELECT device_id FROM devices WHERE kind IN ({})) ORDER BY at",
+            crate::panels::kinds_sql()
+        ))?;
         let it = s.query_map([now() - 60 * 86400], |r| Ok((r.get(0)?, r.get(1)?)))?;
         it.flatten().collect()
     };

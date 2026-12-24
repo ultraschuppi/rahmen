@@ -17,6 +17,7 @@ use crate::db::{now, Crop, Db, Photo, SlotRow};
 use crate::info;
 use crate::holidays;
 use crate::library::Paths;
+use crate::panels::{self, Small};
 use crate::render;
 use crate::settings::{Settings, Slot};
 use crate::sources;
@@ -448,6 +449,32 @@ impl<'a> Sched<'a> {
         Ok(key)
     }
 
+    /// Renders the photo for a small panel if that wasn't done yet; returns its key
+    /// (`<key>.bin` holds the frame, `<key>.sim.jpg` a preview).
+    pub fn ensure_small_render(&self, paths: &Paths, p: &Photo, panel: &Small) -> Result<String> {
+        let key = format!("{}-{}", self.render_key(p), panel.key);
+        let bin = paths.renders.join(format!("{key}.bin"));
+        if bin.exists() {
+            return Ok(key);
+        }
+        let _g = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if bin.exists() {
+            return Ok(key);
+        }
+        let (frame, sim) = panel.render(&paths.original(p), p.crop_for(false), p.fit_for(false), &self.s.display, &self.s.tone)?;
+        let tmp = paths.renders.join(format!("{key}.part"));
+        std::fs::write(paths.renders.join(format!("{key}.sim.jpg")), sim)?;
+        std::fs::write(&tmp, frame)?;
+        std::fs::rename(tmp, bin)?;
+        Ok(key)
+    }
+
+    /// The small panels this household has connected.
+    fn small_panels(&self) -> Vec<&'static Small> {
+        let devices = self.db.devices();
+        panels::ALL.iter().copied().filter(|s| devices.iter().any(|d| d.approved && d.kind.as_deref() == Some(s.kind))).collect()
+    }
+
     pub fn ensure_test_pattern(&self, paths: &Paths) -> Result<String> {
         let key = format!("test-{}-{}", self.s.display.mount, self.s.render_hash());
         if !paths.renders.join(format!("{key}.png")).exists() {
@@ -465,7 +492,7 @@ impl<'a> Sched<'a> {
     /// A webcam chosen for a slot is fetched shortly before the slot wakes the frame. When
     /// that fails or the picture is too dark, the slot gets a photo instead (unless the
     /// webcam is pinned there, or nothing else is there).
-    fn fresh_webcam(&self, paths: &Paths, slot: &SlotAt, p: Photo) -> Photo {
+    pub(crate) fn fresh_webcam(&self, paths: &Paths, slot: &SlotAt, p: Photo) -> Photo {
         let Some(cam) = &p.webcam else { return p };
         let row = self.db.slot(&slot.key);
         if row.as_ref().is_some_and(|r| r.served_at.is_some()) || !webcam::due(cam, slot.ts - self.early_s(), now()) {
@@ -503,11 +530,18 @@ impl<'a> Sched<'a> {
     /// Background job: choose and render the current and the next slot's photos.
     pub fn prepare_ahead(&self, paths: &Paths) {
         let t = now();
+        let small = self.small_panels();
         for slot in [self.frame_slot(t), self.next_slot(t)].into_iter().flatten() {
             if let Some(p) = self.photo_for(&slot, true).map(|p| self.fresh_webcam(paths, &slot, p)) {
                 if let Err(e) = self.ensure_slot_render(paths, &slot, &p) {
                     let id = p.id;
                     self.db.event("error", &trh!("Picture {id} could not be prepared: {e}", "Bild {id} ließ sich nicht vorbereiten: {e}"), None);
+                }
+                for panel in &small {
+                    if let Err(e) = self.ensure_small_render(paths, &p, panel) {
+                        let (id, name) = (p.id, panel.name);
+                        self.db.event("error", &trh!("Picture {id} could not be prepared for the {name}: {e}", "Bild {id} ließ sich für den {name} nicht vorbereiten: {e}"), None);
+                    }
                 }
             }
         }
@@ -520,6 +554,7 @@ impl<'a> Sched<'a> {
             let _ = s;
             if let Some(p) = p {
                 keep.insert(self.render_key(&p));
+                keep.extend(panels::ALL.iter().map(|s| format!("{}-{}", self.render_key(&p), s.key)));
                 keep.insert(self.slot_render_key(s, &p));
             }
         }
