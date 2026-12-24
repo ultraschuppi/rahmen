@@ -101,7 +101,7 @@ pub const ALL: &[Op] = &[
     },
     Op {
         name: "tiles_list",
-        about: "Lists the tiles you can see with their current content, including the server's own (rahmen.weather, rahmen.today, rahmen.tomorrow). With trash=true: the deleted ones, which can be restored for 30 days.",
+        about: "Lists the tiles you can see with their current content: your own, and with scope 'all' every tile including the server's own (rahmen.weather, rahmen.today, rahmen.tomorrow). With trash=true: the deleted ones, which can be restored for 30 days.",
         needs: Needs::Any,
         reads: true,
         args: schema!(r#""trash": {"type": "boolean"}"#, "[]"),
@@ -255,13 +255,13 @@ fn shown(t: &tiles::Tile) -> Value {
 fn tiles_list(st: &Shared, a: &Actor, v: &Map<String, Value>) -> Res {
     let trash = v.get("trash").and_then(Value::as_bool).unwrap_or(false);
     let all = if trash { tiles::list(&st.db, true) } else { tiles::all(&Sched::new(&st.db)) };
-    let list: Vec<Value> = all.iter().filter(|t| a.may_read(&t.key)).map(shown).collect();
+    let list: Vec<Value> = all.iter().filter(|t| a.may_read(&t.key, t.owner.as_deref())).map(shown).collect();
     Ok(Out::Json(json!({ "tiles": list })))
 }
 
 fn stored(st: &Shared, a: &Actor, key: &str) -> Result<tiles::Tile, OpErr> {
     let t = if key.starts_with(tiles::BUILT_IN) { tiles::all(&Sched::new(&st.db)).into_iter().find(|t| t.key == key) } else { tiles::get(&st.db, key).filter(|t| t.deleted_at.is_none()) };
-    t.filter(|t| a.may_read(&t.key)).ok_or_else(|| missing(format!("there is no tile '{key}'")))
+    t.filter(|t| a.may_read(&t.key, t.owner.as_deref())).ok_or_else(|| missing(format!("there is no tile '{key}'")))
 }
 
 fn tiles_get(st: &Shared, a: &Actor, v: &Map<String, Value>) -> Res {
@@ -277,7 +277,14 @@ fn input(v: &Map<String, Value>) -> Result<Input, OpErr> {
 fn tiles_set(st: &Shared, a: &Actor, v: &Map<String, Value>) -> Res {
     let key = text(v, "key")?;
     let input = input(v)?;
-    let old = tiles::get(&st.db, key).filter(|t| t.deleted_at.is_none());
+    let row = tiles::get(&st.db, key);
+    // a key in the trash still belongs to whoever made it: setting it again would take it over
+    if let (Some(t), false) = (row.as_ref().filter(|t| t.deleted_at.is_some()), a.all()) {
+        if t.owner.as_deref() != a.owner() {
+            return Err(forbidden("this key belongs to a deleted tile of someone else"));
+        }
+    }
+    let old = row.filter(|t| t.deleted_at.is_none());
     a.may_write(key, old.is_some(), old.as_ref().and_then(|t| t.owner.as_deref())).map_err(forbidden)?;
     if let (None, Some(owner)) = (&old, a.owner()) {
         if tiles::count_owned(&st.db, owner) >= tokens::MAX_TILES {
@@ -310,10 +317,11 @@ fn tiles_preview(st: &Shared, a: &Actor, v: &Map<String, Value>) -> Res {
     let sc = Sched::new(&st.db);
     let key = v.get("key").and_then(Value::as_str).unwrap_or("draft");
     let tile = if v.keys().any(|k| k != "key") {
-        if !a.may_read(key) {
-            return Err(forbidden("outside this token's prefix"));
-        }
         let old = tiles::get(&st.db, key).filter(|t| t.deleted_at.is_none());
+        // a draft builds on what is stored: only on what this caller may see
+        if old.as_ref().is_some_and(|t| !a.may_read(key, t.owner.as_deref())) {
+            return Err(forbidden("this tile belongs to someone else"));
+        }
         tiles::draft(old.as_ref(), key, &input(v)?, sc.tz).map_err(bad)?
     } else {
         stored(st, a, text(v, "key")?)?
@@ -669,9 +677,35 @@ mod through_the_router {
         assert_eq!(call(&st, "PUT", "/api/tiles/work.open", &values, json!({ "value": 1 })).await.0, 403);
         assert_eq!(call(&st, "DELETE", "/api/tiles/work.open", &values, Value::Null).await.0, 403);
 
-        // only a token for everything gets to the rest of the API, and none to access
+        // nobody reads what is not theirs, least of all the household's appointments
+        call(&st, "PUT", "/api/tiles/work.agent", &agent, json!({ "kind": "text", "text": "x" })).await;
+        assert_eq!(call(&st, "GET", "/api/tiles/work.agent", &laptop, Value::Null).await.0, 404);
+        assert_eq!(call(&st, "GET", "/api/tiles/rahmen.today", &laptop, Value::Null).await.0, 404);
+        let (_, v) = call(&st, "GET", "/api/tiles", &laptop, Value::Null).await;
+        assert!(v["tiles"].as_array().unwrap().iter().all(|t| t["owner"] == "laptop"), "{v}");
+        // a deleted tile's key is not free for the taking
+        call(&st, "DELETE", "/api/tiles/work.agent", &agent, Value::Null).await;
+        assert_eq!(call(&st, "PUT", "/api/tiles/work.agent", &laptop, json!({ "kind": "text", "text": "mine now" })).await.0, 403);
+
+        // a token for everything reads a little more, and that is all: no settings (calendar
+        // links, stored passwords), no installing, updating or pairing
         assert_eq!(call(&st, "GET", "/api/state", &laptop, Value::Null).await.0, 403);
         assert_eq!(call(&st, "GET", "/api/state", &agent, Value::Null).await.0, 200);
+        for (method, path) in [
+            ("GET", "/api/settings"),
+            ("PUT", "/api/settings"),
+            ("POST", "/api/info/untis-test"),
+            ("POST", "/api/info/calendar-test"),
+            ("POST", "/api/update"),
+            ("POST", "/api/package"),
+            ("POST", "/api/frame-app/certificate"),
+            ("POST", "/api/pairing-code"),
+            ("POST", "/api/panels/x/approve"),
+            ("POST", "/api/photos"),
+            ("DELETE", "/api/photos/1"),
+        ] {
+            assert_eq!(call(&st, method, path, &agent, json!({})).await.0, 403, "{method} {path}");
+        }
         assert_eq!(call(&st, "POST", "/api/op/panels_list", &laptop, Value::Null).await.0, 403);
         assert_eq!(call(&st, "POST", "/api/op/panels_list", &agent, Value::Null).await.0, 200);
         assert_eq!(call(&st, "GET", "/api/auth/access", &agent, Value::Null).await.0, 403);
@@ -795,10 +829,13 @@ mod through_the_router {
         let html = page(body);
         assert!(code == 200 && html.contains("Assistant") && html.contains("localhost:5555"));
         let id = html.split("name=\"id\" value=\"").nth(1).unwrap().split('"').next().unwrap().to_string();
-        let form = [("cookie", cookie.as_str()), ("content-type", "application/x-www-form-urlencoded")];
-        // the answer needs the session too
-        let (code, _, _) = send(&st, "POST", "/oauth/authorize", &form[1..], format!("id={id}&decision=allow&scope=all")).await;
-        assert_eq!(code, 400);
+        assert!(!html.contains("checked"), "nothing is preselected");
+        let form = [("content-type", "application/x-www-form-urlencoded"), ("origin", "http://192.168.1.10:8765"), ("cookie", cookie.as_str())];
+        // the answer needs the session, this server's own page as sender, and a choice
+        assert_eq!(send(&st, "POST", "/oauth/authorize", &form[..2], format!("id={id}&decision=allow&scope=all")).await.0, 400);
+        let foreign = [form[0], ("origin", "https://evil.example"), form[2]];
+        assert_eq!(send(&st, "POST", "/oauth/authorize", &foreign, format!("id={id}&decision=allow&scope=all")).await.0, 400);
+        assert_eq!(send(&st, "POST", "/oauth/authorize", &[form[0], form[2]], format!("id={id}&decision=allow&scope=all")).await.0, 400);
         let (code, h, _) = send(&st, "POST", "/oauth/authorize", &form, format!("id={id}&decision=allow&scope=tiles&prefix=work.")).await;
         let to = h["location"].to_str().unwrap().to_string();
         assert!(code == 303 && to.starts_with("http://localhost:5555/callback?iss=http%3A%2F%2F192.168.1.10%3A8765&code=") && to.ends_with("&state=xyz"), "{code} {to}");

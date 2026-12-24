@@ -43,6 +43,7 @@ const PENDING_SECS: i64 = 900;
 /// oldest go first when there are too many: registering is open to everyone who reaches the page.
 const CLIENT_IDLE_DAYS: i64 = 30;
 const MAX_CLIENTS: i64 = 200;
+const REGISTRATIONS_PER_HOUR: u32 = 60;
 
 struct Client {
     id: String,
@@ -176,6 +177,18 @@ fn clean(s: &str, max: usize) -> String {
 /// `POST /oauth/register` (RFC 7591): an application introduces itself. No secret is given out:
 /// applications are public clients and prove themselves with PKCE.
 pub async fn register(State(st): State<Shared>, body: axum::body::Bytes) -> Response {
+    {
+        static SEEN: Mutex<(i64, u32)> = Mutex::new((0, 0));
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        let hour = now() / 3600;
+        if seen.0 != hour {
+            *seen = (hour, 0);
+        }
+        seen.1 += 1;
+        if seen.1 > REGISTRATIONS_PER_HOUR {
+            return oauth_error(StatusCode::TOO_MANY_REQUESTS, "temporarily_unavailable", "too many registrations, try again in an hour");
+        }
+    }
     let Ok(v) = serde_json::from_slice::<Value>(&body[..body.len().min(tokens::MAX_BODY)]) else {
         return oauth_error(StatusCode::BAD_REQUEST, "invalid_client_metadata", "not JSON");
     };
@@ -223,17 +236,17 @@ fn client(st: &Shared, id: &str, fetch: bool) -> Result<Client, String> {
     // a document somewhere on the internet, never something in the home network
     let public = host.contains('.') && !host.contains(':') && !host.contains('@') && host.parse::<std::net::IpAddr>().is_err() && !host.ends_with(".local") && !host.ends_with(".box") && !host.ends_with(".lan");
     if !public || !id[8 + host.len()..].starts_with('/') || id.len() > 300 {
-        return Err("unknown client_id".into());
+        return Err(tr!("rahmen does not know this application. Please start again in the application.", "rahmen kennt diese Anwendung nicht. Bitte in der Anwendung neu beginnen."));
     }
     if !fetch {
-        return Err("this application has to be asked for again".into());
+        return Err(tr!("Please start again in the application.", "Bitte in der Anwendung neu beginnen."));
     }
     let agent: ureq::Agent = ureq::config::Config::builder().timeout_global(Some(std::time::Duration::from_secs(8))).max_redirects(0).user_agent(concat!("rahmen/", env!("CARGO_PKG_VERSION"))).build().new_agent();
-    let mut resp = agent.get(id).call().map_err(|e| format!("client metadata document: {e}"))?;
-    let text = resp.body_mut().with_config().limit(64 * 1024).read_to_string().map_err(|e| format!("client metadata document: {e}"))?;
-    let v: Value = serde_json::from_str(&text).map_err(|_| "client metadata document is not JSON".to_string())?;
+    let mut resp = agent.get(id).call().map_err(|e| tr!("The application’s description could not be loaded: {e}", "Die Beschreibung der Anwendung ließ sich nicht laden: {e}"))?;
+    let text = resp.body_mut().with_config().limit(64 * 1024).read_to_string().map_err(|e| tr!("The application’s description could not be loaded: {e}", "Die Beschreibung der Anwendung ließ sich nicht laden: {e}"))?;
+    let v: Value = serde_json::from_str(&text).map_err(|_| tr!("The application’s description is not valid.", "Die Beschreibung der Anwendung ist nicht gültig."))?;
     if v["client_id"].as_str() != Some(id) {
-        return Err("client metadata document names another client_id".into());
+        return Err(tr!("The application’s description belongs to another application.", "Die Beschreibung der Anwendung gehört zu einer anderen Anwendung."));
     }
     let uris: Vec<String> = v["redirect_uris"].as_array().map(|a| a.iter().filter_map(|u| u.as_str().map(str::to_string)).filter(|u| redirect_ok(u)).take(10).collect()).unwrap_or_default();
     let name = Some(clean(v["client_name"].as_str().unwrap_or_default(), 40)).filter(|n| !n.is_empty()).unwrap_or_else(|| host.to_string());
@@ -290,10 +303,11 @@ pub async fn authorize(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<
     }
     // from here the person is signed in: only now is a client metadata document fetched
     let (st2, id2) = (st.clone(), client_id.to_string());
-    let client = match tokio::task::spawn_blocking(move || client(&st2, &id2, true)).await {
+    let lang = crate::i18n::lang();
+    let client = match tokio::task::spawn_blocking(move || crate::i18n::scope_sync(lang, || client(&st2, &id2, true))).await {
         Ok(Ok(c)) => c,
         Ok(Err(e)) => return refuse(&e),
-        Err(_) => return refuse("internal error"),
+        Err(_) => return refuse(&tr!("Something went wrong. Please try again.", "Etwas ist schiefgegangen. Bitte noch einmal versuchen.")),
     };
     // a wrong address is never redirected to: the answer would go to somebody else
     if !redirect_ok(redirect_uri) || !client.redirect_uris.iter().any(|r| redirect_matches(r, redirect_uri)) {
@@ -314,7 +328,7 @@ pub async fn authorize(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<
         }
     }
     // what it asks for at most; the person may give less
-    let asked = get("scope").map(|s| s.split_whitespace().filter_map(Scope::parse).max().unwrap_or(Scope::Values)).unwrap_or(Scope::All);
+    let asked = get("scope").and_then(|s| s.split_whitespace().filter_map(Scope::parse).max()).unwrap_or(Scope::Values);
     let id = tokens::random("");
     let grant = Grant {
         client_id: client.id.clone(),
@@ -333,7 +347,8 @@ pub async fn authorize(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<
         if scope > asked {
             return String::new();
         }
-        format!(r#"<label><input type="radio" name="scope" value="{}"{}> {}<small>{}</small></label>"#, scope.name(), if scope == asked { " checked" } else { "" }, esc(&title), esc(&about))
+        // nothing is ticked: how far an application reaches is the person's decision, not a default
+        format!(r#"<label><input type="radio" name="scope" value="{}" required> {}<small>{}</small></label>"#, scope.name(), esc(&title), esc(&about))
     };
     let (who, to) = (esc(&client.name), esc(to));
     let body = format!(
@@ -347,8 +362,11 @@ pub async fn authorize(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<
         tiles = option(Scope::Tiles, tr!("Create and manage tiles", "Kacheln anlegen und verwalten"), tr!("Create, change and delete tiles of its own.", "Eigene Kacheln anlegen, ändern und löschen.")),
         all = option(
             Scope::All,
-            tr!("Everything", "Alles"),
-            tr!("All tiles, the panels' pages and schedules, pictures and settings. Not: password, passkeys, tokens.", "Alle Kacheln, Seiten und Zeitpläne der Panels, Bilder und Einstellungen. Nicht: Passwort, Passkeys, Tokens."),
+            tr!("All tiles and the panels", "Alle Kacheln und die Panels"),
+            tr!(
+                "Read and change every tile, set the pages and schedules of the small panels, see what the frame shows and your pictures. Not: settings, sources, uploading or deleting pictures, password, passkeys, tokens.",
+                "Alle Kacheln lesen und ändern, Seiten und Zeitpläne der kleinen Panels festlegen, sehen, was der Rahmen zeigt, und eure Bilder ansehen. Nicht: Einstellungen, Quellen, Bilder hochladen oder löschen, Passwort, Passkeys, Tokens."
+            ),
         ),
         prefix_title = tr!("Only tiles whose name starts with (optional)", "Nur Kacheln, deren Name so beginnt (optional)"),
         prefix_about = tr!("Keeps it to one area, e.g. work.", "Hält sie in einem Bereich, z. B. work."),
@@ -364,10 +382,10 @@ pub async fn decide(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<Soc
     if !auth::signed_in(&st, addr, &h) {
         return refuse(&tr!("Please sign in.", "Bitte anmelden."));
     }
-    // only this server's own page may send the answer
+    // only this server's own page may send the answer (browsers name the page on every form)
     let issuer = base(addr, &h);
-    if h.get(header::ORIGIN).and_then(|v| v.to_str().ok()).is_some_and(|o| o != issuer) {
-        return refuse("wrong origin");
+    if h.get(header::ORIGIN).and_then(|v| v.to_str().ok()) != Some(issuer.as_str()) {
+        return refuse(&tr!("This answer did not come from rahmen’s own page.", "Diese Antwort kam nicht von der Seite von rahmen."));
     }
     let Some(mut g) = f.get("id").and_then(|id| mem().pending.remove(id)) else {
         return refuse(&tr!("This request has expired. Please start again in the application.", "Diese Anfrage ist abgelaufen. Bitte in der Anwendung neu beginnen."));
@@ -376,7 +394,10 @@ pub async fn decide(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<Soc
         return back(&g.redirect_uri, &issuer, g.state.as_deref(), &[("error", "access_denied")]);
     }
     // never more than was asked for
-    g.scope = f.get("scope").and_then(|s| Scope::parse(s)).unwrap_or(Scope::Values).min(g.scope);
+    let Some(chosen) = f.get("scope").and_then(|s| Scope::parse(s)) else {
+        return refuse(&tr!("Please choose how far the application may reach.", "Bitte wählen, wie weit die Anwendung reichen darf."));
+    };
+    g.scope = chosen.min(g.scope);
     g.prefix = f.get("prefix").map(|p| p.trim().to_ascii_lowercase()).unwrap_or_default();
     if !tokens::valid_prefix(&g.prefix) {
         return refuse(&tr!("The prefix may contain a-z, 0-9, '.', '_' and '-'.", "Der Anfang darf a-z, 0-9, '.', '_' und '-' enthalten."));

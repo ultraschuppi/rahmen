@@ -128,9 +128,13 @@ impl Actor {
             Actor::Token(t) => key.starts_with(&t.prefix),
         }
     }
-    /// May see this tile: everything in its prefix.
-    pub fn may_read(&self, key: &str) -> bool {
-        self.in_prefix(key)
+    /// May see this tile: a token for everything all in its prefix; any other only its own,
+    /// so not the household's appointments (`rahmen.*`) or somebody else's numbers.
+    pub fn may_read(&self, key: &str, owner: Option<&str>) -> bool {
+        match self {
+            Actor::Person => true,
+            Actor::Token(t) => self.in_prefix(key) && (t.scope == Scope::All || owner == Some(t.name.as_str())),
+        }
     }
     /// May fill or change this tile. `owner` is the tile's, `None` for a tile that does not exist.
     pub fn may_write(&self, key: &str, exists: bool, owner: Option<&str>) -> Result<(), String> {
@@ -176,32 +180,39 @@ pub fn valid_prefix(p: &str) -> bool {
 pub fn create(db: &Db, name: &str, scope: Scope, prefix: &str) -> Result<(Token, String), String> {
     let name = clean_name(name);
     if name.is_empty() {
-        return Err("a token needs a name".into());
+        return Err(tr!("A token needs a name.", "Ein Token braucht einen Namen."));
     }
     if !valid_prefix(prefix) {
-        return Err("prefix: up to 40 of a-z, 0-9, '.', '_', '-'".into());
-    }
-    let taken: bool = db.conn().prepare("SELECT 1 FROM tokens WHERE name=? AND revoked_at IS NULL").and_then(|mut s| s.exists([&name])).unwrap_or(false);
-    if taken {
-        return Err(format!("there is a token named '{name}' already"));
+        return Err(tr!("Prefix: up to 40 of a-z, 0-9, '.', '_', '-'.", "Anfang: bis zu 40 Zeichen aus a-z, 0-9, '.', '_', '-'."));
     }
     let secret = random("rt_");
-    db.conn()
-        .execute("INSERT INTO tokens(name, hash, scope, prefix, created_at) VALUES(?,?,?,?,?)", params![name, hash(&secret), scope.name(), prefix, now()])
-        .map_err(|e| e.to_string())?;
-    let id = db.conn().last_insert_rowid();
+    let id = {
+        // one guard for all three: the id read back is this insert's
+        let c = db.conn();
+        let taken: bool = c.prepare("SELECT 1 FROM tokens WHERE name=? AND revoked_at IS NULL").and_then(|mut s| s.exists([&name])).unwrap_or(false);
+        if taken {
+            return Err(tr!("There is a token named “{name}” already.", "Ein Token namens „{name}“ gibt es schon."));
+        }
+        c.execute("INSERT INTO tokens(name, hash, scope, prefix, created_at) VALUES(?,?,?,?,?)", params![name, hash(&secret), scope.name(), prefix, now()]).map_err(|e| e.to_string())?;
+        c.last_insert_rowid()
+    };
     Ok((get(db, id).ok_or("token was not stored")?, secret))
 }
 
 /// A token for an application that went through the OAuth flow: (access secret, refresh secret).
+/// Tiles belong to a token by its name, and an application picks its own: it gets a name no
+/// token ever had ("Assistant", "Assistant 2", …), so it cannot step into another one's tiles.
 pub fn create_oauth(db: &Db, name: &str, scope: Scope, prefix: &str, client_id: &str, lifetime: i64) -> Result<(String, String), String> {
     let (access, refresh) = (random("ro_"), random("rr_"));
-    db.conn()
-        .execute(
-            "INSERT INTO tokens(name, hash, scope, prefix, created_at, expires_at, refresh_hash, client_id) VALUES(?,?,?,?,?,?,?,?)",
-            params![clean_name(name), hash(&access), scope.name(), prefix, now(), now() + lifetime, hash(&refresh), client_id],
-        )
-        .map_err(|e| e.to_string())?;
+    let base = Some(clean_name(name)).filter(|n| !n.is_empty()).unwrap_or_else(|| "MCP client".into());
+    let c = db.conn();
+    let used = |n: &str| c.prepare("SELECT 1 FROM tokens WHERE name=?").and_then(|mut s| s.exists([n])).unwrap_or(true);
+    let name = std::iter::once(base.clone()).chain((2..10_000).map(|i| format!("{base} {i}"))).find(|n| !used(n)).ok_or("no free name")?;
+    c.execute(
+        "INSERT INTO tokens(name, hash, scope, prefix, created_at, expires_at, refresh_hash, client_id) VALUES(?,?,?,?,?,?,?,?)",
+        params![name, hash(&access), scope.name(), prefix, now(), now() + lifetime, hash(&refresh), client_id],
+    )
+    .map_err(|e| e.to_string())?;
     Ok((access, refresh))
 }
 
@@ -317,6 +328,7 @@ mod tests {
         });
         let values = token(Scope::Values, "work.");
         assert!(values.may_write("work.a", true, Some("laptop")).is_ok());
+        assert!(values.may_read("work.a", Some("laptop")) && !values.may_read("work.b", Some("other")) && !values.may_read("rahmen.today", None));
         assert!(values.may_write("work.a", false, None).is_err(), "values cannot create");
         assert!(values.may_write("work.a", true, Some("other")).is_err());
         assert!(values.may_write("home.a", true, Some("laptop")).is_err(), "outside its prefix");
@@ -326,12 +338,17 @@ mod tests {
         assert!(tiles.may_write("x", true, None).is_err(), "a tile made in the web app is not its own");
         let all = token(Scope::All, "");
         assert!(all.may_write("x", true, Some("other")).is_ok() && all.all() && !all.is_person());
+        assert!(all.may_read("rahmen.today", None));
     }
 
     #[test]
     fn oauth_tokens_expire_and_renew() {
         let db = db();
+        // an application cannot take the name, and with it the tiles, of another token
+        let (taken, _) = create(&db, "Assistant", Scope::Tiles, "").unwrap();
+        revoke(&db, taken.id);
         let (access, refresh) = create_oauth(&db, "Assistant", Scope::All, "", "client-1", 3600).unwrap();
+        assert_eq!(check(&db, &access).unwrap().name, "Assistant 2");
         assert!(check(&db, &access).is_some());
         assert!(refresh_oauth(&db, &refresh, "other-client", 3600).is_none());
         let (_, access2, refresh2) = refresh_oauth(&db, &refresh, "client-1", 3600).unwrap();

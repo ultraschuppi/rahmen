@@ -261,9 +261,24 @@ fn bearer(h: &HeaderMap) -> Option<&str> {
     v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer ")).map(str::trim)
 }
 
+/// What a token reaches: the operations, the tiles and `/mcp`; with scope `all` also a short
+/// list of routes that only read and carry no secrets. Never the rest of the web app's API:
+/// settings hold calendar links and can make the server use stored passwords, and installing
+/// the frame app, updating the server or pairing a device are a person's business.
+fn token_may(scope: crate::tokens::Scope, method: &axum::http::Method, path: &str) -> bool {
+    if path == "/api/op" || path.starts_with("/api/op/") || path == "/api/tiles" || path.starts_with("/api/tiles/") || path == "/mcp" {
+        return true;
+    }
+    if scope != crate::tokens::Scope::All || method != axum::http::Method::GET {
+        return false;
+    }
+    const READ: [&str; 5] = ["/api/state", "/api/programme", "/api/photos", "/api/log", "/api/battery"];
+    let picture = path.strip_prefix("/photos/").and_then(|r| r.split_once('/')).is_some_and(|(id, what)| id.parse::<i64>().is_ok() && ["thumb", "image", "preview"].contains(&what));
+    READ.contains(&path) || picture || path.strip_prefix("/previews/").is_some_and(|n| !n.contains('/'))
+}
+
 /// A request with an access token (`tokens.rs`), from home or from outside: scripts and agents
-/// often run elsewhere. A token never reaches the routes that manage access, and one that is
-/// not for everything only reaches the operations, the tiles and `/mcp`.
+/// often run elsewhere.
 async fn with_token(st: &Shared, addr: SocketAddr, secret: &str, mut req: Request, next: Next) -> Response {
     let path = req.uri().path().to_string();
     let Some(t) = crate::tokens::check(&st.db, secret) else {
@@ -278,12 +293,8 @@ async fn with_token(st: &Shared, addr: SocketAddr, secret: &str, mut req: Reques
     if !crate::tokens::within_rate(t.id) {
         return err(StatusCode::TOO_MANY_REQUESTS, "too many calls with this token in this hour");
     }
-    let narrow = path.starts_with("/api/op") || path.starts_with("/api/tiles") || path == "/mcp";
-    if path.starts_with("/api/auth") {
-        return err(StatusCode::FORBIDDEN, "access is managed signed in to the web app, not with a token");
-    }
-    if t.scope != crate::tokens::Scope::All && !narrow {
-        return err(StatusCode::FORBIDDEN, "this needs a token with scope 'all'");
+    if !token_may(t.scope, req.method(), &path) {
+        return err(StatusCode::FORBIDDEN, "tokens reach the operations (/api/op), the tiles and /mcp; this is done signed in to the web app");
     }
     req.extensions_mut().insert(crate::tokens::Actor::Token(t));
     next.run(req).await

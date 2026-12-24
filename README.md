@@ -179,9 +179,11 @@ schedule** you switch it to *Its own pages*:
 
 That something else needs an **access token** (Settings › Access › Scripts and assistants). A
 token is shown once, can be revoked, and reaches as far as you say: `values` updates tiles of its
-own, `tiles` also creates and deletes them, `all` does everything you can do in the web app
-except managing access (password, passkeys, tokens). A prefix such as `work.` keeps it to one
-area. Tokens also work from outside the house, so a work laptop can report in.
+own, `tiles` also creates and deletes them, `all` reaches every tile and the pages and schedules
+of the small panels, and may look at what the frame shows and at your pictures. No token gets
+to the settings and sources (they hold calendar links and passwords), uploads or deletes
+pictures, installs or updates anything, or manages access. Below `all` a token sees only the
+tiles it made itself, so not your appointments. A prefix such as `work.` keeps it to one area. Tokens also work from outside the house, so a work laptop can report in.
 
 ```sh
 # from anywhere, e.g. a cron job on the work laptop
@@ -203,7 +205,8 @@ Everything a script can do is an **operation** with one name, reachable three wa
 The operations: `tiles_kinds`, `tiles_list`, `tiles_get`, `tiles_set`, `tiles_delete`,
 `tiles_restore`, `tiles_preview`, `panels_list`, `panels_get`, `panels_configure`,
 `panels_preview`. The two previews answer with a picture, so an assistant can look at what it
-made. A token with scope `all` may also use the web app's other routes (pictures, settings).
+made. A token with scope `all` may also read `/api/state`, `/api/programme`, `/api/photos`,
+`/api/log`, `/api/battery` and the pictures themselves; nothing else of the web app's API.
 
 An assistant that speaks **MCP** connects in one of two ways: with a token in the
 `Authorization` header, or by signing in itself. For the second it only needs the address; rahmen

@@ -93,54 +93,55 @@ impl PanelConfig {
     /// Checks everything and tidies what is harmless (case of days, spaces).
     pub fn validate(&mut self) -> Result<(), String> {
         if !["mirror", "own"].contains(&self.mode.as_str()) {
-            return Err("mode: mirror or own".into());
+            return Err(tr!("Mode: mirror or own.", "Modus: mirror oder own."));
         }
         if self.pages.len() > MAX_PAGES || self.schedule.len() > MAX_ENTRIES {
-            return Err(format!("at most {MAX_PAGES} pages and {MAX_ENTRIES} schedule entries"));
+            return Err(tr!("At most {MAX_PAGES} pages and {MAX_ENTRIES} times.", "Höchstens {MAX_PAGES} Seiten und {MAX_ENTRIES} Zeiten."));
         }
         for (name, page) in &mut self.pages {
             if !tiles::valid_key(name) {
-                return Err(format!("page name '{name}': 1 to 64 of a-z, 0-9, '.', '_', '-'"));
+                return Err(tr!("Page name “{name}”: 1 to 64 of a-z, 0-9, '.', '_', '-'.", "Seitenname „{name}“: 1 bis 64 Zeichen aus a-z, 0-9, '.', '_', '-'."));
             }
             let max = match page.kind.as_str() {
                 "board" => board::MAX_BOARD,
                 "photo" => board::MAX_STRIP,
-                other => return Err(format!("page '{name}': kind '{other}' is not photo or board")),
+                other => return Err(tr!("Page “{name}”: kind “{other}” is neither photo nor board.", "Seite „{name}“: Art „{other}“ ist weder photo noch board.")),
             };
             if page.tiles.len() > max {
-                return Err(format!("page '{name}': a {} takes at most {max} tiles", page.kind));
+                return Err(tr!("Page “{name}” takes at most {max} tiles.", "Seite „{name}“ fasst höchstens {max} Kacheln."));
             }
             if let Some(bad) = page.tiles.iter().find(|k| !tiles::valid_key(k)) {
-                return Err(format!("page '{name}': '{bad}' is not a tile key"));
+                return Err(tr!("Page “{name}”: “{bad}” is not the name of a tile.", "Seite „{name}“: „{bad}“ ist kein Kachelname."));
             }
             page.title = page.title.trim().chars().take(40).collect();
         }
         for (i, e) in self.schedule.iter_mut().enumerate() {
             let n = i + 1;
             if !self.pages.contains_key(&e.page) {
-                return Err(format!("schedule entry {n}: there is no page '{}'", e.page));
+                let page = &e.page;
+                return Err(tr!("Time {n}: there is no page “{page}”.", "Zeit {n}: Es gibt keine Seite „{page}“."));
             }
             e.days = e.days.iter().map(|d| d.trim().to_lowercase().chars().take(3).collect()).collect();
             if let Some(bad) = e.days.iter().find(|d| !DAYS.contains(&d.as_str())) {
-                return Err(format!("schedule entry {n}: '{bad}' is not a day (mon … sun)"));
+                return Err(tr!("Time {n}: “{bad}” is not a day (mon … sun).", "Zeit {n}: „{bad}“ ist kein Tag (mon … sun)."));
             }
-            let from = seconds(&e.from).ok_or(format!("schedule entry {n}: from must be HH:MM"))?;
+            let from = seconds(&e.from).ok_or_else(|| tr!("Time {n}: the time must be HH:MM.", "Zeit {n}: Die Uhrzeit muss HH:MM sein."))?;
             match (e.every_minutes, &e.until) {
                 (None, None) => {}
                 (Some(every), Some(until)) => {
                     if every < MIN_EVERY {
-                        return Err(format!("schedule entry {n}: every_minutes must be at least {MIN_EVERY}"));
+                        return Err(tr!("Time {n}: at least {MIN_EVERY} minutes between two looks.", "Zeit {n}: mindestens {MIN_EVERY} Minuten zwischen zweimal Nachsehen."));
                     }
-                    let until = seconds(until).ok_or(format!("schedule entry {n}: until must be HH:MM"))?;
+                    let until = seconds(until).ok_or_else(|| tr!("Time {n}: “until” must be HH:MM.", "Zeit {n}: „bis“ muss HH:MM sein."))?;
                     if until < from {
-                        return Err(format!("schedule entry {n}: until is before from"));
+                        return Err(tr!("Time {n}: it ends before it starts.", "Zeit {n}: Das Ende liegt vor dem Anfang."));
                     }
                 }
-                _ => return Err(format!("schedule entry {n}: every_minutes and until go together")),
+                _ => return Err(tr!("Time {n}: “every … minutes” and “until” go together.", "Zeit {n}: „alle … Minuten“ und „bis“ gehören zusammen.")),
             }
         }
         if self.mode == "own" && self.schedule.is_empty() {
-            return Err("mode own needs at least one schedule entry".into());
+            return Err(tr!("Its own pages need at least one time in the schedule.", "Eigene Seiten brauchen mindestens eine Zeit im Zeitplan."));
         }
         Ok(())
     }

@@ -125,6 +125,9 @@ macro_rules! asset {
     };
 }
 
+/// Largest body the routes for scripts, agents and OAuth take.
+const SMALL_BODY: usize = 64 * 1024;
+
 pub fn app(state: Shared) -> Router {
     let device = Router::new()
         .route("/api/v1/device/discover", post(device::discover))
@@ -189,11 +192,16 @@ pub fn app(state: Shared) -> Router {
         .route("/share", post(api::share))
         // the web app's view of the prepared frames (the panel itself uses /renders, LAN only)
         .route("/previews/{name}", get(device::renders))
-        .route("/api/op", get(ops::index))
-        .route("/api/op/{name}", post(ops::http))
-        .route("/api/tiles", get(ops::tile_list))
-        .route("/api/tiles/{key}", get(ops::tile_get).put(ops::tile_put).delete(ops::tile_delete))
-        .route("/mcp", post(ops::mcp).get(ops::mcp_get))
+        .merge(
+            // what scripts and agents send is small: not the 200 MB that picture uploads may have
+            Router::new()
+                .route("/api/op", get(ops::index))
+                .route("/api/op/{name}", post(ops::http))
+                .route("/api/tiles", get(ops::tile_list))
+                .route("/api/tiles/{key}", get(ops::tile_get).put(ops::tile_put).delete(ops::tile_delete))
+                .route("/mcp", post(ops::mcp).get(ops::mcp_get))
+                .layer(DefaultBodyLimit::max(SMALL_BODY)),
+        )
         .route("/api/auth/code", post(auth::new_code))
         .route("/api/auth/access", get(auth::access))
         .route("/api/auth/passkeys/{id}", axum::routing::delete(auth::passkey_delete))
@@ -209,9 +217,13 @@ pub fn app(state: Shared) -> Router {
         .route("/.well-known/oauth-protected-resource", get(oauth::resource_metadata).options(oauth::preflight))
         .route("/.well-known/oauth-protected-resource/mcp", get(oauth::resource_metadata).options(oauth::preflight))
         .route("/.well-known/oauth-authorization-server", get(oauth::server_metadata).options(oauth::preflight))
-        .route("/oauth/register", post(oauth::register).options(oauth::preflight))
-        .route("/oauth/authorize", get(oauth::authorize).post(oauth::decide))
-        .route("/oauth/token", post(oauth::token).options(oauth::preflight))
+        .merge(
+            Router::new()
+                .route("/oauth/register", post(oauth::register).options(oauth::preflight))
+                .route("/oauth/authorize", get(oauth::authorize).post(oauth::decide))
+                .route("/oauth/token", post(oauth::token).options(oauth::preflight))
+                .layer(DefaultBodyLimit::max(SMALL_BODY)),
+        )
         .route("/api/auth/setup", post(auth::setup))
         .route("/api/auth/login", post(auth::login))
         .route("/api/auth/logout", post(auth::logout))

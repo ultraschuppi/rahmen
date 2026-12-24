@@ -196,7 +196,7 @@ fn short(s: &str, max: usize) -> String {
 
 /// Builds the new content from the delivery and what the tile held before.
 fn merge(old: Option<&Tile>, i: &Input, today: &str) -> Result<Body, String> {
-    let kind = i.kind.as_deref().or(old.map(|t| t.body.kind())).ok_or("kind is needed for a new tile: number, list, status or text")?;
+    let kind = i.kind.as_deref().or(old.map(|t| t.body.kind())).ok_or_else(|| tr!("A new tile needs its kind: number, list, status or text.", "Eine neue Kachel braucht ihre Art: number, list, status oder text."))?;
     // only what belongs to the same kind carries over
     let old = old.map(|t| (&t.body, t.day.as_str())).filter(|(b, _)| b.kind() == kind);
     match kind {
@@ -205,9 +205,9 @@ fn merge(old: Option<&Tile>, i: &Input, today: &str) -> Result<Body, String> {
                 Some((Body::Number { unit, good, history, .. }, day)) => (unit.clone(), *good, history.clone(), day),
                 _ => (String::new(), Good::None, vec![], ""),
             };
-            let value = i.value.or_else(|| i.history.as_ref().and_then(|h| h.last().copied())).ok_or("a number needs value (or history)")?;
+            let value = i.value.or_else(|| i.history.as_ref().and_then(|h| h.last().copied())).ok_or_else(|| tr!("A number needs a value.", "Eine Zahl braucht einen Wert."))?;
             if !value.is_finite() || i.history.iter().flatten().any(|v| !v.is_finite()) {
-                return Err("numbers must be finite".into());
+                return Err(tr!("Numbers must be finite.", "Zahlen müssen endlich sein."));
             }
             let mut history = match &i.history {
                 Some(h) => {
@@ -231,7 +231,7 @@ fn merge(old: Option<&Tile>, i: &Input, today: &str) -> Result<Body, String> {
             Ok(Body::Number { value, unit: i.unit.as_deref().map(|u| short(u, 8)).unwrap_or(o_unit), good: i.good.unwrap_or(o_good), history })
         }
         "list" => {
-            let lines = i.lines.as_ref().ok_or("a list needs lines")?;
+            let lines = i.lines.as_ref().ok_or_else(|| tr!("A list needs lines.", "Eine Liste braucht Zeilen."))?;
             Ok(Body::List { lines: lines.iter().map(|l| short(l, MAX_TEXT)).filter(|l| !l.is_empty()).take(MAX_LINES).collect() })
         }
         "status" => {
@@ -239,11 +239,11 @@ fn merge(old: Option<&Tile>, i: &Input, today: &str) -> Result<Body, String> {
                 Some((Body::Status { text, .. }, _)) => text.clone(),
                 _ => String::new(),
             };
-            let state = i.state.ok_or("a status needs state: ok, warning or problem")?;
+            let state = i.state.ok_or_else(|| tr!("A status needs its state: ok, warning or problem.", "Ein Status braucht seinen Zustand: ok, warning oder problem."))?;
             Ok(Body::Status { state, text: i.text.as_deref().map(|t| short(t, MAX_TEXT)).unwrap_or(o_text) })
         }
-        "text" => Ok(Body::Text { text: short(i.text.as_deref().ok_or("a text needs text")?, MAX_TEXT) }),
-        other => Err(format!("unknown kind '{other}': number, list, status or text")),
+        "text" => Ok(Body::Text { text: short(i.text.as_deref().ok_or_else(|| tr!("A text tile needs its text.", "Eine Textkachel braucht ihren Text."))?, MAX_TEXT) }),
+        other => Err(tr!("Unknown kind “{other}”: number, list, status or text.", "Unbekannte Art „{other}“: number, list, status oder text.")),
     }
 }
 
@@ -276,10 +276,10 @@ pub fn count_owned(db: &Db, owner: &str) -> i64 {
 /// Creates or updates a tile. `owner` is noted when the tile is new.
 pub fn set(db: &Db, key: &str, input: &Input, owner: Option<&str>, tz: chrono_tz::Tz) -> Result<Tile, String> {
     if !valid_key(key) {
-        return Err("key: 1 to 64 of a-z, 0-9, '.', '_', '-'".into());
+        return Err(tr!("Name: 1 to 64 of a-z, 0-9, '.', '_', '-'.", "Name: 1 bis 64 Zeichen aus a-z, 0-9, '.', '_', '-'."));
     }
     if key.starts_with(BUILT_IN) {
-        return Err("keys starting with 'rahmen.' are the server's own".into());
+        return Err(tr!("Names starting with “rahmen.” are the server’s own.", "Namen, die mit „rahmen.“ beginnen, gehören dem Server."));
     }
     let t = now();
     let today = tz.timestamp_opt(t, 0).single().map(|d| d.date_naive().to_string()).unwrap_or_default();

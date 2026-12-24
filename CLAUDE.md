@@ -84,13 +84,16 @@ in `panel_slots`. The large frame is not configured there; its settings format i
   text). One vocabulary for every sender; add a kind there and in `board.rs`, never free layouts.
   `rahmen.*` are built from the sources and not stored.
 - `src/tokens.rs`: access tokens with scope `values` < `tiles` < `all` and an optional key
-  prefix; `Actor` (person or token) is set by `auth::require`. A token never reaches
-  `/api/auth/*` or the `tokens_*` operations: access is managed by signed-in persons only.
-  Narrow tokens only reach `/api/op`, `/api/tiles` and `/mcp`; tokens work from outside the LAN.
+  prefix; `Actor` (person or token) is set by `auth::require`. Tokens reach an allowlist
+  (`auth::token_may`): `/api/op`, `/api/tiles`, `/mcp`, and with `all` a few routes that only
+  read and carry no secrets. Never settings (calendar links, stored passwords), installing,
+  updating, pairing or access; a new route is closed to tokens until it is listed there.
+  Tokens work from outside the LAN. Tiles belong to a token by its name; below `all` a token
+  reads only its own.
 - `src/ops.rs`: every operation is defined once in `ops::ALL` and is then reachable as
   `POST /api/op/<name>`, as an MCP tool at `/mcp` and as `rahmen api <name>` (`src/cli.rs`, runs
   before the database is opened). New abilities for scripts and agents go there, not into new
-  routes. Error texts of operations are English only (they are read by programs).
+  routes. Texts a person may see in the web app are `tr!` pairs; permission errors are English.
 - `src/oauth.rs`: the authorization server for MCP clients (metadata, registration, consent
   page, token endpoint). What it issues are rows of `tokens` with an expiry and a refresh token.
 
