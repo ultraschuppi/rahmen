@@ -8,24 +8,27 @@ family's day beside them: the weather, the children's timetables from WebUntis w
 and homework, the appointments from your calendars, the rubbish collection and the countdown to the
 next holiday. Everything stays at home; you set it up and run it from your phone.
 
-![The frame on a school day: photo with the info column (weather, timetables, homework, calendar)](docs/frame-info-column.jpg)
-
-*Example data, simulated in the six ink colours. On days with nothing to show, the whole photo with a
-small weather box:*
-
-![The photo with the weather box in the corner](docs/frame-weather-overlay.jpg)
-
 ## Frames it runs
 
 | Device | Panel | Support |
 |---|---|---|
 | Samsung EM32DX | 32″ colour (E Ink Spectra 6), 2560×1440, mains | tested daily |
 | Seeed reTerminal E1002 | 7.3″ colour (Spectra 6), 800×480, battery | tested |
-| 7.5″ black and white (reTerminal E1001 and other UC8179 boards) | 800×480 | planned ([#31](https://github.com/ultraschuppi/rahmen/issues/31)) |
+| Any display that loads a picture from a web address: ESPHome, a Raspberry Pi with a Pimoroni Inky Impression (7.3″ or 13.3″), photo frame firmware | 800×480 or 1600×1200, six colours or black and white | via [picture address](docs/picture-address.md) |
+| 7.5″ black and white with rahmen's firmware (reTerminal E1001 and other UC8179 boards) | 800×480, battery | planned ([#31](https://github.com/ultraschuppi/rahmen/issues/31)) |
 
 *Tested daily*: hangs at the maintainer's home. *Tested*: run by the maintainer, not every
-day. *Confirmed*: reported working by others. Another frame you would like to see, or one you can
-test? [Open an issue](https://github.com/ultraschuppi/rahmen/issues).
+day. *Confirmed*: reported working by others. *Via picture address*: rahmen serves a finished
+picture at an address on your network; the display's own software fetches and shows it, and is
+not tested by us. Another frame you would like to see, or one you can test?
+[Open an issue](https://github.com/ultraschuppi/rahmen/issues).
+
+![The frame on a school day: photo with the info column (weather, timetables, homework, calendar)](docs/frame-info-column.jpg)
+
+*Example data, simulated in the six ink colours. On days with nothing to show, the whole photo with a
+small weather box:*
+
+![The photo with the weather box in the corner](docs/frame-weather-overlay.jpg)
 
 ## What it does
 
