@@ -48,6 +48,9 @@ If it fails:
 
 - **401**: the key is wrong, or it was revoked. Check the space after `Bearer`.
 - **403**: the address is not `/api/photos`, or the method is not POST.
+- **"not a picture format I can read"** in `errors` (answer 200, `"added":0`): the picture went
+  as HEIC. Check the **Convert Image** step (JPEG) and that *Get Contents of URL* sends the
+  *Converted Image*, not the Shortcut Input.
 - **413**: the picture is larger than 30 MB. **429**: the key has sent 100 pictures today.
 - **507**: the server's disk is nearly full.
 - **No connection** away from home: the `ts.net` address needs Tailscale Funnel on the server.
@@ -66,6 +69,8 @@ If it fails:
      `Bearer ` + Schlüssel, Anfragetext **Formular** mit einem Feld vom Typ **Datei**, Schlüssel
      `file`, Wert *Konvertiertes Bild*.
 4. Kurzbefehl „rahmen“ nennen. In Fotos: Bilder auswählen › Teilen › **rahmen**.
+   Steht in `errors` „kein Bildformat, das ich lesen kann“, ging das Bild als HEIC hinaus: den
+   Schritt **Bild konvertieren** (JPEG) prüfen und als Feldwert *Konvertiertes Bild* nehmen.
 
 Der Schlüssel kann nur Bilder hinzufügen (eines je Anfrage, 100 am Tag). Den Kurzbefehl nicht
 teilen oder exportieren, er enthält den Schlüssel. Geht das Handy verloren oder der Schlüssel in
