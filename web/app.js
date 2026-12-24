@@ -1861,17 +1861,18 @@ routes.panel = async (id) => {
 
 /** Section of Settings › Access: tokens for scripts and assistants. */
 async function tokenSection(el) {
-  const { tokens } = await op('tokens_list');
+  const [{ tokens }, access] = await Promise.all([op('tokens_list'), api('/api/auth/access').catch(() => ({}))]);
   const scopes = { values: t('update tiles', 'Kacheln aktualisieren'), tiles: t('create and manage tiles', 'Kacheln anlegen und verwalten'), all: t('everything without secrets', 'alles ohne Geheimnisse') };
+  const labels = { ...scopes, upload: t('only add pictures', 'nur Bilder hinzufügen') };
   el.innerHTML = `<b>${t('Scripts and assistants', 'Skripte und Assistenten')}</b>
     <p class="small muted">${t('An access token lets a script or an AI assistant fill tiles. With “everything without secrets” it also sets up the pages of a panel, manages pictures and the programme and changes settings. It works from away too. No token gets at calendar links or school logins, or can change the password, passkeys or tokens. Assistants that speak MCP can also connect to <code>/mcp</code> and ask you here for permission; those show up in this list as well.', 'Mit einem Zugangs-Token füllt ein Skript oder ein KI-Assistent Kacheln. Mit „alles ohne Geheimnisse“ richtet es auch die Seiten eines Panels ein, verwaltet Bilder und Programm und ändert Einstellungen. Es gilt auch von unterwegs. Kein Token kommt an Kalender-Links oder Schul-Logins und keines kann Passwort, Passkeys oder Tokens ändern. Assistenten, die MCP sprechen, können sich auch mit <code>/mcp</code> verbinden und fragen dann hier um Erlaubnis; auch sie stehen in dieser Liste.')}</p>
     ${tokens.map((k) => `<div class="spread" style="padding:8px 0;border-top:1px solid var(--line)"><span><b>${esc(k.name)}</b>${k.client_id ? ` <span class="pill">${t('signed in itself', 'selbst angemeldet')}</span>` : ''}<br>
-      <span class="small muted">${scopes[k.scope]}${k.prefix ? t(`, only ${esc(k.prefix)}…`, `, nur ${esc(k.prefix)}…`) : ''} · ${t('since', 'seit')} ${fmtDay(k.created_at)}${k.last_used ? t(` · last used ${ago(k.last_used)}`, ` · zuletzt ${ago(k.last_used)}`) : t(' · never used', ' · nie benutzt')}</span></span>
+      <span class="small muted">${labels[k.scope] || esc(k.scope)}${k.prefix ? t(`, only ${esc(k.prefix)}…`, `, nur ${esc(k.prefix)}…`) : ''} · ${t('since', 'seit')} ${fmtDay(k.created_at)}${k.last_used ? t(` · last used ${ago(k.last_used)}`, ` · zuletzt ${ago(k.last_used)}`) : t(' · never used', ' · nie benutzt')}</span></span>
       <button class="btn" data-revoke="${k.id}">${t('Revoke', 'Widerrufen')}</button></div>`).join('') || `<p class="small muted">${t('None yet.', 'Noch keins.')}</p>`}
     <div class="row wrap"><label class="field grow">${t('Name, e.g. work laptop', 'Name, z. B. Arbeitslaptop')}<input type="text" id="tkname" maxlength="40"></label>
       <label class="field">${t('May', 'Darf')}<select id="tkscope">${Object.entries(scopes).map(([k, l]) => `<option value="${k}" ${k === 'tiles' ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
     <label class="field">${t('Only tiles whose name starts with (optional), e.g. work.', 'Nur Kacheln, deren Name so beginnt (optional), z. B. work.')}<input type="text" id="tkprefix" maxlength="40" autocapitalize="off"></label>
-    <button class="primary" id="tkmake">${t('Create token', 'Token anlegen')}</button><div id="tkbox"></div>`;
+    <div class="row wrap"><button class="primary" id="tkmake">${t('Create token', 'Token anlegen')}</button><button id="tkios">${t('Share from iPhone', 'Vom iPhone teilen')}</button></div><div id="tkbox"></div>`;
   $$('[data-revoke]', el).forEach((b) => b.onclick = async () => {
     if (!confirm(t('Revoke this token? Whatever uses it stops working at once.', 'Dieses Token widerrufen? Was es benutzt, funktioniert sofort nicht mehr.'))) return;
     try { await op('tokens_revoke', { id: +b.dataset.revoke }); toast(t('Revoked', 'Widerrufen')); tokenSection(el); } catch (e) { fail(e); }
@@ -1887,6 +1888,36 @@ async function tokenSection(el) {
         <div class="small">${t('Fill a tile from a shell:', 'Eine Kachel aus einer Shell füllen:')}<br><code style="word-break:break-all">curl -X PUT ${esc(here)}/api/tiles/work.open -H "Authorization: Bearer …" -d '{"kind":"number","label":"Open PRs","value":12}'</code></div>
         <div class="small">${t('With the rahmen program:', 'Mit dem rahmen-Programm:')} <code>RAHMEN_URL=${esc(here)} RAHMEN_TOKEN=… rahmen api</code></div>
         <div class="small">${t('For an assistant (MCP):', 'Für einen Assistenten (MCP):')} <code>${esc(here)}/mcp</code></div></div>`;
+      $('#tkcopy', el).onclick = async () => { try { await navigator.clipboard.writeText(r.secret); toast(t('Copied', 'Kopiert')); } catch { toast(t('Please copy it by hand.', 'Bitte von Hand kopieren.')); } };
+    } catch (e) { fail(e); }
+  };
+  // an upload-only key for the iPhone Shortcut (docs/iphone-shortcut.md): it adds pictures
+  // and reaches nothing else, so it may live on a phone
+  $('#tkios', el).onclick = async () => {
+    try {
+      // "iPhone", or "iPhone 2" when there is one already
+      const base0 = $('#tkname', el).value.trim() || t('iPhone', 'iPhone');
+      const taken = new Set(tokens.map((k) => k.name));
+      let name = base0;
+      for (let n = 2; taken.has(name); n++) name = `${base0} ${n}`;
+      const r = await op('tokens_create', { name, scope: 'upload' });
+      await tokenSection(el);
+      // from away the Shortcut needs the Funnel address; at home the address of this page does
+      const base = access.remote_host ? `https://${access.remote_host}` : location.origin;
+      const url = `${base}/api/photos`;
+      const doc = 'https://github.com/ultraschuppi/rahmen/blob/main/docs/iphone-shortcut.md';
+      $('#tkbox', el).innerHTML = `<div class="hint stack"><div><b>${t(`Key for “${esc(r.token.name)}”, shown only now:`, `Schlüssel für „${esc(r.token.name)}“, nur jetzt zu sehen:`)}</b></div>
+        <div class="code" style="font-size:14px;word-break:break-all;user-select:all">${esc(r.secret)}</div>
+        <button id="tkcopy">${t('Copy', 'Kopieren')}</button>
+        <div class="small">${t('It can only add pictures (one per request, 100 a day): it sees no pictures, settings or tiles. Do not share or export the Shortcut, it holds the key. Revoke it here if the phone is lost or the key leaks.', 'Er kann nur Bilder hinzufügen (eines je Anfrage, 100 am Tag): Er sieht keine Bilder, Einstellungen oder Kacheln. Den Kurzbefehl nicht teilen oder exportieren, er enthält den Schlüssel. Geht das Handy verloren oder der Schlüssel in falsche Hände, hier widerrufen.')}</div>
+        <div class="small"><b>${t('In the Shortcuts app on the iPhone:', 'In der Kurzbefehle-App auf dem iPhone:')}</b><ol style="margin:4px 0 0 18px;padding:0">
+          <li>${t('New shortcut › ⓘ › “Show in Share Sheet”, accepting images.', 'Neuer Kurzbefehl › ⓘ › „Im Share-Sheet anzeigen“, Eingabe: Bilder.')}</li>
+          <li>${t('“Repeat with Each” item in the Shortcut Input; inside it “Convert Image” to JPEG (rahmen does not read HEIC).', '„Wiederholen mit jedem“ Element der Kurzbefehleingabe; darin „Bild konvertieren“ in JPEG (HEIC liest rahmen nicht).')}</li>
+          <li>${t('Then “Get Contents of URL”:', 'Danach „Inhalte von URL abrufen“:')} <code style="word-break:break-all">${esc(url)}</code>${t(', method POST, request body “Form”, a field of type File, key <code>file</code> = Converted Image.', ', Methode POST, Anfragetext „Formular“, ein Feld vom Typ Datei, Schlüssel <code>file</code> = Konvertiertes Bild.')}</li>
+          <li>${t('Header <code>Authorization</code> with the value <code>Bearer</code>, a space and the key.', 'Header <code>Authorization</code> mit dem Wert <code>Bearer</code>, einem Leerzeichen und dem Schlüssel.')}</li>
+          <li>${t('Optional: “Show Notification” with the result, so you see “added”.', 'Optional: „Mitteilung anzeigen“ mit dem Ergebnis, dann steht dort „added“.')}</li></ol></div>
+        ${access.remote_host ? '' : `<div class="small">${t('This address works on the home Wi-Fi only. With Tailscale Funnel it works from away too.', 'Diese Adresse geht nur im WLAN zu Hause. Mit Tailscale Funnel geht es auch von unterwegs.')}</div>`}
+        <div class="small"><a href="${doc}" target="_blank" rel="noopener">${t('Step by step', 'Schritt für Schritt')}</a></div></div>`;
       $('#tkcopy', el).onclick = async () => { try { await navigator.clipboard.writeText(r.secret); toast(t('Copied', 'Kopiert')); } catch { toast(t('Please copy it by hand.', 'Bitte von Hand kopieren.')); } };
     } catch (e) { fail(e); }
   };

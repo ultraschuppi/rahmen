@@ -287,22 +287,89 @@ pub async fn photo(State(st): State<Shared>, Path(id): Path<i64>) -> R {
     Ok(Json(v).into_response())
 }
 
-pub async fn upload(State(st): State<Shared>, who: Option<axum::Extension<crate::auth::Who>>, mut mp: Multipart) -> R {
-    let (added, existing, errors) = receive(&st, &mut mp, who.map(|w| w.0 .0)).await?;
+pub async fn upload(State(st): State<Shared>, who: Option<axum::Extension<crate::auth::Who>>, actor: Option<axum::Extension<crate::tokens::Actor>>, mut mp: Multipart) -> R {
+    let token = actor.and_then(|a| match a.0 {
+        crate::tokens::Actor::Token(t) => Some(t),
+        crate::tokens::Actor::Person => None,
+    });
+    let Some(t) = token else {
+        let (added, existing, errors) = receive(&st, &mut mp, Intake::person(who.map(|w| w.0 .0))).await?;
+        return Ok(Json(json!({ "added": added, "existing": existing, "errors": errors })).into_response());
+    };
+    // a token: its name is the giver, whatever the form says ("Kim's iPhone" for the Shortcut)
+    let key = t.scope == crate::tokens::Scope::Upload;
+    if key && free_bytes(&st.paths.originals).is_some_and(|f| f < MIN_FREE) {
+        return Err(ApiError(StatusCode::INSUFFICIENT_STORAGE, "the server's disk is nearly full".into()));
+    }
+    let intake = Intake { by: Some(t.name.clone()), form_by: false, restore: !key, max_files: if key { 1 } else { usize::MAX } };
+    let (added, existing, errors) = receive(&st, &mut mp, intake).await?;
+    if key {
+        // an upload key learns how it went, not which pictures the library holds
+        return Ok(Json(json!({ "added": added.len(), "existing": existing.len(), "errors": errors })).into_response());
+    }
     Ok(Json(json!({ "added": added, "existing": existing, "errors": errors })).into_response())
 }
 
+/// Free space an upload key leaves on the disk at least.
+const MIN_FREE: u64 = 500 * 1024 * 1024;
+
+/// Bytes free on the disk holding `path` (Unix; elsewhere unknown).
+#[cfg(unix)]
+fn free_bytes(path: &std::path::Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `c` is a valid C string and `s` a writable statvfs
+    if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
+        return None;
+    }
+    Some(s.f_bavail as u64 * s.f_frsize as u64)
+}
+
+#[cfg(not(unix))]
+fn free_bytes(_: &std::path::Path) -> Option<u64> {
+    None
+}
+
+/// How pictures from one request are taken in.
+struct Intake {
+    /// The giver noted with them.
+    by: Option<String>,
+    /// Whether a `by` field in the form may name another.
+    form_by: bool,
+    /// Whether a picture in the trash comes back when it is sent again.
+    restore: bool,
+    /// Pictures taken from one request.
+    max_files: usize,
+}
+
+impl Intake {
+    /// A person signed in: the form's `by`, else the passkey's name.
+    fn person(who: Option<String>) -> Intake {
+        Intake { by: who, form_by: true, restore: true, max_files: usize::MAX }
+    }
+}
+
 /// Reads every file from a multipart form and adds it. Returns (ids added, ids already there, error messages).
-/// `who` (the passkey's name) stands in when the form names nobody, as with Android sharing.
-async fn receive(st: &Shared, mp: &mut Multipart, who: Option<String>) -> Result<(Vec<i64>, Vec<i64>, Vec<String>), ApiError> {
+/// The passkey's name stands in when the form names nobody, as with Android sharing.
+async fn receive(st: &Shared, mp: &mut Multipart, intake: Intake) -> Result<(Vec<i64>, Vec<i64>, Vec<String>), ApiError> {
     let mut added = vec![];
     let mut existing = vec![];
     let mut errors = vec![];
-    let mut by: Option<String> = who;
+    let mut by: Option<String> = intake.by.clone();
+    let mut files = 0;
     while let Some(field) = mp.next_field().await.map_err(|e| bad(&e.to_string()))? {
         if field.name() == Some("by") {
-            by = field.text().await.ok().filter(|s| !s.is_empty());
+            let named = field.text().await.ok().filter(|s| !s.is_empty());
+            if intake.form_by {
+                by = named;
+            }
             continue;
+        }
+        files += 1;
+        if files > intake.max_files {
+            errors.push(tr!("one picture per request", "ein Bild je Anfrage"));
+            break;
         }
         let name = field.file_name().map(str::to_string).unwrap_or_else(|| tr!("picture", "bild"));
         if field.content_type().is_some_and(|c| !c.starts_with("image/") && c != "application/octet-stream") {
@@ -315,8 +382,13 @@ async fn receive(st: &Shared, mp: &mut Multipart, who: Option<String>) -> Result
         }
         let st2 = st.clone();
         let by2 = by.clone();
+        let (restore, one_at_a_time) = (intake.restore, intake.max_files == 1);
         match blocking(move || {
-            let r = library::add_bytes(&st2.db, &st2.paths, &bytes, &name, "upload", by2.as_deref());
+            // pictures from upload keys are opened one after another: two large ones at once
+            // could take a Pi's memory
+            static KEYS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            let _turn = one_at_a_time.then(|| KEYS.lock().unwrap_or_else(|e| e.into_inner()));
+            let r = library::add_bytes_as(&st2.db, &st2.paths, &bytes, &name, "upload", by2.as_deref(), restore);
             if let Ok(Added::New(id)) = &r {
                 // suggestions right away, so the review can start as soon as the upload is done
                 let _ = st2.db.conn().execute("UPDATE photos SET reviewed=0 WHERE id=?", [*id]);
@@ -342,7 +414,7 @@ async fn receive(st: &Shared, mp: &mut Multipart, who: Option<String>) -> Result
 
 /// Android share target: "Teilen → Bilderrahmen" in Google Fotos posts here.
 pub async fn share(State(st): State<Shared>, who: Option<axum::Extension<crate::auth::Who>>, mut mp: Multipart) -> Result<Redirect, ApiError> {
-    let (added, existing, errors) = receive(&st, &mut mp, who.map(|w| w.0 .0)).await?;
+    let (added, existing, errors) = receive(&st, &mut mp, Intake::person(who.map(|w| w.0 .0))).await?;
     if !added.is_empty() {
         // straight to the cutout suggestions for the new pictures
         let ids: Vec<String> = added.iter().map(|i| i.to_string()).collect();

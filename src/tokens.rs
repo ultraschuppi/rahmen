@@ -6,6 +6,10 @@
 //! tokens): a leaked token must stay revocable. `values` and `tiles` only reach the token's own
 //! tiles; a prefix (`work.`) narrows any token to keys that start with it.
 //!
+//! `upload` stands outside that ladder: it only adds pictures (`POST /api/photos`), for a key
+//! that lives on a phone (the iPhone Shortcut, docs/iphone-shortcut.md). It sorts below
+//! `values`, so every `scope >= …` check leaves it out; OAuth never issues it.
+//!
 //! Tokens made by the OAuth flow (`oauth.rs`) are rows of the same table that expire and can be
 //! renewed with a refresh token.
 
@@ -37,12 +41,18 @@ CREATE TABLE IF NOT EXISTS tokens (
 
 /// Calls a token may make per hour, tiles it may own, and how large one delivery may be.
 pub const CALLS_PER_HOUR: u32 = 1200;
+/// An upload key (a phone's share sheet): pictures a day, and how large one request may be
+/// (one picture; a 48-megapixel JPEG is about 15 MB).
+pub const UPLOADS_PER_DAY: u32 = 100;
+pub const UPLOAD_BODY: usize = 30 * 1024 * 1024;
 pub const MAX_TILES: i64 = 200;
 pub const MAX_BODY: usize = 16 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Scope {
+    /// Adding pictures and nothing else; first, so it is below every other scope.
+    Upload,
     Values,
     Tiles,
     All,
@@ -51,6 +61,7 @@ pub enum Scope {
 impl Scope {
     pub fn parse(s: &str) -> Option<Scope> {
         match s {
+            "upload" => Some(Scope::Upload),
             "values" => Some(Scope::Values),
             "tiles" => Some(Scope::Tiles),
             "all" => Some(Scope::All),
@@ -59,6 +70,7 @@ impl Scope {
     }
     pub fn name(self) -> &'static str {
         match self {
+            Scope::Upload => "upload",
             Scope::Values => "values",
             Scope::Tiles => "tiles",
             Scope::All => "all",
@@ -86,7 +98,9 @@ impl Token {
         Ok(Token {
             id: r.get("id")?,
             name: r.get("name")?,
-            scope: Scope::parse(&scope).unwrap_or(Scope::Values),
+            // a scope this build does not know (written by a newer one): listed as the least,
+            // and `check` lets it in nowhere
+            scope: Scope::parse(&scope).unwrap_or(Scope::Upload),
             prefix: r.get("prefix")?,
             created_at: r.get("created_at")?,
             last_used: r.get("last_used")?,
@@ -133,7 +147,7 @@ impl Actor {
     pub fn may_read(&self, key: &str, owner: Option<&str>) -> bool {
         match self {
             Actor::Person => true,
-            Actor::Token(t) => self.in_prefix(key) && (t.scope == Scope::All || owner == Some(t.name.as_str())),
+            Actor::Token(t) => t.scope != Scope::Upload && self.in_prefix(key) && (t.scope == Scope::All || owner == Some(t.name.as_str())),
         }
     }
     /// May fill or change this tile. `owner` is the tile's, `None` for a tile that does not exist.
@@ -143,6 +157,7 @@ impl Actor {
             return Err(format!("this token only reaches keys starting with '{}'", t.prefix));
         }
         match t.scope {
+            Scope::Upload => Err("this key only adds pictures".into()),
             Scope::All => Ok(()),
             _ if exists && owner != Some(t.name.as_str()) => Err("this tile belongs to someone else; a token with scope 'all' can change it".into()),
             Scope::Values if !exists => Err("this token may only update tiles that exist (scope 'values'); creating needs 'tiles'".into()),
@@ -251,7 +266,13 @@ pub fn check(db: &Db, secret: &str) -> Option<Token> {
         return None;
     }
     let c = db.conn();
-    let t = c.query_row("SELECT * FROM tokens WHERE hash=? AND revoked_at IS NULL", [hash(secret)], Token::from_row).optional().ok().flatten()?;
+    let (t, scope) = c
+        .query_row("SELECT * FROM tokens WHERE hash=? AND revoked_at IS NULL", [hash(secret)], |r| Ok((Token::from_row(r)?, r.get::<_, String>("scope")?)))
+        .optional()
+        .ok()
+        .flatten()?;
+    // a scope this build does not know opens nothing
+    Scope::parse(&scope)?;
     let at = now();
     if t.expires_at.is_some_and(|e| e < at) {
         return None;
@@ -260,6 +281,19 @@ pub fn check(db: &Db, secret: &str) -> Option<Token> {
         let _ = c.execute("UPDATE tokens SET last_used=? WHERE id=?", params![at, t.id]);
     }
     Some(t)
+}
+
+/// Counts a picture sent with an upload key; false when the key has used up its day.
+pub fn within_uploads(id: i64) -> bool {
+    static SENT: Mutex<Option<HashMap<i64, (i64, u32)>>> = Mutex::new(None);
+    let mut m = SENT.lock().unwrap_or_else(|e| e.into_inner());
+    let day = now() / 86400;
+    let e = m.get_or_insert_with(HashMap::new).entry(id).or_insert((day, 0));
+    if e.0 != day {
+        *e = (day, 0);
+    }
+    e.1 += 1;
+    e.1 <= UPLOADS_PER_DAY
 }
 
 /// Counts a call; false when the token has used up its hour.
@@ -279,7 +313,7 @@ pub fn within_rate(id: i64) -> bool {
 pub fn cli(db: &Db, cmd: &crate::TokenCmd) -> Result<()> {
     match cmd {
         crate::TokenCmd::Create { name, scope, prefix } => {
-            let scope = Scope::parse(scope).ok_or_else(|| anyhow::anyhow!("scope: values, tiles or all"))?;
+            let scope = Scope::parse(scope).ok_or_else(|| anyhow::anyhow!("scope: upload, values, tiles or all"))?;
             let (t, secret) = create(db, name, scope, prefix).map_err(anyhow::Error::msg)?;
             let name = &t.name;
             db.event("info", &trh!("Access token “{name}” created on the server", "Zugangs-Token „{name}“ am Server angelegt"), None);
@@ -319,6 +353,31 @@ mod tests {
         assert!(check(&db, "rt_wrong").is_none() && check(&db, "").is_none());
         assert!(revoke(&db, t.id) && check(&db, &secret).is_none());
         assert!(list(&db).is_empty());
+    }
+
+    #[test]
+    fn an_upload_key_sits_below_everything() {
+        assert!(Scope::Upload < Scope::Values && Scope::parse("upload") == Some(Scope::Upload) && Scope::Upload.name() == "upload");
+        let key = Actor::Token(Token {
+            id: 1, name: "iPhone".into(), scope: Scope::Upload, prefix: String::new(), created_at: 0, last_used: None, revoked_at: None, expires_at: None, client_id: None,
+        });
+        assert!(!key.all() && !key.may_manage() && !key.may_read("x.y", Some("iPhone")));
+        assert!(key.may_write("x.y", false, None).is_err() && key.may_write("x.y", true, Some("iPhone")).is_err());
+    }
+
+    #[test]
+    fn upload_keys_have_a_daily_cap_and_unknown_scopes_open_nothing() {
+        let id = 9_000_001;
+        assert!((0..UPLOADS_PER_DAY).all(|_| within_uploads(id)));
+        assert!(!within_uploads(id), "the 101st picture of the day is refused");
+        let dir = std::env::temp_dir().join(format!("rahmen-tok-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("rahmen.db")).unwrap();
+        let (t, secret) = create(&db, "future", Scope::Values, "").unwrap();
+        assert!(check(&db, &secret).is_some());
+        db.conn().execute("UPDATE tokens SET scope='everything' WHERE id=?", [t.id]).unwrap();
+        assert!(check(&db, &secret).is_none(), "a scope from a newer build is let in nowhere");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -336,7 +336,8 @@ pub async fn authorize(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<
         }
     }
     // what it asks for at most; the person may give less
-    let asked = get("scope").and_then(|s| s.split_whitespace().filter_map(Scope::parse).max()).unwrap_or(Scope::Values);
+    // an upload key is made in the web app only, never handed to an application
+    let asked = get("scope").and_then(|s| s.split_whitespace().filter_map(Scope::parse).filter(|s| *s != Scope::Upload).max()).unwrap_or(Scope::Values);
     let id = tokens::random("");
     let grant = Grant {
         client_id: client.id.clone(),
@@ -402,7 +403,7 @@ pub async fn decide(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<Soc
         return back(&g.redirect_uri, &issuer, g.state.as_deref(), &[("error", "access_denied")]);
     }
     // never more than was asked for
-    let Some(chosen) = f.get("scope").and_then(|s| Scope::parse(s)) else {
+    let Some(chosen) = f.get("scope").and_then(|s| Scope::parse(s)).filter(|s| *s != Scope::Upload) else {
         return refuse(&tr!("Please choose how far the application may reach.", "Bitte wählen, wie weit die Anwendung reichen darf."));
     };
     g.scope = chosen.min(g.scope);

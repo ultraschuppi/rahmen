@@ -17,9 +17,40 @@ use crate::settings::{Display, Tone, PURE};
 pub const NATIVE_W: u32 = 2560;
 pub const NATIVE_H: u32 = 1440;
 
+/// The largest picture taken in (a 48-megapixel phone photo is 8064 px wide) and the memory
+/// its decoding may take: a Pi 3 has 1 GB, and a small file can claim to be huge (a 16-bit
+/// PNG of 8k × 8k is half a gigabyte).
+pub const MAX_SIDE: u32 = 10_000;
+pub const MAX_ALLOC: u64 = 160 * 1024 * 1024;
+
+pub fn limits() -> image::Limits {
+    let mut l = image::Limits::default();
+    l.max_image_width = Some(MAX_SIDE);
+    l.max_image_height = Some(MAX_SIDE);
+    l.max_alloc = Some(MAX_ALLOC);
+    l
+}
+
 /// Opens a photo upright (EXIF orientation applied), flattened onto white.
 pub fn open_photo(path: &Path) -> Result<RgbImage> {
+    open_photo_within(path, None)
+}
+
+/// As `open_photo`, refusing pictures beyond `limits` before decoding them. Every new picture
+/// is opened this way once (`library::add_bytes`); what is stored passed it, so rendering
+/// the library later needs no limit (and older, larger pictures keep working).
+pub fn open_photo_within(path: &Path, limits: Option<image::Limits>) -> Result<RgbImage> {
     let mut dec = ImageReader::open(path)?.with_guessed_format()?.into_decoder().context("unknown image format")?;
+    if let Some(l) = limits {
+        let (w, h) = dec.dimensions();
+        if w.max(h) > l.max_image_width.unwrap_or(u32::MAX).min(l.max_image_height.unwrap_or(u32::MAX)) {
+            anyhow::bail!(tr!("the picture is too large ({w}×{h})", "das Bild ist zu groß ({w}×{h})"));
+        }
+        dec.set_limits(l).map_err(|_| anyhow::anyhow!(tr!("the picture needs too much memory to open", "das Bild braucht zum Öffnen zu viel Speicher")))?;
+        if dec.total_bytes() > MAX_ALLOC {
+            anyhow::bail!(tr!("the picture needs too much memory to open", "das Bild braucht zum Öffnen zu viel Speicher"));
+        }
+    }
     let orientation = dec.orientation().ok();
     let mut img = DynamicImage::from_decoder(dec)?;
     if let Some(o) = orientation {

@@ -75,20 +75,13 @@ fn check_when(when: &str) -> Result<()> {
     Ok(())
 }
 
-/// Largest picture accepted (a 360° panorama is about 8000 px wide) and the memory its
-/// decoding may take: a Pi 3 has 1 GB.
-const MAX_SIDE: u32 = 8000;
-const MAX_ALLOC: u64 = 150 * 1024 * 1024;
 /// What is kept of it: the long side at most this (the panel is 2560 wide).
 const KEEP_SIDE: u32 = 4096;
 
 fn decode(bytes: &[u8]) -> Result<RgbImage> {
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format()?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_SIDE);
-    limits.max_image_height = Some(MAX_SIDE);
-    limits.max_alloc = Some(MAX_ALLOC);
-    reader.limits(limits);
+    // as for every picture: a 360° panorama is about 8000 px wide, a Pi 3 has 1 GB
+    reader.limits(crate::render::limits());
     let img = reader.decode()?.to_rgb8();
     let (w, h) = img.dimensions();
     if w.max(h) <= KEEP_SIDE {
@@ -314,7 +307,7 @@ mod tests {
         };
         assert_eq!(decode(&png(5000, 100)).unwrap().dimensions(), (4096, 81));
         assert_eq!(decode(&png(1920, 1080)).unwrap().dimensions(), (1920, 1080));
-        assert!(decode(&png(MAX_SIDE + 1, 10)).is_err());
+        assert!(decode(&png(crate::render::MAX_SIDE + 1, 10)).is_err());
     }
 
     #[test]

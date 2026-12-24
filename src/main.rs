@@ -86,7 +86,7 @@ pub enum TokenCmd {
     Create {
         /// What it is for, e.g. "work laptop"
         name: String,
-        /// values (update tiles), tiles (also create and delete them) or all
+        /// upload (add pictures only, for a phone), values (update tiles), tiles (also create and delete them) or all
         #[arg(long, default_value = "tiles")]
         scope: String,
         /// Only keys that start with this, e.g. "work."
