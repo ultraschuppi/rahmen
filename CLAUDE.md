@@ -57,8 +57,9 @@ reported level as days left, bottom right.
 
 - Every device hangs its own way (`devices.mount`, set under Settings › Frame; `Device::hangs`):
   a frame without one follows `settings.display.mount`, a small panel lies in landscape.
-  `Sched::new` is the schedule as the main frame sees it (`Db::main_frame`, the large one
-  connected first; the web app's previews are its pictures), `Sched::hung` the same for another
+  `Sched::new` is the schedule as the main frame sees it (`Db::main_frame`: of the large ones
+  that reported within 14 days the one seen first, else the one seen last; the web app's
+  previews are its pictures), `Sched::hung` the same for another
   way of hanging. Pictures are made once per way (`Sched::frame_mounts`), not per device.
 - The frame installs its app from the address entered on it (`http://<server>:8765/install`); the
   server remembers that host (`net::note_frame_host`, kv `frame.host`) and builds the app with it.

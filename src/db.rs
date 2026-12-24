@@ -301,6 +301,22 @@ pub fn now() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
+/// A frame that has not reported for this long no longer counts as in use.
+pub const IN_USE: i64 = 14 * 86400;
+
+/// The main frame among `devices`: of the approved large frames seen within `IN_USE`, the
+/// one seen first; when all have been silent longer (an old pairing must not take over
+/// from the frame on the wall), the one seen last.
+fn main_of(devices: Vec<Device>, now: i64) -> Option<Device> {
+    let large: Vec<Device> = devices.into_iter().filter(|d| d.approved && !d.small()).collect();
+    let seen = |d: &Device| d.last_seen.unwrap_or(0);
+    if large.iter().any(|d| seen(d) > now - IN_USE) {
+        large.into_iter().filter(|d| seen(d) > now - IN_USE).min_by_key(|d| (d.first_seen.unwrap_or(i64::MAX), d.device_id.clone()))
+    } else {
+        large.into_iter().max_by_key(|d| (seen(d), std::cmp::Reverse(d.device_id.clone())))
+    }
+}
+
 impl Db {
     pub fn open(path: &Path) -> Result<Db> {
         let c = Connection::open(path)?;
@@ -476,9 +492,9 @@ impl Db {
     pub fn device(&self, id: &str) -> Option<Device> {
         self.conn().query_row("SELECT * FROM devices WHERE device_id=?", [id], Device::from_row).optional().ok().flatten()
     }
-    /// The frame the web app's pages talk about: the large one that was connected first.
+    /// The frame the web app's pages talk about: of the large ones in use, the one seen first.
     pub fn main_frame(&self) -> Option<Device> {
-        self.devices().into_iter().filter(|d| d.approved && !d.small()).min_by_key(|d| (d.first_seen.unwrap_or(i64::MAX), d.device_id.clone()))
+        main_of(self.devices(), now())
     }
     pub fn devices(&self) -> Vec<Device> {
         let c = self.conn();
@@ -584,6 +600,23 @@ mod wake_tests {
             device_id: "x".into(), mac: None, name: None, kind: None, fw_version: None, approved: true,
             token: None, token_given: false, asks_again: None, first_seen: None, last_seen, ip: None, next_wake, mount: None,
         }
+    }
+
+    #[test]
+    fn a_silent_frame_is_not_the_main_one() {
+        let t = 100 * 86400;
+        let frame = |id: &str, first: i64, last: i64| Device { device_id: id.into(), first_seen: Some(first), ..dev(Some(last), None) };
+        let main = |v: Vec<Device>| main_of(v, t).map(|d| d.device_id);
+        // an old pairing that no longer reports does not take over
+        assert_eq!(main(vec![frame("old", 1, t - IN_USE - 1), frame("wall", 50, t - 60)]).as_deref(), Some("wall"));
+        // of the frames in use, the one seen first
+        assert_eq!(main(vec![frame("second", 50, t - 60), frame("first", 10, t - 3600)]).as_deref(), Some("first"));
+        // all silent: the one seen last
+        assert_eq!(main(vec![frame("old", 1, 5), frame("newer", 50, 500)]).as_deref(), Some("newer"));
+        // small panels and frames not connected never
+        let panel = Device { kind: Some("seeed_e1002".into()), ..frame("panel", 1, t) };
+        let waiting = Device { approved: false, ..frame("waiting", 1, t) };
+        assert_eq!(main(vec![panel, waiting]), None);
     }
 
     #[test]

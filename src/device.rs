@@ -559,7 +559,7 @@ mod small_panel {
             let v: Value = serde_json::from_slice(&body).unwrap();
             tokens.push(format!("Bearer {}", v["device_token"].as_str().unwrap()));
         }
-        // the first one connected is the one the web app's pages talk about
+        // the one seen first is the one the web app's pages talk about
         st.db.conn().execute("UPDATE devices SET first_seen=first_seen-10 WHERE device_id='em32dx_aaaaaa'", []).unwrap();
         let household = st.db.settings().display.mount;
         let fetch = |id: &'static str, token: String| {

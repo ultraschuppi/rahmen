@@ -477,10 +477,11 @@ fn panels_get(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
 
 fn panels_configure(st: &Shared, a: &Actor, v: &Map<String, Value>) -> Res {
     let (d, _) = small(st, text(v, "id")?)?;
-    if let Some(m) = v.get("mount") {
-        crate::api::set_mount(st, &d.device_id, m.as_str().unwrap_or_default()).map_err(bad)?;
+    // everything is checked before anything is stored: a call that fails changes nothing
+    let mount = v.get("mount").map(|m| m.as_str().unwrap_or_default());
+    if mount.is_some_and(|m| !crate::settings::MOUNTS.contains(&m)) {
+        return Err(bad(tr!("unknown orientation", "unbekannte Ausrichtung")));
     }
-    let d = st.db.device(&d.device_id).unwrap_or(d);
     let mut cfg = pages::config(&st.db, &d.device_id);
     if let Some(m) = v.get("mode") {
         cfg.mode = m.as_str().unwrap_or_default().to_string();
@@ -492,6 +493,10 @@ fn panels_configure(st: &Shared, a: &Actor, v: &Map<String, Value>) -> Res {
         cfg.schedule = serde_json::from_value(s.clone()).map_err(|e| bad(format!("schedule: {e}")))?;
     }
     pages::save_config(&st.db, &d.device_id, &mut cfg).map_err(bad)?;
+    if let Some(m) = mount {
+        crate::api::set_mount(st, &d.device_id, m).map_err(bad)?;
+    }
+    let d = st.db.device(&d.device_id).unwrap_or(d);
     let (id, who) = (&d.device_id, a.owner().unwrap_or("web app"));
     st.db.event("info", &trh!("Pages of panel {id} changed ({who})", "Seiten von Panel {id} geändert ({who})"), Some(id));
     Ok(Out::Json(panel_json(st, &d, true)))
@@ -1099,6 +1104,16 @@ mod through_the_router {
         assert_eq!(r["isError"], false, "{r}");
         let r = tool(&st, &agent, "panels_configure", json!({ "id": "e1002_ddeeff", "schedule": [{ "from": "07:00", "page": "nowhere" }] })).await;
         assert_eq!(r["isError"], true);
+        // a call that fails changes nothing, not even how the panel hangs
+        let r = tool(&st, &agent, "panels_configure", json!({ "id": "e1002_ddeeff", "mount": "portrait_cw", "schedule": [{ "from": "07:00", "page": "nowhere" }] })).await;
+        assert_eq!(r["isError"], true);
+        assert_eq!(st.db.device("e1002_ddeeff").unwrap().mount, None);
+        let r = tool(&st, &agent, "panels_configure", json!({ "id": "e1002_ddeeff", "mount": "sideways" })).await;
+        assert_eq!(r["isError"], true);
+        let r = tool(&st, &agent, "panels_configure", json!({ "id": "e1002_ddeeff", "mount": "portrait_cw" })).await;
+        assert_eq!(r["isError"], false, "{r}");
+        assert_eq!(st.db.device("e1002_ddeeff").unwrap().mount.as_deref(), Some("portrait_cw"));
+        assert_eq!(tool(&st, &agent, "panels_configure", json!({ "id": "e1002_ddeeff", "mount": "landscape" })).await["isError"], false);
         let r = tool(&st, &agent, "panels_preview", json!({ "id": "e1002_ddeeff", "page": "desk" })).await;
         assert_eq!((r["content"][0]["type"].as_str(), r["content"][0]["mimeType"].as_str()), (Some("image"), Some("image/png")));
         let r = tool(&st, &agent, "tiles_preview", json!({ "kind": "number", "value": 3, "label": "Draft" })).await;

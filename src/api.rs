@@ -901,9 +901,25 @@ pub(crate) fn set_mount(st: &Shared, id: &str, mount: &str) -> Result<(), String
     if !MOUNTS.contains(&mount) {
         return Err(tr!("unknown orientation", "unbekannte Ausrichtung"));
     }
+    let d = st.db.device(id).ok_or_else(|| tr!("unknown device", "unbekanntes Gerät"))?;
+    if d.mount.as_deref() == Some(mount) {
+        return Ok(());
+    }
     st.db.conn().execute("UPDATE devices SET mount=? WHERE device_id=?", params![mount, id]).map_err(|e| e.to_string())?;
-    st.db.event("info", &trh!("Frame {id} now hangs: {mount}", "Rahmen {id} hängt jetzt: {mount}"), Some(id));
+    let (name, how) = (d.name.as_deref().unwrap_or(id), mount_label(mount));
+    st.db.event("info", &trh!("{name} now hangs: {how}", "{name} hängt jetzt: {how}"), Some(id));
     Ok(())
+}
+
+/// A way of hanging in the household's language, for the log.
+fn mount_label(mount: &str) -> String {
+    match mount {
+        "landscape" => trh!("landscape", "quer"),
+        "landscape_flipped" => trh!("landscape, upside down", "quer, auf dem Kopf"),
+        "portrait_ccw" => trh!("portrait (rotated left)", "hochkant (nach links gedreht)"),
+        "portrait_cw" => trh!("portrait (rotated right)", "hochkant (nach rechts gedreht)"),
+        other => other.to_string(),
+    }
 }
 
 /// A six-digit code for pairing by code (valid 10 minutes).
