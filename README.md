@@ -1,6 +1,27 @@
 # rahmen
 
-A small home server for the Samsung **EM32DX**, a 32″ colour e-paper frame (E Ink Spectra 6).
+**An e-paper frame for the family: your photos, and the day ahead beside them.**
+
+rahmen is a small server for your home network (a Raspberry Pi is enough) that feeds colour and
+black-and-white e-paper frames. It shows your photos and, when there is something to tell, the
+family's day beside them: the weather, the children's timetables from WebUntis with cancellations
+and homework, the appointments from your calendars, the rubbish collection and the countdown to the
+next holiday. Everything stays at home; you set it up and run it from your phone.
+
+## Frames it runs
+
+| Device | Panel | Support |
+|---|---|---|
+| Samsung EM32DX | 32″ colour (E Ink Spectra 6), 2560×1440, mains | tested daily |
+| Seeed reTerminal E1002 | 7.3″ colour (Spectra 6), 800×480, battery | tested |
+| Any display that loads a picture from a web address: ESPHome, a Raspberry Pi with a Pimoroni Inky Impression (7.3″ or 13.3″), photo frame firmware | 800×480 or 1600×1200, six colours or black and white | via [picture address](docs/picture-address.md) |
+| 7.5″ black and white with rahmen's firmware (reTerminal E1001 and other UC8179 boards) | 800×480, battery | planned ([#31](https://github.com/ultraschuppi/rahmen/issues/31)) |
+
+*Tested daily*: hangs at the maintainer's home. *Tested*: run by the maintainer, not every
+day. *Confirmed*: reported working by others. *Via picture address*: rahmen serves a finished
+picture at an address on your network; the display's own software fetches and shows it, and is
+not tested by us. Another frame you would like to see, or one you can test?
+[Open an issue](https://github.com/ultraschuppi/rahmen/issues).
 
 ![The frame on a school day: photo with the info column (weather, timetables, homework, calendar)](docs/frame-info-column.jpg)
 
@@ -9,11 +30,13 @@ small weather box:*
 
 ![The photo with the weather box in the corner](docs/frame-weather-overlay.jpg)
 
+## What it does
+
 It runs on a Raspberry Pi (or any Linux box) in your home network and
 
-- hands the frame a new picture at fixed times (weekdays and weekends apart, public holidays and
+- hands each frame a new picture at fixed times (weekdays and weekends apart, public holidays and
   your holidays like weekends) and tells it when to wake up next;
-- converts every photo for the panel's six ink colours (crop or whole picture, colour adjustment,
+- converts every photo for the panel's inks (crop or whole picture, colour adjustment,
   dithering) and rotates it for frames hanging in portrait or landscape;
 - comes with a web app for your phone: what is on the frame now, the programme of the next days
   (skip, pin, choose a picture yourself), occasions such as birthdays, uploading pictures (several at
@@ -31,18 +54,28 @@ It runs on a Raspberry Pi (or any Linux box) in your home network and
   rubbish collection; the timetables of your children from WebUntis (red: cancelled, yellow: changed);
   homework; your next holiday and the school holidays with a countdown.
 
-The frame runs the app from [tesserae.em32dx](https://github.com/partridgeworks/tesserae.em32dx)
-(MIT, Carl Partridge). rahmen builds and signs it for your frame itself; you only need a free Samsung
-account. Everything is one program file without dependencies. English and German: the web app
-follows your browser, the picture follows the household setting.
+Everything is one program file without dependencies. English and German: the web app follows your
+browser, the picture follows the household setting.
+
+**Your data stays at home.** Photos, school logins and calendar links live in one database file on
+your server; no cloud account is needed for rahmen itself. At home you sign in with a household
+password, from outside (optional, via Tailscale) only with passkeys. Internet addresses you
+enter cannot lead the server into your home network, and access keys for scripts
+never see calendar links or passwords.
+
+rahmen is not the only server for e-paper frames: [Tesserae](https://github.com/dmellok/tesserae)
+makes self-hosted dashboards for many more e-ink and LCD screens. rahmen is narrower: one family's
+frame, with the information a household with school children needs. Its Samsung frame app comes
+from [tesserae.em32dx](https://github.com/partridgeworks/tesserae.em32dx).
 
 ## What you need
 
-- A Samsung EM32DX.
+- A frame from the table above.
 - A computer that is on whenever the frame wakes up and sits in the same home network. A Raspberry
   Pi (any model, 32 or 64 bit) is the easy way and what the steps below describe, but it does not
   have to be one: see [Other ways to run it](#other-ways-to-run-it).
-- A computer (Windows, macOS or Linux) for the one-time setup of the frame, and a free Samsung account.
+- For the Samsung frame: a computer (Windows, macOS or Linux) for its one-time setup, and a free
+  Samsung account.
 
 ## 1. Install on the Raspberry Pi
 
@@ -125,9 +158,12 @@ Without systemd and outside a container, **Update now** in the web app replaces 
 and exits; whatever started rahmen (e.g. the task scheduler) has to start it again. Settings › Frame app shows
 the address the frame should use; check it once after moving to another computer.
 
-## 2. Set up the frame (once)
+## 2. Connect a frame (once)
 
-Samsung only runs apps signed with a certificate that belongs to your frame. rahmen builds and signs
+### Samsung EM32DX
+
+The frame runs the app from [tesserae.em32dx](https://github.com/partridgeworks/tesserae.em32dx)
+(MIT, Carl Partridge). Samsung only runs apps signed with a certificate that belongs to your frame. rahmen builds and signs
 the app itself; it only needs that certificate, which you get with your Samsung account. You do not
 need Tizen Studio or any developer tools.
 
@@ -152,7 +188,7 @@ need Tizen Studio or any developer tools.
    points up. If not, change how the frame hangs (each frame has its own setting there, so one
    can hang in portrait and another in landscape).
 
-### A small panel: reTerminal E1002
+### Seeed reTerminal E1002
 
 rahmen can also feed a Seeed reTerminal E1002 (7.3" Spectra 6, 800×480, battery), next to the
 frame or on its own. It runs rahmen's own firmware ([`firmware/`](firmware/README.md)); there
@@ -285,7 +321,7 @@ same tiles go into a strip below it. All of it is optional and set up in the web
   in the tile from their day until departure; tick them off in the web app. A second holiday soon
   after the first shows below it with its countdown.
 - **School holidays**: optionally a countdown to the next ones (Info › Vacations).
-- **School (WebUntis)**: one login per child. Timetables, changes and homework. Schools decide what
+- **School (WebUntis)**: one login per child (tested with student accounts). Timetables, changes and homework. Schools decide what
   students may see; some only release the next school day. If WebUntis has an outage or turns
   connections away (see status.untis.com), the web app says so; your login is fine then, try later.
   If only the school search is down, paste the address of your school's WebUntis page
@@ -376,8 +412,13 @@ rahmen is MIT licensed (see `LICENSE`). It includes:
 
 ## Deutsch: Kurzanleitung
 
-rahmen läuft auf einem Raspberry Pi im Heimnetz (oder jedem anderen Rechner, der läuft, wenn der Rahmen aufwacht, etwa einem NAS; siehe „Other ways to run it“) und versorgt den Samsung EM32DX mit Bildern, auf
-Wunsch mit einer Spalte für Wetter, Termine, Stundenplan (WebUntis), Abfuhr, Skigebiete und Urlaub.
+rahmen ist ein E-Paper-Rahmen für die Familie: Fotos und daneben der Tag, also Wetter, Stundenplan
+(WebUntis) mit Ausfällen und Hausaufgaben, Termine, Abfuhr, Skigebiete und der Countdown zum Urlaub.
+Es läuft auf einem Raspberry Pi im Heimnetz (oder jedem anderen Rechner, der läuft, wenn der Rahmen
+aufwacht, etwa einem NAS; siehe „Other ways to run it“) und versorgt den Samsung EM32DX und den
+Seeed reTerminal E1002, dazu über eine Bildadresse jedes Display, das ein Bild von einer Webadresse
+holen kann (ESPHome, ein Pi mit Inky Impression); Schwarz-Weiß-Panels mit eigener Firmware sind
+geplant. Die Daten bleiben zu Hause.
 Web-App und Bild gibt es auf Deutsch; die Web-App richtet sich nach der Sprache des Browsers, das Bild
 nach der Einstellung **Einstellungen › Language / Sprache**.
 
@@ -420,7 +461,7 @@ nach der Einstellung **Einstellungen › Language / Sprache**.
 Updates: **Einstellungen › Version und Updates** oder `sudo rahmen update`. Passwort vergessen:
 `sudo rahmen set-password`. Viele Bilder auf einmal: `sudo -u rahmen rahmen import <ordner>`.
 
-Schule (WebUntis): unter **Infos › Schule** je Kind die Schule suchen und den Zugang eintragen. Ist
+Schule (WebUntis): unter **Infos › Schule** je Kind die Schule suchen und den Zugang eintragen (getestet mit Schülerzugängen). Ist
 nur die Schulsuche von Untis ausgefallen, die Adresse der WebUntis-Seite der Schule
 (`https://example.webuntis.com/WebUntis/?school=example`) ins Suchfeld oder bei „WebUntis-Server“
 einfügen.
