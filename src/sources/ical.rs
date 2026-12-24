@@ -342,13 +342,14 @@ fn parse_events(ics: &str) -> Vec<VEvent> {
     events
 }
 
-/// Fetches a feed. Google's private addresses redirect once; ureq follows.
+/// Fetches a feed. Google's private addresses redirect once; ureq follows,
+/// through the `guard`.
 pub fn fetch(url: &str) -> Result<String> {
     let url = url.trim().replacen("webcal://", "https://", 1);
     if !url.starts_with("https://") && !url.starts_with("http://") {
         return Err(anyhow!(tr!("The address must start with https://.", "Die Adresse muss mit https:// beginnen.")));
     }
-    let body = super::get(&url)?;
+    let body = super::get_checked(&url)?;
     if !body.contains("BEGIN:VCALENDAR") {
         return Err(anyhow!(tr!("This is not a calendar in iCal format.", "Das ist kein Kalender im iCal-Format.")));
     }
