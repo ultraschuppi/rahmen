@@ -305,6 +305,32 @@ mod tests {
         assert!(add(&st.db, "seeed_e1002", "").is_err(), "only picture presets");
     }
 
+    /// Spectra 6 and black and white stay byte for byte as they were when grey came (#46): the
+    /// frame of a photo in every mount, its PNG, and a board quantized to the pure inks.
+    #[test]
+    fn colour_and_black_and_white_output_is_pinned() {
+        use sha2::{Digest, Sha256};
+        let dir = std::env::temp_dir().join(format!("rahmen-pin-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let photo = dir.join("p.png");
+        image::RgbImage::from_fn(1200, 900, |x, y| image::Rgb([(x * 255 / 1199) as u8, (y * 255 / 899) as u8, ((x + y) % 256) as u8])).save(&photo).unwrap();
+        let (d, t) = (crate::settings::Display::default(), crate::settings::Tone::default());
+        let mut h = Sha256::new();
+        for p in [&panels::E1002, &panels::PIC_S6, &panels::PIC_BW, &panels::PIC_S6_LARGE] {
+            for m in crate::settings::MOUNTS {
+                let hung = Hung::new(p, m);
+                let (frame, _) = hung.render(&photo, None, "crop", &d, &t).unwrap();
+                h.update(&frame);
+                h.update(png(p, &frame).unwrap());
+                let board = crate::board::draw(hung.w(), hung.h(), &p.inks.look(), "Pinned", &[crate::board::Slot { key: "x", tile: None }], "Battery 80 %", 1_798_000_100, chrono_tz::Europe::Berlin);
+                h.update(hung.pack(&crate::render::quantize(&board, p.inks.pure, false)));
+            }
+        }
+        let got: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        // made on main before #46; must not change
+        assert_eq!(got, "4f2b7e5dddf02c0dbedec1ba61cba46d90380b5610c50fc27ea05c39ce337d63");
+    }
+
     #[test]
     fn black_and_white_is_one_bit_grey_and_every_preset_draws() {
         for p in panels::ALL.iter().filter(|p| !p.firmware) {
