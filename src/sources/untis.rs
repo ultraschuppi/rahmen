@@ -116,20 +116,21 @@ pub struct School {
 /// The school search behind the WebUntis login page (no account needed).
 pub fn search_schools(name: &str) -> Result<Vec<School>> {
     let body = json!({ "id": "rahmen", "method": "searchSchool", "params": [{ "search": name.trim() }], "jsonrpc": "2.0" });
+    let down = |e: String| {
+        anyhow::Error::new(SearchDown(tr!(
+            "The school search at Untis is not reachable right now ({e}); your school's own WebUntis may well work. Open it in a browser and paste its address into “WebUntis server”, e.g. https://example.webuntis.com/WebUntis/?school=example",
+            "Die Schulsuche von Untis ist gerade nicht erreichbar ({e}); das WebUntis der Schule selbst kann trotzdem gehen. Im Browser öffnen und die Adresse bei „WebUntis-Server“ einfügen, z. B. https://example.webuntis.com/WebUntis/?school=example"
+        )))
+    };
     let resp = super::agent()
         .post("https://mobile.webuntis.com/ms/schoolquery2")
         .header("Content-Type", "application/json")
         .send_json(&body)
-        .map_err(|e| {
-            if is_transport(&e) {
-                anyhow::Error::new(SearchDown(tr!(
-                    "The school search at Untis is not reachable right now ({e}); your school's own WebUntis may well work. Open it in a browser and paste its address into “WebUntis server”, e.g. https://example.webuntis.com/WebUntis/?school=example",
-                    "Die Schulsuche von Untis ist gerade nicht erreichbar ({e}); das WebUntis der Schule selbst kann trotzdem gehen. Im Browser öffnen und die Adresse bei „WebUntis-Server“ einfügen, z. B. https://example.webuntis.com/WebUntis/?school=example"
-                )))
-            } else {
-                anyhow!(tr!("School search unreachable: {e}", "Schulsuche nicht erreichbar: {e}"))
-            }
-        })?;
+        .map_err(|e| if is_transport(&e) { down(e.to_string()) } else { anyhow!(tr!("School search unreachable: {e}", "Schulsuche nicht erreichbar: {e}")) })?;
+    // a search that answers with a server error is as gone as one that does not answer
+    if resp.status().is_server_error() {
+        return Err(down(format!("HTTP {}", resp.status().as_u16())));
+    }
     let v: Value = resp.into_body().read_json().map_err(|e| anyhow!(tr!("School search: answer could not be read: {e}", "Schulsuche: Antwort unverständlich: {e}")))?;
     if let Some(err) = v.get("error") {
         let code = err.get("code").and_then(|c| c.as_i64()).unwrap_or(0);
@@ -148,9 +149,25 @@ pub fn search_schools(name: &str) -> Result<Vec<School>> {
         .collect())
 }
 
+/// What the form sent in the shape it is stored in: a pasted WebUntis address becomes server
+/// and login name, the rest is trimmed. Run it before comparing with the stored login (the
+/// stored password only goes back to the same server), or a pasted address would lose it.
+pub fn tidy(k: &mut UntisKid) {
+    k.school = k.school.trim().to_string();
+    if let Some(school) = school_in_address(&k.server) {
+        k.school = school;
+    }
+    k.server = host(&k.server);
+    k.user = k.user.trim().to_string();
+}
+
 /// A school with a server of its own, `<login name>.webuntis.com`: found by a made-up login
 /// the school turns away. None when there is no such server (or it does not answer).
 fn dedicated(school: &str) -> Option<String> {
+    // the name becomes part of a host: nothing that could point the probe elsewhere
+    if school.is_empty() || !school.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        return None;
+    }
     let server = format!("{}.webuntis.com", school.to_lowercase());
     let r = rpc(&server, school, "", "authenticate", json!({ "user": "probe", "password": "probe", "client": "rahmen" }));
     matches!(r, Err(e) if e.downcast_ref::<RpcError>().is_some_and(|r| r.code == BAD_LOGIN)).then_some(server)
@@ -161,12 +178,7 @@ fn dedicated(school: &str) -> Option<String> {
 /// WebUntis address gives both without the search.
 pub fn resolve(kid: &UntisKid) -> Result<UntisKid> {
     let mut k = kid.clone();
-    k.school = k.school.trim().to_string();
-    if let Some(school) = school_in_address(&k.server) {
-        k.school = school;
-    }
-    k.server = host(&k.server);
-    k.user = k.user.trim().to_string();
+    tidy(&mut k);
     if k.server.is_empty() && k.school.is_empty() {
         bail!(tr!("School missing: enter the school's name or login name", "Schule fehlt: Name oder Anmeldename der Schule eintragen"));
     }
@@ -1461,6 +1473,14 @@ mod tests {
         // the address wins over what stood in the school field, and no search is needed
         let k = resolve(&UntisKid { server: a.into(), school: "Example Gymnasium".into(), ..Default::default() }).unwrap();
         assert_eq!((k.server.as_str(), k.school.as_str()), ("example-gym.webuntis.com", "example-gym"));
+    }
+
+    #[test]
+    fn probes_only_plain_login_names() {
+        // refused before any request: these would make the probe's host something else
+        for name in ["localhost:8765/x?", "a/b", "user@host", "a.b", "", "näme"] {
+            assert_eq!(dedicated(name), None, "{name}");
+        }
     }
 
     #[test]

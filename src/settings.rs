@@ -511,4 +511,22 @@ mod stored_passwords {
         assert_eq!(sent("attacker.example", "gym"), "");
         assert_eq!(sent("", "gym"), "");
     }
+
+    #[test]
+    fn survive_a_pasted_address() {
+        let mut stored = Info::default();
+        stored.untis.kids = vec![UntisKid { server: "neilo.webuntis.com".into(), school: "gym".into(), user: "kid".into(), password: "secret".into(), ..Default::default() }];
+        // what save and test do with the form: tidy first, then the stored password
+        let sent = |address: &str| {
+            let mut k = UntisKid { server: address.into(), school: "Gymnasium".into(), user: " kid".into(), password: PASSWORD_MASK.into(), ..Default::default() };
+            crate::sources::untis::tidy(&mut k);
+            let mut i = Info::default();
+            i.untis.kids = vec![k];
+            i.unmask(&stored);
+            i.untis.kids.remove(0)
+        };
+        let k = sent("https://neilo.webuntis.com/WebUntis/?school=gym#/basic/login");
+        assert_eq!((k.server.as_str(), k.school.as_str(), k.password.as_str()), ("neilo.webuntis.com", "gym", "secret"));
+        assert_eq!(sent("https://attacker.example/WebUntis/?school=gym").password, "");
+    }
 }

@@ -365,6 +365,11 @@ nach der Einstellung **Einstellungen › Language / Sprache**.
 Updates: **Einstellungen › Version und Updates** oder `sudo rahmen update`. Passwort vergessen:
 `sudo rahmen set-password`. Viele Bilder auf einmal: `sudo -u rahmen rahmen import <ordner>`.
 
+Schule (WebUntis): unter **Infos › Schule** je Kind die Schule suchen und den Zugang eintragen. Ist
+nur die Schulsuche von Untis ausgefallen, die Adresse der WebUntis-Seite der Schule
+(`https://example.webuntis.com/WebUntis/?school=example`) ins Suchfeld oder bei „WebUntis-Server“
+einfügen.
+
 Webcams: unter **Bilder › ＋ Webcam** die Adresse des Standbilds einer Kamera eintragen (nur Kameras,
 deren Betreiber das erlaubt). Sie kommt dran, wenn keine Bilder da sind, an Urlaubstagen oder im
 Wechsel mit den Fotos, wird kurz vor dem Aufwachen des Rahmens geholt und bei Dunkelheit oder
