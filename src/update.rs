@@ -61,7 +61,7 @@ pub fn latest() -> Result<Latest> {
     })
 }
 
-fn download(url: &str, limit: u64) -> Result<Vec<u8>> {
+pub(crate) fn download(url: &str, limit: u64) -> Result<Vec<u8>> {
     let mut r = get(url)?;
     Ok(r.body_mut().with_config().limit(limit).read_to_vec()?)
 }

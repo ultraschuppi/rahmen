@@ -785,12 +785,18 @@ routes.rahmen = async () => {
       <div class="row wrap">${p.model ? `<a class="btn" href="#/panel/${esc(d.device_id)}">${t('Pages and schedule', 'Seiten und Zeitplan')}</a>` : ''}<button data-rename="${esc(d.device_id)}" data-name="${esc(d.name || '')}">${t('Rename', 'Umbenennen')}</button><button class="danger" data-forget="${esc(d.device_id)}">${t('Remove', 'Entfernen')}</button></div></section>`;
   }
   if (!st.panels.length) {
-    html += `<div class="hint">${t('No frame connected yet. <a href="#/app">Settings › Frame app</a> tells you what to enter on a Samsung frame. A reTerminal E1002 asks for this server’s address on its own setup page. Once a frame calls in, it shows up here to connect.', 'Noch kein Rahmen verbunden. Unter <a href="#/app">Einstellungen › Rahmen-App</a> steht, was in einem Samsung-Rahmen einzutragen ist. Ein reTerminal E1002 fragt auf seiner eigenen Einrichtungsseite nach der Adresse dieses Servers. Meldet sich ein Rahmen, erscheint er hier zum Verbinden.')}</div>`;
+    html += `<div class="hint">${t('No frame connected yet. <a href="#/app">Settings › Frame app</a> tells you what to enter on a Samsung frame. A small panel such as the reTerminal E1002 is set up below. Once a frame calls in, it shows up here to connect.', 'Noch kein Rahmen verbunden. Unter <a href="#/app">Einstellungen › Rahmen-App</a> steht, was in einem Samsung-Rahmen einzutragen ist. Ein kleines Panel wie das reTerminal E1002 wird unten eingerichtet. Meldet sich ein Rahmen, erscheint er hier zum Verbinden.')}</div>`;
   }
   html += `<section class="card"><h2>${t('Orientation', 'Ausrichtung')}</h2>
       <label class="field">${t('How the frame hangs', 'So hängt der Rahmen')}<select id="mount">${data.mounts.map((m) => `<option value="${m.id}" ${m.id === s.display.mount ? 'selected' : ''}>${m.label}</option>`).join('')}</select></label>
       <label class="switch"><span>${t('Send test pattern', 'Testbild senden')}<br><span class="small muted">${t('The arrow must point up on the wall.', 'Der Pfeil muss an der Wand nach oben zeigen.')}</span></span><input type="checkbox" id="test" ${s.display.test_pattern ? 'checked' : ''}></label>
       ${s.display.test_pattern ? `<div class="frame ${s.display.mount.startsWith('portrait') ? 'portrait' : 'landscape'}"><img src="/test-pattern?t=${Date.now()}" alt="${t('Test pattern', 'Testbild')}"></div>` : ''}
+    </section>
+    <section class="card"><h2>${t('Add a small panel', 'Ein kleines Panel hinzufügen')}</h2>
+      <p class="small muted">${t('A small e-paper panel (so far the Seeed reTerminal E1002) gets its firmware and your Wi-Fi from a web page: plug it into a computer by USB and open the installer in Chrome or Edge. The panel then finds this server by itself and shows up here to connect. Later it updates itself from this server.', 'Ein kleines E-Paper-Panel (bisher das Seeed reTerminal E1002) bekommt seine Firmware und euer WLAN von einer Webseite: per USB an einen Computer stecken und den Installer in Chrome oder Edge öffnen. Das Panel findet diesen Server dann selbst und erscheint hier zum Verbinden. Später aktualisiert es sich von diesem Server.')}</p>
+      ${st.panel_installer
+        ? `<a class="btn" href="${esc(st.panel_installer)}" target="_blank" rel="noopener">${t('Open the installer', 'Installer öffnen')}</a>`
+        : `<p class="small muted">${t('The installer page cannot be reached right now. A panel that already runs the firmware can be set up with a phone: its screen says how.', 'Die Installer-Seite ist gerade nicht erreichbar. Ein Panel, auf dem die Firmware schon läuft, lässt sich mit dem Handy einrichten: auf seinem Bildschirm steht, wie.')}</p>`}
     </section>`;
   view.innerHTML = html;
   $('#mount').onchange = (e) => { s.display.mount = e.target.value; $('#save').disabled = false; };

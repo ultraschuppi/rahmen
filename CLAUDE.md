@@ -65,7 +65,13 @@ reported level as days left, bottom right.
 
 ## Small panels (`src/panels.rs`)
 
-A device whose `kind` is listed there (so far `seeed_e1002`, 800×480, tafel firmware) pairs like
+A device whose `kind` is listed there (so far `seeed_e1002`, 800×480) runs the firmware in
+`firmware/` (a cargo project of its own with the ESP toolchain: boards in `src/board/`, see its
+README; protocol changes touch both sides). The panel finds the server by UDP broadcast
+(`src/discover.rs` ↔ `firmware/src/find.rs`) and is set up over USB by the web installer
+(`firmware/installer/`, published as GitHub Pages by the release) or over its own Wi-Fi. The
+server offers `<data>/firmware/<kind>.bin` to panels with an older build (`src/firmware.rs`;
+release servers fetch it from their release). It pairs like
 the frame but uses only `discover` and `frame`: the frame request carries its telemetry as query
 and answers with the raw picture and `X-Sleep-Seconds`. Battery shown in the picture and its
 history are the large frame's only. The pages' `panel` in `/api/state` stays the large frame;

@@ -220,6 +220,7 @@ pub struct SmallQuery {
 async fn small_frame(st: Shared, d: Device, panel: &'static Small, q: SmallQuery, headers: HeaderMap) -> Response {
     let id = d.device_id.clone();
     let st2 = st.clone();
+    let running = q.fw.clone();
     let res = tokio::task::spawn_blocking(move || -> anyhow::Result<(i64, Option<(String, Vec<u8>)>)> {
         let t = now();
         let sc = Sched::new(&st2.db);
@@ -251,14 +252,40 @@ async fn small_frame(st: Shared, d: Device, panel: &'static Small, q: SmallQuery
     };
     // a little late rather than early: its clock is coarse, and early would find the old picture
     let sleep = ((wake_at - now()).max(60) + 20).to_string();
-    let Some((key, frame)) = picture else {
-        return (StatusCode::NO_CONTENT, [("x-sleep-seconds", sleep)]).into_response();
+    let mut answer = match picture {
+        None => (StatusCode::NO_CONTENT, [("x-sleep-seconds", sleep)]).into_response(),
+        Some((key, frame)) => {
+            let etag = format!("\"{key}\"");
+            if headers.get("if-none-match").and_then(|v| v.to_str().ok()).unwrap_or("").replace("W/", "") == etag {
+                (StatusCode::NOT_MODIFIED, [("etag", etag), ("x-sleep-seconds", sleep)]).into_response()
+            } else {
+                ([("etag", etag), ("x-sleep-seconds", sleep), ("content-type", "application/octet-stream".into())], frame).into_response()
+            }
+        }
     };
-    let etag = format!("\"{key}\"");
-    if headers.get("if-none-match").and_then(|v| v.to_str().ok()).unwrap_or("").replace("W/", "") == etag {
-        return (StatusCode::NOT_MODIFIED, [("etag", etag), ("x-sleep-seconds", sleep)]).into_response();
+    // a newer firmware lies here: the panel fetches it, restarts and asks again
+    if let Some(build) = crate::firmware::offer(&st.paths, panel.kind, running.as_deref()).and_then(|b| b.parse::<axum::http::HeaderValue>().ok()) {
+        answer.headers_mut().insert("x-firmware", build);
     }
-    ([("etag", etag), ("x-sleep-seconds", sleep), ("content-type", "application/octet-stream".into())], frame).into_response()
+    answer
+}
+
+/// The firmware image for this panel's kind (`firmware.rs`); the panel asks for it after a
+/// frame answer named a newer build in `X-Firmware`.
+pub async fn firmware(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<SocketAddr>, Path(id): Path<String>, headers: HeaderMap) -> Response {
+    let d = match auth(&st, &id, &headers, &addr.ip().to_string()) {
+        Ok(d) => d,
+        Err(r) => return r,
+    };
+    // the first request after the file changed reads it from disk
+    let st2 = st.clone();
+    let image = tokio::task::spawn_blocking(move || panels::small(d.kind.as_deref()).and_then(|p| crate::firmware::image(&st2.paths, p.kind))).await;
+    let Ok(Some(image)) = image else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let build = &image.build;
+    st.db.event("info", &trh!("Panel fetches firmware {build}", "Panel holt Firmware {build}"), Some(&id));
+    ([("content-type", "application/octet-stream")], image.bytes).into_response()
 }
 
 pub async fn status(

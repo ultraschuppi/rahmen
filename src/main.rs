@@ -13,6 +13,8 @@ mod cutout;
 mod info;
 mod db;
 mod device;
+mod discover;
+mod firmware;
 mod holidays;
 mod library;
 mod net;
@@ -133,6 +135,7 @@ pub fn app(state: Shared) -> Router {
         .route("/api/v1/device/discover", post(device::discover))
         .route("/api/v1/device/register", post(device::register))
         .route("/api/v1/device/{id}/frame", get(device::frame))
+        .route("/api/v1/device/{id}/firmware", get(device::firmware))
         .route("/api/v1/device/{id}/status", post(device::status))
         .route("/api/v1/device/{id}/log", post(device::log))
         .route("/renders/{name}", get(device::renders))
@@ -321,6 +324,10 @@ fn worker(st: Shared) {
                 if n % 60 == 0 {
                     library::purge_trash(&st2.db, &st2.paths);
                     tiles::purge_trash(&st2.db);
+                    // the firmware that belongs to this version, for the kinds of panels here
+                    let devices = st2.db.devices();
+                    let kinds = panels::ALL.iter().map(|p| p.kind).filter(|k| devices.iter().any(|d| d.approved && d.kind.as_deref() == Some(k))).collect();
+                    firmware::keep_current(&st2, kinds);
                     sc.prune_renders(&st2.paths);
                 }
                 if update::nightly(&st2.db, &st2.paths.data, sc.tz) {
@@ -374,6 +381,7 @@ async fn main() -> anyhow::Result<()> {
     let (ver, listen) = (env!("CARGO_PKG_VERSION"), args.listen);
     state.db.event("info", &trh!("rahmen {ver} started on {listen}", "rahmen {ver} gestartet auf {listen}"), None);
     worker(state.clone());
+    tokio::spawn(discover::serve(args.listen));
     let listener = tokio::net::TcpListener::bind(args.listen).await?;
     tracing::info!("open http://{} in a browser", args.listen);
     axum::serve(listener, app(state).into_make_service_with_connect_info::<SocketAddr>())

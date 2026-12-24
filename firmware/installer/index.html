@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Set up a panel for rahmen</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 17px/1.5 system-ui, sans-serif; margin: 0 auto; padding: 1.5rem; max-width: 40rem; }
+  h1 { font-size: 1.6rem; margin-bottom: .2rem; }
+  .muted { opacity: .7; }
+  ol { padding-left: 1.3rem; }
+  li { margin: .5rem 0; }
+  .box { border: 1px solid color-mix(in srgb, currentColor 25%, transparent); border-radius: 10px; padding: 1rem 1.2rem; margin: 1.2rem 0; }
+  .warn { border-color: #c77700; }
+  label { display: block; margin-bottom: .6rem; }
+  select { font: inherit; padding: .3rem .5rem; }
+  button[slot] { font: inherit; padding: .7rem 1.4rem; border-radius: 8px; border: 0; background: #1a5fb4; color: #fff; cursor: pointer; }
+  body [lang=de] { display: none; }
+  html.de body [lang=de] { display: revert; }
+  html.de body [lang=en] { display: none; }
+  .lang { float: right; font-size: .9rem; }
+</style>
+
+<a class="lang" href="#" id="lang"></a>
+<h1><span lang="en">Set up a panel for rahmen</span><span lang="de">Ein Panel für rahmen einrichten</span></h1>
+<p class="muted">
+  <span lang="en">Installs the rahmen firmware on a small e-paper panel and connects it to your Wi-Fi, right from this page.</span>
+  <span lang="de">Installiert die rahmen-Firmware auf einem kleinen E-Paper-Panel und verbindet es mit eurem WLAN, direkt von dieser Seite.</span>
+</p>
+
+<div class="box">
+  <label>
+    <span lang="en">Panel</span><span lang="de">Panel</span>:
+    <select id="board">
+      <option value="seeed_e1002">Seeed reTerminal E1002</option>
+    </select>
+  </label>
+  <esp-web-install-button id="install" manifest="seeed_e1002.json">
+    <button slot="activate"><span lang="en">Install</span><span lang="de">Installieren</span></button>
+    <div slot="unsupported" class="box warn">
+      <span lang="en">This browser cannot talk to devices over USB. Use Chrome or Edge on a computer.</span>
+      <span lang="de">Dieser Browser kann nicht per USB mit Geräten sprechen. Bitte Chrome oder Edge an einem Computer nehmen.</span>
+    </div>
+    <div slot="not-allowed" class="box warn">
+      <span lang="en">This page must be opened with https:// for the installation to work.</span>
+      <span lang="de">Diese Seite muss mit https:// geöffnet werden, damit die Installation geht.</span>
+    </div>
+  </esp-web-install-button>
+</div>
+
+<ol lang="en">
+  <li>Start <a href="https://github.com/ultraschuppi/rahmen#readme">rahmen</a> somewhere in your home, if it is not running yet.</li>
+  <li>Plug the panel into this computer with a USB cable that carries data, and press <b>Install</b>. Choose the serial port that appears (often “USB Serial” or “CH340”).</li>
+  <li>After the installation the page asks for your Wi-Fi (2.4 GHz). The panel joins it and looks for rahmen by itself.</li>
+  <li>Open the link the page then shows, or rahmen’s web app under <b>Settings › Frame</b>, and press <b>Connect</b>. The panel shows the same hint with a code to scan.</li>
+</ol>
+<ol lang="de">
+  <li><a href="https://github.com/ultraschuppi/rahmen#readme">rahmen</a> irgendwo zu Hause starten, falls es noch nicht läuft.</li>
+  <li>Das Panel mit einem USB-Kabel, das Daten überträgt, an diesen Computer stecken und <b>Installieren</b> drücken. Den seriellen Anschluss wählen, der erscheint (oft „USB Serial“ oder „CH340“).</li>
+  <li>Nach der Installation fragt die Seite nach eurem WLAN (2,4 GHz). Das Panel verbindet sich und sucht rahmen selbst.</li>
+  <li>Den Link öffnen, den die Seite dann zeigt, oder in der Web-App von rahmen <b>Einstellungen › Rahmen</b>, und <b>Verbinden</b> drücken. Das Panel zeigt denselben Hinweis mit einem Code zum Scannen.</li>
+</ol>
+
+<p class="muted">
+  <span lang="en">No computer at hand? A panel that already runs the firmware opens its own Wi-Fi “rahmen-setup” when it has none to join; its screen says how to go on with a phone. The Wi-Fi password you type here goes over the cable to the panel and nowhere else.</span>
+  <span lang="de">Kein Computer zur Hand? Ein Panel, auf dem die Firmware schon läuft, öffnet sein eigenes WLAN „rahmen-setup“, wenn es keines kennt; auf dem Bildschirm steht, wie es mit dem Handy weitergeht. Das WLAN-Passwort, das ihr hier eingebt, geht über das Kabel ans Panel und nirgendwohin sonst.</span>
+</p>
+
+<!-- ESP Web Tools, put next to this page by tools.sh in a fixed, checked version -->
+<script type="module" src="esp-web-tools/install-button.js"></script>
+<script>
+  const html = document.documentElement, link = document.getElementById('lang');
+  const set = (de) => { html.classList.toggle('de', de); html.lang = de ? 'de' : 'en'; link.textContent = de ? 'English' : 'Deutsch'; };
+  set((navigator.language || '').toLowerCase().startsWith('de'));
+  link.onclick = (e) => { e.preventDefault(); set(!html.classList.contains('de')); };
+  document.getElementById('board').onchange = (e) => document.getElementById('install').setAttribute('manifest', e.target.value + '.json');
+</script>
+</html>

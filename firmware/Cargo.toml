@@ -1,0 +1,39 @@
+[package]
+name = "rahmen-firmware"
+version = "0.0.0" # the build takes rahmen's version from ../Cargo.toml, see build.rs
+edition = "2021"
+description = "Firmware for small e-paper panels that show what a rahmen server sends"
+license = "MIT"
+publish = false
+
+# A project of its own: it needs the ESP toolchain, the server does not.
+[workspace]
+
+[[bin]]
+name = "rahmen-firmware"
+harness = false
+
+[features]
+default = ["seeed_e1002"]
+# One feature per board; exactly one is built in. See README.md for adding one.
+seeed_e1002 = []
+
+[profile.release]
+opt-level = "s"
+
+[profile.dev]
+debug = true
+opt-level = "z"
+
+[dependencies]
+log = "0.4"
+anyhow = "1"
+esp-idf-svc = "0.54"
+embedded-graphics = "0.8"
+qrcodegen = "1.8"
+# esp-idf-sys 0.39.0 checks its bindings against libc and fails on 0.2.192, which dropped `flock`
+# for this target. Remove the pin once esp-idf-sys follows.
+libc = "=0.2.191"
+
+[build-dependencies]
+embuild = "0.33"
