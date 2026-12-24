@@ -220,7 +220,8 @@ pub fn package(paths: &Paths) -> Option<Package> {
     let size = entry.metadata().ok()?.len();
     let mut zip = zip::ZipArchive::new(std::fs::File::open(&path).ok()?).ok()?;
     let mut xml = String::new();
-    std::io::Read::read_to_string(&mut zip.by_name("config.xml").ok()?, &mut xml).ok()?;
+    // A real config.xml is a few kB; an upload cannot make the server inflate more than 1 MB.
+    std::io::Read::read_to_string(&mut std::io::Read::take(zip.by_name("config.xml").ok()?, 1 << 20), &mut xml).ok()?;
     let attr = |tag: &str, name: &str| -> Option<String> {
         let start = xml.find(tag)?;
         let rest = &xml[start..];
