@@ -30,45 +30,78 @@ static BOLD: &[u8] = include_bytes!("../fonts/FiraSans-Bold.ttf");
 /// Bump when the placeholder data or the drawing changes, so cached renders are redone.
 pub const VERSION: u32 = 21;
 
-/// Where the information goes: a 640 px column of tiles beside a 4:3 photo. The one layout
-/// there is; whether a picture gets it at all is `layout_for`'s answer.
+/// Where the information goes: on a landscape panel a 640 px column of tiles beside a 4:3
+/// photo; on a portrait panel the same tiles in a strip of two columns below the photo. The
+/// same tiles both ways; whether a picture gets them at all is `layout_for`'s answer.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Layout {
     Quarter,
+    Strip,
 }
 
 impl Layout {
     pub fn key(self) -> &'static str {
-        "quarter"
+        match self {
+            Layout::Quarter => "quarter",
+            Layout::Strip => "strip",
+        }
     }
     pub fn parse(s: &str) -> Option<Layout> {
-        (s == "quarter").then_some(Layout::Quarter)
+        match s {
+            "quarter" => Some(Layout::Quarter),
+            "strip" => Some(Layout::Strip),
+            _ => None,
+        }
     }
-    /// The cutout format the photo wants.
+    /// The cutout format the photo wants. Upright it is the photo's portrait cutout, trimmed
+    /// around its centre to the room above the strip.
     pub fn format(self) -> &'static str {
-        "wide"
+        match self {
+            Layout::Quarter => "wide",
+            Layout::Strip => "full_portrait",
+        }
     }
-    /// The photo's region (x, y, w, h) on the logical landscape panel.
+    /// The photo's region (x, y, w, h) on the logical panel (2560Ã1440 or 1440Ã2560).
     fn photo_rect(self) -> (u32, u32, u32, u32) {
-        (0, 0, 1920, 1440)
+        match self {
+            Layout::Quarter => (0, 0, 1920, 1440),
+            Layout::Strip => (0, 0, 1440, 1520),
+        }
     }
     fn info_rect(self) -> (u32, u32, u32, u32) {
-        (1920, 0, 640, 1440)
+        match self {
+            Layout::Quarter => (1920, 0, 640, 1440),
+            Layout::Strip => (0, 1520, 1440, 1040),
+        }
+    }
+    /// The columns the tiles go into, inside `info_rect`: weather and timetable in the first,
+    /// homework and calendar after them, or in the second when there is one.
+    fn columns(self) -> Vec<(u32, u32, u32, u32)> {
+        match self {
+            Layout::Quarter => vec![self.info_rect()],
+            Layout::Strip => vec![(0, 1524, 720, 1036), (720, 1524, 720, 1036)],
+        }
+    }
+    /// The hairline between photo and information (x, y, w, h).
+    fn hairline(self) -> (i32, i32, i32, i32) {
+        let (x, y, w, h) = self.info_rect();
+        match self {
+            Layout::Quarter => (x as i32, 0, 4, h as i32),
+            Layout::Strip => (0, y as i32, w as i32, 4),
+        }
     }
 }
 
 /// Which picture gets the column: with the setting "auto" any day that has something to show
 /// (lessons, appointments, homework; the weather alone goes on the photo as an overlay),
-/// "quarter" every picture, "none" no picture. Drawn for a landscape panel only. Older
-/// settings name layouts that no longer exist; they mean "auto".
+/// "quarter" every picture, "none" no picture. A portrait panel gets the strip instead of the
+/// column. Older settings name layouts that no longer exist; they mean "auto".
 pub fn layout_for(setting: &str, d: &DayData, portrait: bool) -> Option<Layout> {
-    if portrait {
-        return None;
-    }
+    let layout = if portrait { Layout::Strip } else { Layout::Quarter };
     match setting {
         "none" => None,
-        "quarter" => Some(Layout::Quarter),
-        _ => d.has_content().then_some(Layout::Quarter),
+        "quarter" => Some(layout),
+        _ => d.has_content().then_some(layout),
     }
 }
 
@@ -808,10 +841,10 @@ pub fn render_captioned(path: &Path, crop: Option<Crop>, fit: &str, caption: &st
     render::finish(&idx, disp, t)
 }
 
-/// The photo beside the column of tiles.
+/// The photo beside the column of tiles, or above the strip.
 pub fn render(layout: Layout, d: &DayData, photo: &PhotoIn, disp: &Display, t: &Tone) -> Result<Rendered> {
     let (tw, th) = disp.logical_size();
-    anyhow::ensure!(tw > th, "info layouts need a landscape panel");
+    anyhow::ensure!((tw > th) == (layout == Layout::Quarter), "the column needs a landscape panel, the strip a portrait one");
     let ink = Inks::of(t);
     let mut canvas = RgbImage::from_pixel(tw, th, Rgb(ink.white));
     let bg = if disp.background == "black" { [0, 0, 0] } else { [255, 255, 255] };
@@ -825,11 +858,12 @@ pub fn render(layout: Layout, d: &DayData, photo: &PhotoIn, disp: &Display, t: &
         let mut pen = Pen::new(&mut canvas);
         pen.rect(info.0 as i32, info.1 as i32, info.2 as i32, info.3 as i32, ink.white);
         // a hairline between photo and information
-        pen.rect(info.0 as i32, 0, 4, th as i32, ink.black);
+        let (hx, hy, hw, hh) = layout.hairline();
+        pen.rect(hx, hy, hw, hh, ink.black);
         if let Some(c) = &photo.caption {
             caption_plate(&mut pen, &ink, rect.0 as f32 + 36.0, (rect.1 + rect.3) as f32 - 36.0, rect.2 as f32 * 0.6, c);
         }
-        draw_quarter(&mut pen, &ink, d, info);
+        draw_quarter(&mut pen, &ink, d, &layout.columns());
     }
     let idx = render::quantize(&canvas, &t.measured, t.dither != "none");
     render::finish(&idx, disp, t)
@@ -1289,22 +1323,25 @@ fn timetable_two(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, today: &DayD
     y + h
 }
 
-fn draw_quarter(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u32)) {
+fn draw_quarter(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, u32)]) {
     // from loose to tight: the first packing that leaves the calendar room wins
     let clean = pen.img.clone();
     for (i, dn) in DENSE.iter().enumerate() {
-        if quarter_at(pen, ink, d, rect, *dn) || i + 1 == DENSE.len() {
+        if quarter_at(pen, ink, d, cols, *dn) || i + 1 == DENSE.len() {
             break;
         }
         *pen.img = clean.clone();
     }
 }
 
-/// The column at one packing; false when the calendar did not get a line for each section.
-fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u32), dn: Dense) -> bool {
-    let (rx, ry, rw, rh) = (rect.0 as f32, rect.1 as f32, rect.2 as f32, rect.3 as f32);
+/// The tiles at one packing; false when the calendar did not get a line for each section.
+/// `cols`: one column for everything, or two (weather and timetable, then the rest).
+fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, u32)], dn: Dense) -> bool {
     let pad = 28.0;
-    let (x, w) = (rx + pad + 4.0, rw - 2.0 * pad - 4.0);
+    let battery_h = if d.weather.battery.is_some() { 30.0 } else { 0.0 };
+    // left edge, width, top and bottom of a column's tiles
+    let inner = |r: (u32, u32, u32, u32)| (r.0 as f32 + pad + 4.0, r.2 as f32 - 2.0 * pad - 4.0, r.1 as f32 + pad, (r.1 + r.3) as f32 - pad - battery_h);
+    let (x, w, top, _) = inner(cols[0]);
     let gap = dn.gap;
     let mut weather = d.weather.clone();
     if !dn.hours {
@@ -1320,8 +1357,7 @@ fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u32)
         }
         _ => {}
     }
-    let bottom = ry + rh - pad - if d.weather.battery.is_some() { 30.0 } else { 0.0 };
-    let mut y = ry + pad;
+    let mut y = top;
     let morning = !d.afternoon;
     // afternoon: tomorrow's weather rides along in the weather line, not in a row of its own
     if !morning && !d.evening {
@@ -1371,6 +1407,16 @@ fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, rect: (u32, u32, u32, u32)
         };
         y = timetable_tile(pen, ink, x, y, w, title.as_deref(), src, dn) + gap;
     }
+
+    // the rest goes on below, or at the top of the second column
+    let (x, w, bottom) = match cols.get(1) {
+        Some(c) => {
+            let (cx, cw, ct, cb) = inner(*c);
+            y = ct;
+            (cx, cw, cb)
+        }
+        None => (x, w, inner(cols[0]).3),
+    };
 
     if !morning {
         let hw: Vec<(&str, &str)> = d.kids.iter().flat_map(|k| k.homework.iter().map(move |h| (k.name.as_str(), h.as_str()))).collect();
@@ -1455,6 +1501,11 @@ mod preview {
                 let out = dir.join(format!("rahmen-preview-{}-{lang}.jpg", if evening { "evening" } else if afternoon { "afternoon" } else { "morning" }));
                 std::fs::write(&out, r.sim_jpeg).unwrap();
                 println!("{}", out.display());
+                let upright = Display { mount: "portrait_ccw".into(), ..Display::default() };
+                let r = render(Layout::Strip, &d, &PhotoIn { path: &photo, crop: None, caption: None }, &upright, &Tone::default()).unwrap();
+                let out = dir.join(format!("rahmen-preview-portrait-{}-{lang}.jpg", if evening { "evening" } else if afternoon { "afternoon" } else { "morning" }));
+                std::fs::write(&out, r.sim_jpeg).unwrap();
+                println!("{}", out.display());
             }
             // the photo alone with the weather box
             let mut w = placeholder(date, false, true).weather;
@@ -1522,5 +1573,75 @@ mod tests {
         let w = WasteLine { soon: "Morgen: Restmüll".into(), rest: "Papier Mi 7.1.".into() };
         assert_eq!(w.text(), "Morgen: Restmüll · Papier Mi 7.1.");
         assert_eq!(WasteLine { soon: String::new(), rest: "Papier Mi 7.1.".into() }.text(), "Papier Mi 7.1.");
+    }
+}
+
+/// The landscape column stays byte for byte what it was before the portrait strip (#2).
+#[cfg(test)]
+mod same_as_before {
+    use super::*;
+    use sha2::Digest;
+
+    #[test]
+    fn column_digest() {
+        let dir = std::env::temp_dir().join(format!("rahmen-qd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let photo = dir.join("p.jpg");
+        image::RgbImage::from_fn(1600, 1200, |x, y| image::Rgb([(x / 7) as u8, (y / 5) as u8, 150])).save(&photo).unwrap();
+        let disp = Display { mount: "landscape".into(), ..Display::default() };
+        let date = NaiveDate::from_ymd_opt(2027, 1, 12).unwrap();
+        let mut h = sha2::Sha256::new();
+        for (afternoon, evening) in [(false, false), (true, false), (true, true)] {
+            let mut d = placeholder(date, afternoon, true).evening(evening);
+            d.weather.battery = Some(Battery { pct: 70, days: 15, charging: false });
+            h.update(render(Layout::Quarter, &d, &PhotoIn { path: &photo, crop: None, caption: Some("Caption".into()) }, &disp, &Tone::default()).unwrap().png);
+        }
+        let d: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        println!("DIGEST {d}");
+        assert_eq!(d, "f585727c19a65aac6801648116a8d34606e90e22e7165b62848679a8674f72e3");
+    }
+}
+
+#[cfg(test)]
+mod strip_tests {
+    use super::*;
+
+    fn photo() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("rahmen-strip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("p.jpg");
+        image::RgbImage::from_fn(1600, 1200, |x, y| image::Rgb([(x / 7) as u8, (y / 5) as u8, 150])).save(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn a_portrait_frame_gets_the_strip() {
+        let d = placeholder(NaiveDate::from_ymd_opt(2027, 1, 12).unwrap(), false, true);
+        assert_eq!(layout_for("auto", &d, true), Some(Layout::Strip));
+        assert_eq!(layout_for("quarter", &d, false), Some(Layout::Quarter));
+        assert_eq!(layout_for("none", &d, true), None);
+        assert_eq!(Layout::parse("strip"), Some(Layout::Strip));
+        // upright the photo comes from its portrait cutout
+        assert_eq!((Layout::Strip.format(), Layout::Quarter.format()), ("full_portrait", "wide"));
+    }
+
+    #[test]
+    fn the_strip_draws_below_the_photo_in_both_columns() {
+        let p = photo();
+        let disp = Display { mount: "portrait_ccw".into(), ..Display::default() };
+        let date = NaiveDate::from_ymd_opt(2027, 1, 12).unwrap();
+        for (afternoon, evening) in [(false, false), (true, false), (true, true)] {
+            let d = placeholder(date, afternoon, true).evening(evening);
+            let r = render(Layout::Strip, &d, &PhotoIn { path: &p, crop: None, caption: None }, &disp, &Tone::default()).unwrap();
+            let sim = image::load_from_memory(&r.sim_jpeg).unwrap().to_luma8();
+            assert!(sim.height() > sim.width(), "upright preview");
+            // both columns of the strip carry ink, the strip starts below the photo
+            let (w, h) = (sim.width(), sim.height());
+            let ink = |x0: u32, x1: u32| (h * 62 / 100..h * 95 / 100).flat_map(|y| (x0..x1).map(move |x| (x, y))).filter(|&(x, y)| sim.get_pixel(x, y)[0] < 100).count();
+            assert!(ink(5, w / 2 - 5) > 500 && ink(w / 2 + 5, w - 5) > 500, "{afternoon} {evening}");
+        }
+        // and the column refuses a portrait panel
+        let d = placeholder(date, false, true);
+        assert!(render(Layout::Quarter, &d, &PhotoIn { path: &p, crop: None, caption: None }, &disp, &Tone::default()).is_err());
     }
 }

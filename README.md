@@ -256,7 +256,8 @@ in the log with the token's name.
 
 ## 3. Information beside the picture
 
-All of it is optional and set up in the web app under **Info**:
+On a frame hanging in landscape the information is a column beside the photo; in portrait the
+same tiles go into a strip below it. All of it is optional and set up in the web app under **Info**:
 
 - **Weather** from [Open-Meteo](https://open-meteo.com) (choose the model, e.g. DWD ICON), with
   a second place if you like.

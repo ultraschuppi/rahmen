@@ -1140,15 +1140,16 @@ routes.infos = async (arg) => {
   const cals = info.calendars.filter((c) => c.url);
   const kids = info.untis.kids.filter((k) => k.user);
   const isSki = (x) => x.key.startsWith('ski-');
-  const preview = (when) => `/info-preview?layout=quarter&when=${when}&t=${Date.now()}`;
+  const upright = (data.frame_mount || '').startsWith('portrait');
+  const preview = (when) => `/info-preview?layout=${upright ? 'strip' : 'quarter'}&when=${when}&t=${Date.now()}`;
   view.innerHTML = `
     <div class="spread"><h1>${t('Info', 'Infos')}</h1><button id="refresh">${t('Fetch now', 'Jetzt abrufen')}</button></div>
     <section class="card tight stack">
       <div class="spread"><b class="small">${t('How it looks today', 'So sieht es heute aus')}</b>
         <div class="seg"><button class="on" data-pv="morning">${t('morning', 'morgens')}</button><button data-pv="afternoon">${t('afternoon', 'nachmittags')}</button></div></div>
-      <div class="frame landscape"><img id="pv" src="${preview('morning')}" alt="${t('Preview of the info', 'Vorschau der Infos')}"></div>
-      <label class="field">${t('Column next to the picture', 'Spalte neben dem Bild')}<select id="infol">${[['auto', t('Automatic, when there is something to show', 'Automatisch, wenn es etwas zu zeigen gibt')], ['none', t('Never, just the picture with the weather', 'Nie, nur das Bild mit dem Wetter')], ['quarter', t('Always', 'Immer')]].map(([k, l]) => `<option value="${k}" ${s.display.info_layout === k || (k === 'auto' && !['none', 'quarter'].includes(s.display.info_layout)) ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-      <p class="small muted">${t('Only for frames hanging in landscape. Without a configured source, the frame shows placeholders.', 'Nur für quer hängende Rahmen. Ohne eingerichtete Quelle zeigt der Rahmen Platzhalter.')}</p>
+      <div class="frame ${upright ? 'portrait' : 'landscape'}"><img id="pv" src="${preview('morning')}" alt="${t('Preview of the info', 'Vorschau der Infos')}"></div>
+      <label class="field">${upright ? t('Tiles below the picture', 'Kacheln unter dem Bild') : t('Column next to the picture', 'Spalte neben dem Bild')}<select id="infol">${[['auto', t('Automatic, when there is something to show', 'Automatisch, wenn es etwas zu zeigen gibt')], ['none', t('Never, just the picture with the weather', 'Nie, nur das Bild mit dem Wetter')], ['quarter', t('Always', 'Immer')]].map(([k, l]) => `<option value="${k}" ${s.display.info_layout === k || (k === 'auto' && !['none', 'quarter'].includes(s.display.info_layout)) ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <p class="small muted">${t('In landscape a column beside the picture, in portrait a strip below it. Without a configured source, the frame shows placeholders.', 'Quer eine Spalte neben dem Bild, hochkant ein Streifen darunter. Ohne eingerichtete Quelle zeigt der Rahmen Platzhalter.')}</p>
     </section>
     <section class="card hub">
       ${hubRow('#/infos/wetter', t('Weather', 'Wetter'), errLine((x) => x.key.startsWith('forecast'), wetter), state(!!info.weather.place, (x) => x.key.startsWith('forecast')))}
