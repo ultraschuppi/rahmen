@@ -194,7 +194,7 @@ pub fn apply_tone(img: &mut RgbImage, t: &Tone) {
     }
 }
 
-fn nearest(pal: &[[f32; 3]; 6], r: f32, g: f32, b: f32) -> usize {
+fn nearest(pal: &[[f32; 3]], r: f32, g: f32, b: f32) -> usize {
     let mut best = 0;
     let mut bd = f32::MAX;
     for (i, c) in pal.iter().enumerate() {
@@ -209,10 +209,10 @@ fn nearest(pal: &[[f32; 3]; 6], r: f32, g: f32, b: f32) -> usize {
     best
 }
 
-/// RGB → ink indices 0..5, dithered against the measured ink colours.
-pub fn quantize(img: &RgbImage, measured: &[[u8; 3]; 6], dither: bool) -> GrayImage {
+/// RGB → ink indices (0..palette length), dithered against the measured ink colours.
+pub fn quantize(img: &RgbImage, measured: &[[u8; 3]], dither: bool) -> GrayImage {
     let (w, h) = img.dimensions();
-    let pal: [[f32; 3]; 6] = measured.map(|c| c.map(|v| v as f32));
+    let pal: Vec<[f32; 3]> = measured.iter().map(|c| c.map(|v| v as f32)).collect();
     let mut out = GrayImage::new(w, h);
     let wu = w as usize;
     let mut cur = vec![[0f32; 3]; wu + 2];
@@ -289,11 +289,11 @@ pub fn png_indexed(idx: &GrayImage) -> Result<Vec<u8>> {
 }
 
 /// What the panel will roughly look like: indices painted in the measured ink colours.
-pub fn simulate(idx: &GrayImage, measured: &[[u8; 3]; 6], max_side: u32) -> RgbImage {
+pub fn simulate(idx: &GrayImage, measured: &[[u8; 3]], max_side: u32) -> RgbImage {
     let (w, h) = idx.dimensions();
     let s = (max_side as f32 / w.max(h) as f32).min(1.0);
     let (sw, sh) = (((w as f32 * s) as u32).max(1), ((h as f32 * s) as u32).max(1));
-    let full = RgbImage::from_fn(w, h, |x, y| Rgb(measured[idx.get_pixel(x, y)[0].min(5) as usize]));
+    let full = RgbImage::from_fn(w, h, |x, y| Rgb(measured[(idx.get_pixel(x, y)[0] as usize).min(measured.len() - 1)]));
     imageops::resize(&full, sw, sh, FilterType::Triangle)
 }
 

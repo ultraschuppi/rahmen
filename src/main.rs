@@ -11,6 +11,7 @@ mod cli;
 mod auth;
 mod cutout;
 mod info;
+mod inks;
 mod db;
 mod device;
 mod discover;

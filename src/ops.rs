@@ -508,7 +508,7 @@ fn panels_preview(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
     if let Some(p) = &draft {
         // the same checks a stored page gets
         let mut probe = PanelConfig { pages: [("draft".to_string(), p.clone())].into(), ..Default::default() };
-        probe.validate().map_err(bad)?;
+        probe.validate(panel.panel.inks.min_every).map_err(bad)?;
     }
     let sc = Sched::new(&st.db);
     match pages::preview(&sc, &st.paths, &d.device_id, &panel, draft.as_ref(), v.get("page").and_then(Value::as_str)) {
