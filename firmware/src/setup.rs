@@ -18,6 +18,8 @@ use anyhow::{anyhow, Context, Result};
 use esp_idf_svc::hal::delay::FreeRtos;
 use esp_idf_svc::hal::uart::UartDriver;
 use esp_idf_svc::http::server::{Configuration as ServerConfig, EspHttpServer};
+use esp_idf_svc::ipv4::{Configuration as IpConfiguration, Ipv4Addr, Mask, RouterConfiguration, Subnet};
+use esp_idf_svc::netif::{EspNetif, NetifConfiguration};
 use esp_idf_svc::http::Method;
 use esp_idf_svc::io::Write;
 use esp_idf_svc::sys;
@@ -77,6 +79,16 @@ pub fn run(mut wifi: BlockingWifi<EspWifi<'static>>, store: Store, panel: &mut P
         auth_method: AuthMethod::WPA2Personal,
         ..Default::default()
     });
+    // Phones are told to ask this device for names (the library's default is a name server on
+    // the internet, which nobody reaches from here): only then do they notice that this Wi-Fi
+    // wants them to open a page, and open it.
+    let [a, b, c, d] = AP_IP;
+    let here = Ipv4Addr::new(a, b, c, d);
+    let router = RouterConfiguration { subnet: Subnet { gateway: here, mask: Mask(24) }, dhcp_enabled: true, dns: Some(here), secondary_dns: None };
+    // its own key: the one it replaces still exists while this one is made
+    let key = "WIFI_AP_SETUP".try_into().map_err(|_| anyhow!("netif key too long"))?;
+    let netif = EspNetif::new_with_conf(&NetifConfiguration { key, ip_configuration: Some(IpConfiguration::Router(router)), ..NetifConfiguration::wifi_default_router() })?;
+    wifi.wifi_mut().swap_netif_ap(netif)?;
     wifi.set_configuration(&access_point)?;
     wifi.start()?;
     wifi.wait_netif_up()?;
@@ -85,13 +97,13 @@ pub fn run(mut wifi: BlockingWifi<EspWifi<'static>>, store: Store, panel: &mut P
     let store = Arc::new(Mutex::new(store));
     let mut server = EspHttpServer::new(&ServerConfig { uri_match_wildcard: true, ..Default::default() })?;
 
-    let form = form_page(&current, &names, None);
+    let form = form_page(&current, !current.password.is_empty(), &names, None);
     server.fn_handler("/", Method::Get, move |req| -> Result<()> {
         req.into_response(200, None, &HTML_HEADERS)?.write_all(form.as_bytes())?;
         Ok(())
     })?;
 
-    let (saved_flag, names_again, store_for_page) = (saved.clone(), names.clone(), store.clone());
+    let (saved_flag, names_again, store_for_page, before) = (saved.clone(), names.clone(), store.clone(), current.clone());
     server.fn_handler("/save", Method::Post, move |mut req| -> Result<()> {
         let mut body = [0u8; 1024];
         let mut len = 0;
@@ -110,8 +122,12 @@ pub fn run(mut wifi: BlockingWifi<EspWifi<'static>>, store: Store, panel: &mut P
                 _ => {}
             }
         }
+        // the same Wi-Fi as before and no password typed: the stored one stays
+        if new.password.is_empty() && !new.ssid.is_empty() && new.ssid == before.ssid {
+            new.password = before.password.clone();
+        }
         let page = match check(&new) {
-            Err(problem) => form_page(&new, &names_again, Some(problem)),
+            Err(problem) => form_page(&new, false, &names_again, Some(problem)),
             Ok(()) => {
                 store_for_page.lock().unwrap().save(&new)?;
                 saved_flag.store(true, Ordering::Relaxed);
@@ -380,7 +396,9 @@ fn page(body: &str) -> String {
     )
 }
 
-fn form_page(values: &Settings, networks: &[String], problem: Option<&str>) -> String {
+/// `keeps_password`: the panel has a password for the Wi-Fi named in `values`, which stays
+/// when the field is left empty. It is never sent to the page.
+fn form_page(values: &Settings, keeps_password: bool, networks: &[String], problem: Option<&str>) -> String {
     let options: String = networks.iter().map(|n| format!("<option value=\"{}\">", escape(n))).collect();
     let problem = problem.map(|p| format!("<p class=problem role=alert>{}</p>", escape(p))).unwrap_or_default();
     page(&format!(
@@ -389,13 +407,14 @@ fn form_page(values: &Settings, networks: &[String], problem: Option<&str>) -> S
          <input id=ssid name=ssid list=networks maxlength=32 required autocapitalize=none value=\"{}\">\
          <datalist id=networks>{options}</datalist><small>2.4 GHz only.</small>\
          <label for=password>Wi-Fi password</label>\
-         <input id=password name=password type=password maxlength=64 autocomplete=off autocapitalize=none>\
+         <input id=password name=password type=password maxlength=64 autocomplete=off autocapitalize=none placeholder=\"{}\">\
          <label class=check><input type=checkbox onchange=\"document.getElementById('password').type=this.checked?'text':'password'\">Show the password</label>\
          <label for=server>Server address (optional)</label>\
          <input id=server name=server type=url maxlength=120 placeholder=\"http://192.168.1.30:8765\" value=\"{}\">\
          <small>Where rahmen runs. Leave it empty: the panel finds rahmen on this Wi-Fi by itself.</small>\
          <button>Save and restart</button></form>",
         escape(&values.ssid),
+        if keeps_password { "leave empty to keep the stored one" } else { "" },
         escape(&values.server),
     ))
 }
