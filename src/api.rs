@@ -952,7 +952,15 @@ pub async fn panel_action(State(st): State<Shared>, Path((id, action)): Path<(St
             st.db.conn().execute("DELETE FROM devices WHERE device_id=?", [&id])?;
             // its battery readings go too: without the device row nobody knows whose they were
             st.db.conn().execute("DELETE FROM telemetry WHERE device_id=?", [&id])?;
-            st.db.event("info", &trh!("Frame {id} removed", "Rahmen {id} entfernt"), Some(&id));
+            if crate::panels::picture(d.kind.as_deref()).is_some() {
+                // its id never comes back: its pages and the answer kept in memory go with it
+                st.db.conn().execute("DELETE FROM panel_config WHERE device_id=?", [&id])?;
+                st.db.conn().execute("DELETE FROM panel_slots WHERE device_id=?", [&id])?;
+                crate::picture::forget(&id);
+                st.db.event("info", &trh!("Picture address {id} removed", "Bildadresse {id} entfernt"), Some(&id));
+            } else {
+                st.db.event("info", &trh!("Frame {id} removed", "Rahmen {id} entfernt"), Some(&id));
+            }
         }
         "rename" => {
             let name: String = body.and_then(|b| b.0.name).unwrap_or_default().chars().take(40).collect();

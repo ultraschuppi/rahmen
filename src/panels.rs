@@ -20,7 +20,7 @@ use image::GrayImage;
 use std::path::Path;
 
 use crate::db::Crop;
-use crate::inks::{InkSet, SPECTRA6};
+use crate::inks::{InkSet, BW, SPECTRA6};
 use crate::render;
 use crate::settings::{Display, Tone};
 
@@ -38,6 +38,9 @@ pub struct Small {
     pub h: u32,
     /// Its inks: colours, controller codes, bits per pixel (`inks.rs`).
     pub inks: &'static InkSet,
+    /// Runs our firmware (`firmware/`). Without it the panel is a picture address (#42): it
+    /// fetches a PNG from `/picture/<secret>.png` and is never announced or paired.
+    pub firmware: bool,
     /// Battery voltage in mV → percent.
     battery: &'static [(f64, f64)],
 }
@@ -50,10 +53,27 @@ pub const E1002: Small = Small {
     w: 800,
     h: 480,
     inks: &SPECTRA6,
+    firmware: true,
     battery: &[(3270.0, 0.0), (3410.0, 10.0), (3750.0, 50.0), (3960.0, 90.0), (4150.0, 100.0)],
 };
 
-pub const ALL: [&Small; 1] = [&E1002];
+/// Picture addresses (#42): a panel of this size and these inks, driven by whatever fetches the
+/// picture (ESPHome, a script on a Pi, another firmware). More only for devices someone has.
+pub const PIC_S6: Small = Small { kind: "picture_spectra6_800x480", id_prefix: "pic_", key: "pic6", name: "Spectra 6 · 800×480", w: 800, h: 480, inks: &SPECTRA6, firmware: false, battery: &[] };
+pub const PIC_BW: Small = Small { kind: "picture_bw_800x480", id_prefix: "pic_", key: "picbw", name: "1-bit · 800×480", w: 800, h: 480, inks: &BW, firmware: false, battery: &[] };
+pub const PIC_S6_LARGE: Small = Small { kind: "picture_spectra6_1600x1200", id_prefix: "pic_", key: "pic6l", name: "Spectra 6 · 1600×1200", w: 1600, h: 1200, inks: &SPECTRA6, firmware: false, battery: &[] };
+
+pub const ALL: [&Small; 4] = [&E1002, &PIC_S6, &PIC_BW, &PIC_S6_LARGE];
+
+/// A picture address preset by its kind.
+pub fn picture(kind: Option<&str>) -> Option<&'static Small> {
+    small(kind).filter(|s| !s.firmware)
+}
+
+/// Whether an id or a kind names a picture address: those are made in the web app only.
+pub fn is_picture(id: &str, kind: Option<&str>) -> bool {
+    ALL.iter().any(|p| !p.firmware && (id.starts_with(p.id_prefix) || kind == Some(p.kind)))
+}
 
 /// The small panel a device kind stands for; `None` for the Samsung frame.
 pub fn small(kind: Option<&str>) -> Option<&'static Small> {
@@ -120,6 +140,9 @@ impl Hung {
 impl Small {
     pub fn battery_pct(&self, mv: f64) -> f64 {
         let c = self.battery;
+        if c.is_empty() {
+            return 0.0;
+        }
         if mv <= c[0].0 {
             return 0.0;
         }

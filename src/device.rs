@@ -54,6 +54,10 @@ fn upsert(st: &AppState, body: &Value, ip: &str) -> Result<Device, Response> {
     if !valid_id(&id) {
         return Err(err(StatusCode::BAD_REQUEST, "invalid device_id"));
     }
+    // a picture address is made in the web app, never announced
+    if panels::is_picture(&id, s(body, "kind").as_deref()) {
+        return Err(err(StatusCode::BAD_REQUEST, "picture addresses are added in the web app"));
+    }
     // A small panel is one by its id. The kind decides how the token is handed out, and an
     // announcement comes from anybody: it must not be able to claim the other sort.
     let by_id = panels::ALL.iter().find(|p| id.starts_with(p.id_prefix));
@@ -203,7 +207,8 @@ fn auth(st: &AppState, id: &str, headers: &HeaderMap, ip: &str) -> Result<Device
         .and_then(|v| v.strip_prefix("Bearer "))
         .unwrap_or("");
     match st.db.device(id) {
-        Some(d) if d.approved && !tok.is_empty() && d.token.as_deref().is_some_and(|t| same(t, tok)) => {
+        // a picture address has a hashed secret and only its own route (`picture`)
+        Some(d) if d.approved && panels::picture(d.kind.as_deref()).is_none() && !tok.is_empty() && d.token.as_deref().is_some_and(|t| same(t, tok)) => {
             let _ = st.db.conn().execute("UPDATE devices SET last_seen=?, ip=? WHERE device_id=?", params![now(), ip, id]);
             Ok(d)
         }

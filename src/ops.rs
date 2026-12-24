@@ -325,6 +325,22 @@ pub const ALL: &[Op] = &[
         args: schema!(r#""id": {"type": "integer"}"#, r#"["id"]"#),
         run: tokens_revoke,
     },
+    Op {
+        name: "picture_add",
+        about: "Adds a picture address (#42): a panel without our firmware that fetches its picture as a PNG from a URL on the home network. preset: picture_spectra6_800x480, picture_bw_800x480 or picture_spectra6_1600x1200. The secret in the answer is shown once.",
+        needs: Needs::Person,
+        reads: false,
+        args: schema!(r#""preset": {"type": "string", "enum": ["picture_spectra6_800x480", "picture_bw_800x480", "picture_spectra6_1600x1200"]}, "name": {"type": "string"}"#, r#"["preset"]"#),
+        run: picture_add,
+    },
+    Op {
+        name: "picture_renew",
+        about: "Gives a picture address a new secret; the old address stops working at once. The new secret is shown once.",
+        needs: Needs::Person,
+        reads: false,
+        args: schema!(r#""id": {"type": "string"}"#, r#"["id"]"#),
+        run: picture_renew,
+    },
 ];
 
 pub fn find(name: &str) -> Option<&'static Op> {
@@ -704,12 +720,34 @@ fn tokens_revoke(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
     Ok(Out::Json(json!({ "ok": true })))
 }
 
+/// A picture address's secret goes out once, with the path to put after the server's address.
+fn picture_answer(st: &Shared, d: &crate::db::Device, secret: &str) -> Value {
+    let path = crate::picture::path(secret);
+    json!({ "panel": panel_json(st, d, false), "secret": secret, "path": path, "url": crate::net::server_url(st.port).map(|u| format!("{u}{path}")) })
+}
+
+fn picture_add(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
+    let name = v.get("name").and_then(Value::as_str).unwrap_or("");
+    let (d, secret) = crate::picture::add(&st.db, text(v, "preset")?, name).map_err(bad)?;
+    let id = &d.device_id;
+    st.db.event("info", &trh!("Picture address {id} added", "Bildadresse {id} angelegt"), Some(id));
+    Ok(Out::Json(picture_answer(st, &d, &secret)))
+}
+
+fn picture_renew(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
+    let id = text(v, "id")?;
+    let secret = crate::picture::renew(&st.db, id).map_err(missing)?;
+    let d = st.db.device(id).ok_or_else(|| missing("gone"))?;
+    st.db.event("info", &trh!("Picture address {id} has a new secret", "Bildadresse {id} hat ein neues Geheimnis"), Some(id));
+    Ok(Out::Json(picture_answer(st, &d, &secret)))
+}
+
 /// Runs an operation off the async threads: they read the database and may draw.
 pub async fn call(st: &Shared, actor: &Actor, name: &str, args: Value) -> Res {
     let op = find(name).ok_or_else(|| missing(format!("there is no operation '{name}'")))?;
     if !op.allowed(actor) {
         return Err(forbidden(match op.needs {
-            Needs::Person => "managing access is only possible signed in to the web app, not with a token",
+            Needs::Person => "this is only possible signed in to the web app, not with a token (access, picture addresses)",
             Needs::All => "this needs a token with scope 'all'",
             _ => "this needs a token with scope 'tiles' or 'all'",
         }));

@@ -184,6 +184,16 @@ without the information column, until you give it pages of its own (next section
 installed from a release fetches the firmware that belongs to its version and updates its
 panels over Wi-Fi when they wake.
 
+### Any display that can fetch a picture
+
+A display without rahmen's firmware can still show rahmen's pictures if it can load an image
+from a web address: ESPHome, a Raspberry Pi with a Pimoroni Inky Impression, a photo frame
+firmware with "fetch from URL". Under **Settings › Frame › Add a picture address** choose its
+size and colours; it gets an address on your home network that always returns its current
+picture, already dithered to its inks. It behaves like a small panel (the frame's photos or
+pages of its own). It is off until you add one. Details, an ESPHome example and an Inky script:
+[docs/picture-address.md](docs/picture-address.md).
+
 ### Pages of its own, tiles, scripts and assistants
 
 A small panel can show something else than the frame. Under **Settings › Frame › Pages and
@@ -395,6 +405,11 @@ nach der Einstellung **Einstellungen › Language / Sprache**.
    **Infos › Kacheln** oder lasst sie von einem Skript oder KI-Assistenten füllen: Zugangs-Token
    unter **Einstellungen › Zugang**, dann per HTTP (`PUT /api/tiles/<name>`), `rahmen api …` oder
    MCP (`/mcp`). Näheres im englischen Abschnitt „Pages of its own, tiles, scripts and assistants“.
+
+   Ein Display ohne unsere Firmware, das ein Bild von einer Webadresse holen kann (ESPHome, ein Pi
+   mit Inky Impression, eine Bilderrahmen-Firmware), bekommt unter **Einstellungen › Rahmen ›
+   Eine Bildadresse hinzufügen** eine Adresse im WLAN, die immer sein aktuelles Bild liefert. Sie ist
+   aus, bis ihr eine anlegt. Siehe [docs/picture-address.md](docs/picture-address.md).
 
 5. Von unterwegs und „Teilen → rahmen“ unter Android: Tailscale Funnel auf dem Pi (siehe oben), zu
    Hause unter **Einstellungen › Zugang** einen Code holen, am Handy damit einen Passkey anlegen und
