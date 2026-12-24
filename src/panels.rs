@@ -23,7 +23,8 @@ use crate::settings::{Display, Tone};
 pub struct Small {
     /// `kind` the firmware reports.
     pub kind: &'static str,
-    /// Part of render file names.
+    /// Part of render file names. Append a revision (`e1002b`) when the pipeline changes how a
+    /// photo becomes a frame, so files made the old way are not served again.
     pub key: &'static str,
     pub name: &'static str,
     pub w: u32,

@@ -833,6 +833,8 @@ pub async fn panel_action(State(st): State<Shared>, Path((id, action)): Path<(St
         }
         "forget" => {
             st.db.conn().execute("DELETE FROM devices WHERE device_id=?", [&id])?;
+            // its battery readings go too: without the device row nobody knows whose they were
+            st.db.conn().execute("DELETE FROM telemetry WHERE device_id=?", [&id])?;
             st.db.event("info", &trh!("Frame {id} removed", "Rahmen {id} entfernt"), Some(&id));
         }
         "rename" => {

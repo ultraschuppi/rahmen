@@ -57,7 +57,8 @@ fn upsert(st: &AppState, body: &Value, ip: &str) -> Result<Device, Response> {
     let t = now();
     let _ = st.db.conn().execute(
         "INSERT INTO devices(device_id, mac, name, kind, fw_version, first_seen, last_seen, ip) VALUES(?,?,?,?,?,?,?,?) \
-         ON CONFLICT(device_id) DO UPDATE SET mac=excluded.mac, kind=excluded.kind, \
+         ON CONFLICT(device_id) DO UPDATE SET mac=excluded.mac, \
+         kind=CASE WHEN devices.approved=1 THEN devices.kind ELSE excluded.kind END, \
          fw_version=excluded.fw_version, last_seen=excluded.last_seen, ip=excluded.ip, name=COALESCE(devices.name, excluded.name)",
         params![id, s(body, "mac"), s(body, "name"), s(body, "kind"), s(body, "fw_version"), t, t, ip],
     );
@@ -158,7 +159,7 @@ pub async fn frame(
     State(st): State<Shared>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     Path(id): Path<String>,
-    Query(q): Query<SmallQuery>,
+    Query(q): Query<std::collections::HashMap<String, String>>,
     headers: HeaderMap,
 ) -> Response {
     let d = match auth(&st, &id, &headers, &addr.ip().to_string()) {
@@ -166,6 +167,7 @@ pub async fn frame(
         Err(r) => return r,
     };
     if let Some(panel) = panels::small(d.kind.as_deref()) {
+        let q = SmallQuery { battery_mv: q.get("battery_mv").and_then(|v| v.parse().ok()), fw: q.get("fw").cloned() };
         return small_frame(st, d, panel, q, headers).await;
     }
     let st2 = st.clone();
@@ -207,7 +209,8 @@ pub async fn frame(
 }
 
 /// What a small panel tells with its frame request, in place of a status call.
-#[derive(serde::Deserialize, Default)]
+/// Read leniently: a value the panel garbles must not cost it its picture.
+#[derive(Default)]
 pub struct SmallQuery {
     battery_mv: Option<f64>,
     fw: Option<String>,
@@ -227,7 +230,7 @@ async fn small_frame(st: Shared, d: Device, panel: &'static Small, q: SmallQuery
         let fw: Option<String> = q.fw.map(|f| f.chars().take(80).collect());
         st2.db.conn().execute("UPDATE devices SET next_wake=?, fw_version=COALESCE(?, fw_version) WHERE device_id=?", params![wake_at, fw, d.device_id])?;
         let Some(slot) = sc.frame_slot(t) else { return Ok((wake_at, None)) };
-        let Some(photo) = sc.photo_for(&slot, true) else { return Ok((wake_at, None)) };
+        let Some(photo) = sc.photo_for(&slot, true).map(|p| sc.fresh_webcam(&st2.paths, &slot, p)) else { return Ok((wake_at, None)) };
         let key = sc.ensure_small_render(&st2.paths, &photo, panel)?;
         let frame = std::fs::read(st2.paths.renders.join(format!("{key}.bin")))?;
         sc.mark_served(&slot, &photo);
@@ -236,11 +239,20 @@ async fn small_frame(st: Shared, d: Device, panel: &'static Small, q: SmallQuery
     .await;
     let (wake_at, picture) = match res {
         Ok(Ok(r)) => r,
-        Ok(Err(e)) => {
-            st.db.event("error", &trh!("Frame picture failed: {e}", "Rahmenbild fehlgeschlagen: {e}"), Some(&id));
-            return err(StatusCode::INTERNAL_SERVER_ERROR, "render failed");
+        // on battery: say when to try again, and note a failure that repeats only once
+        failed => {
+            let why = match failed {
+                Ok(Err(e)) => e.to_string(),
+                _ => "panic".to_string(),
+            };
+            static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+            let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+            if *last != why {
+                st.db.event("error", &trh!("Panel picture failed: {why}", "Panelbild fehlgeschlagen: {why}"), Some(&id));
+                *last = why;
+            }
+            return (StatusCode::INTERNAL_SERVER_ERROR, [("x-sleep-seconds", "1800")], "render failed").into_response();
         }
-        Err(_) => return err(StatusCode::INTERNAL_SERVER_ERROR, "render failed"),
     };
     // a little late rather than early: its clock is coarse, and early would find the old picture
     let sleep = ((wake_at - now()).max(60) + 20).to_string();
@@ -248,7 +260,7 @@ async fn small_frame(st: Shared, d: Device, panel: &'static Small, q: SmallQuery
         return (StatusCode::NO_CONTENT, [("x-sleep-seconds", sleep)]).into_response();
     };
     let etag = format!("\"{key}\"");
-    if headers.get("if-none-match").and_then(|v| v.to_str().ok()) == Some(etag.as_str()) {
+    if headers.get("if-none-match").and_then(|v| v.to_str().ok()).unwrap_or("").replace("W/", "") == etag {
         return (StatusCode::NOT_MODIFIED, [("etag", etag), ("x-sleep-seconds", sleep)]).into_response();
     }
     ([("etag", etag), ("x-sleep-seconds", sleep), ("content-type", "application/octet-stream".into())], frame).into_response()

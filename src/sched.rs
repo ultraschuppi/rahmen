@@ -492,7 +492,7 @@ impl<'a> Sched<'a> {
     /// A webcam chosen for a slot is fetched shortly before the slot wakes the frame. When
     /// that fails or the picture is too dark, the slot gets a photo instead (unless the
     /// webcam is pinned there, or nothing else is there).
-    fn fresh_webcam(&self, paths: &Paths, slot: &SlotAt, p: Photo) -> Photo {
+    pub(crate) fn fresh_webcam(&self, paths: &Paths, slot: &SlotAt, p: Photo) -> Photo {
         let Some(cam) = &p.webcam else { return p };
         let row = self.db.slot(&slot.key);
         if row.as_ref().is_some_and(|r| r.served_at.is_some()) || !webcam::due(cam, slot.ts - self.early_s(), now()) {
