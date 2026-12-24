@@ -36,6 +36,7 @@ and appointments. Keep the address like a password.
 | Pimoroni Inky Impression 7.3″ (Spectra 6), Waveshare PhotoPainter, other 7.3″ Spectra 6 | 7.3″ six colours, 800 × 480 |
 | 7.5″ black and white (Waveshare 7.5″ V2, TRMNL panel, reTerminal E1001 with other firmware) | 7.5″ black and white, 800 × 480 |
 | Pimoroni Inky Impression 13.3″ | 13.3″ six colours, 1600 × 1200 |
+| Old jailbroken Kindle (see [An old Kindle as a display](kindle.md)) | Kindle, 16 greys, 600 × 800 or 1072 × 1448 |
 
 Other sizes: open an issue, ideally if you have the display and can test.
 

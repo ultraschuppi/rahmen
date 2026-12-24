@@ -91,11 +91,12 @@ fn find(db: &Db, secret: &str) -> Option<(Device, &'static Small)> {
     Some((d, p))
 }
 
-/// The panel's frame bytes as a PNG of its pure inks; grey (0/255) for black and white.
+/// The panel's frame bytes as a PNG of its pure inks: 8-bit grey without alpha for a grey set
+/// (0/255 for black and white, 16 levels for a Kindle), RGB otherwise.
 pub fn png(p: &Small, frame: &[u8]) -> anyhow::Result<Vec<u8>> {
     let idx = p.unpack(frame);
     let mut out = std::io::Cursor::new(Vec::new());
-    if p.inks.pure.len() == 2 {
+    if p.inks.grey {
         let g = image::GrayImage::from_fn(idx.width(), idx.height(), |x, y| image::Luma([p.inks.pure[idx.get_pixel(x, y)[0] as usize][0]]));
         g.write_to(&mut out, image::ImageFormat::Png)?;
     } else {
@@ -305,6 +306,84 @@ mod tests {
         assert!(add(&st.db, "seeed_e1002", "").is_err(), "only picture presets");
     }
 
+    /// Spectra 6 and black and white stay byte for byte as they were when grey came (#46): the
+    /// frame of a photo in every mount, its PNG, and a board quantized to the pure inks.
+    #[test]
+    fn colour_and_black_and_white_output_is_pinned() {
+        use sha2::{Digest, Sha256};
+        let dir = std::env::temp_dir().join(format!("rahmen-pin-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let photo = dir.join("p.png");
+        image::RgbImage::from_fn(1200, 900, |x, y| image::Rgb([(x * 255 / 1199) as u8, (y * 255 / 899) as u8, ((x + y) % 256) as u8])).save(&photo).unwrap();
+        let (d, t) = (crate::settings::Display::default(), crate::settings::Tone::default());
+        let mut h = Sha256::new();
+        for p in [&panels::E1002, &panels::PIC_S6, &panels::PIC_BW, &panels::PIC_S6_LARGE] {
+            for m in crate::settings::MOUNTS {
+                let hung = Hung::new(p, m);
+                let (frame, _) = hung.render(&photo, None, "crop", &d, &t).unwrap();
+                h.update(&frame);
+                h.update(png(p, &frame).unwrap());
+                let board = crate::board::draw(hung.w(), hung.h(), &p.inks.look(), "Pinned", &[crate::board::Slot { key: "x", tile: None }], "Battery 80 %", 1_798_000_100, chrono_tz::Europe::Berlin);
+                h.update(hung.pack(&crate::render::quantize(&board, p.inks.pure, false)));
+            }
+        }
+        let got: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        // made on main before #46; must not change
+        assert_eq!(got, "4f2b7e5dddf02c0dbedec1ba61cba46d90380b5610c50fc27ea05c39ce337d63");
+    }
+
+    /// A Kindle (#46): an 8-bit grey PNG without alpha in its own portrait buffer, sixteen levels
+    /// by luminance, drawn like black and white, and upright unless told otherwise.
+    #[test]
+    fn a_kindle_gets_sixteen_greys_standing_up() {
+        use crate::inks::GREY16;
+        assert_eq!((GREY16.pure[0], GREY16.pure[1], GREY16.pure[2], GREY16.pure[15]), ([0; 3], [255; 3], [17; 3], [238; 3]));
+        let lk = GREY16.look();
+        assert_eq!((lk.good, lk.warn, lk.bad), ([0; 3], [0; 3], [0; 3]), "greys are no colours");
+        assert!(GREY16.pure.contains(&lk.accent));
+        // by luminance: pure green is lighter than pure blue
+        let px = |c: [u8; 3]| GREY16.quantize(&image::RgbImage::from_pixel(1, 1, image::Rgb(c)), GREY16.pure, false).get_pixel(0, 0)[0] as usize;
+        assert_eq!(GREY16.pure[px([0, 255, 0])][0], 153); // 0.587 · 255 = 149.7 → 153
+        assert_eq!(GREY16.pure[px([0, 0, 255])][0], 34); // 0.114 · 255 = 29.1 → 34
+        assert_eq!((px([0, 0, 0]), px([255, 255, 255])), (0, 1));
+
+        let dir = std::env::temp_dir().join(format!("rahmen-kindle-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let photo = dir.join("p.png");
+        image::RgbImage::from_fn(900, 1200, |x, y| image::Rgb([(x * 255 / 899) as u8, (y * 255 / 1199) as u8, 90])).save(&photo).unwrap();
+        let (d, t) = (crate::settings::Display::default(), crate::settings::Tone::default());
+        for p in [&panels::PIC_KINDLE, &panels::PIC_KINDLE_HD] {
+            assert!(panels::is_picture("pic_x", Some(p.kind)) && p.upright && p.w < p.h);
+            let dev = Db::open(&dir.join(format!("{}.db", p.key))).unwrap();
+            let (dv, _) = add(&dev, p.kind, "").unwrap();
+            assert_eq!(dev.device(&dv.device_id).unwrap().hangs("landscape"), "portrait_cw", "a Kindle stands by default");
+            let up = Hung::flat(p);
+            assert_eq!((up.w(), up.h()), (p.w, p.h));
+            let (frame, _) = up.render(&photo, None, "crop", &d, &t).unwrap();
+            let bytes = png(p, &frame).unwrap();
+            let dec = png::Decoder::new(std::io::Cursor::new(&bytes)).read_info().unwrap();
+            assert_eq!((dec.info().color_type, dec.info().bit_depth), (png::ColorType::Grayscale, png::BitDepth::Eight));
+            let img = image::load_from_memory(&bytes).unwrap().to_luma8();
+            assert_eq!(img.dimensions(), (p.w, p.h));
+            let levels: std::collections::BTreeSet<u8> = img.pixels().map(|v| v[0]).collect();
+            assert!(levels.iter().all(|v| v % 17 == 0) && levels.len() > 8, "{levels:?}");
+            // every way of hanging comes back as it was drawn, the buffer always standing
+            for m in crate::settings::MOUNTS {
+                let hung = Hung::new(p, m);
+                assert_eq!((hung.w() < hung.h()), m.starts_with("portrait"), "{m}");
+                let mut idx = image::GrayImage::from_pixel(hung.w(), hung.h(), image::Luma([1]));
+                idx.put_pixel(0, 0, image::Luma([0]));
+                let raw = hung.pack(&idx);
+                assert_eq!(raw.len(), (p.w * p.h / 2) as usize, "{m}");
+                assert_eq!(hung.unpack(&raw), idx, "{m}");
+            }
+            // upright the wall's top left is the buffer's
+            let mut idx = image::GrayImage::from_pixel(p.w, p.h, image::Luma([1]));
+            idx.put_pixel(0, 0, image::Luma([0]));
+            assert_eq!(Hung::flat(p).pack(&idx)[0], 0x01);
+        }
+    }
+
     #[test]
     fn black_and_white_is_one_bit_grey_and_every_preset_draws() {
         for p in panels::ALL.iter().filter(|p| !p.firmware) {
@@ -336,7 +415,7 @@ mod examples {
         let sc = Sched::new(&db);
         for p in panels::ALL.iter().filter(|p| !p.firmware) {
             let (d, _) = add(&db, p.kind, "").unwrap();
-            let f = crate::pages::show(&sc, &paths, &d.device_id, &Hung::new(p, "landscape"), now()).unwrap().frame.unwrap();
+            let f = crate::pages::show(&sc, &paths, &d.device_id, &Hung::flat(p), now()).unwrap().frame.unwrap();
             let out = dir.join(format!("{}.png", p.kind));
             std::fs::write(&out, png(p, &f.bytes).unwrap()).unwrap();
             println!("{}", out.display());

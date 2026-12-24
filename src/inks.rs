@@ -19,13 +19,31 @@ pub struct InkSet {
     pub bits: u8,
     /// The shortest time between two looks of a page, in minutes: a colour change takes long.
     pub min_every: u32,
+    /// Only greys: drawn with fills instead of colours, quantized by luminance, sent as a grey PNG.
+    pub grey: bool,
 }
 
 /// Black, white, yellow, red, blue, green.
-pub const SPECTRA6: InkSet = InkSet { key: "spectra6", pure: &PURE, measured: &MEASURED, codes: &[0, 1, 2, 3, 5, 6], bits: 4, min_every: 5 };
+pub const SPECTRA6: InkSet = InkSet { key: "spectra6", pure: &PURE, measured: &MEASURED, codes: &[0, 1, 2, 3, 5, 6], bits: 4, min_every: 5, grey: false };
 
 /// Black and white (UC8179 class, 7.5" 800×480): the picture address preset (#42), later the E1001 (#31, part B).
-pub const BW: InkSet = InkSet { key: "bw", pure: &[[0, 0, 0], [255, 255, 255]], measured: &[[30, 30, 30], [225, 225, 220]], codes: &[0, 1], bits: 1, min_every: 1 };
+pub const BW: InkSet = InkSet { key: "bw", pure: &[[0, 0, 0], [255, 255, 255]], measured: &[[30, 30, 30], [225, 225, 220]], codes: &[0, 1], bits: 1, min_every: 1, grey: true };
+
+/// Sixteen greys, black and white first as in every set, then the 14 between them (17, 34 … 238):
+/// a Kindle behind a picture address (#46). Not measured, so dithering is against the pure greys.
+pub const GREY16: InkSet = InkSet { key: "grey16", pure: &GREYS, measured: &GREYS, codes: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], bits: 4, min_every: 1, grey: true };
+
+const GREYS: [[u8; 3]; 16] = {
+    let mut g = [[0u8; 3]; 16];
+    g[1] = [255; 3];
+    let mut i = 2;
+    while i < 16 {
+        let v = ((i - 1) * 17) as u8;
+        g[i] = [v; 3];
+        i += 1;
+    }
+    g
+};
 
 /// How a mark shows a meaning: on Spectra 6 by its colour, on black and white by its fill.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -56,11 +74,22 @@ pub struct Look {
 impl InkSet {
     pub fn look(&self) -> Look {
         let (black, white) = (self.pure[0], self.pure[1]);
-        if self.pure.len() >= 6 {
+        if !self.grey {
             let (yellow, red, blue, green) = (self.pure[2], self.pure[3], self.pure[4], self.pure[5]);
             Look { black, white, good: green, warn: yellow, bad: red, accent: blue, stale: red, good_fill: Fill::Solid, warn_fill: Fill::Solid, bad_fill: Fill::Solid }
         } else {
-            Look { black, white, good: black, warn: black, bad: black, accent: black, stale: black, good_fill: Fill::Outline, warn_fill: Fill::Hatched, bad_fill: Fill::Solid }
+            // a meaning by its fill, as on black and white; with greys the bars are a mid grey
+            let accent = if self.pure.len() > 2 { [119; 3] } else { black };
+            Look { black, white, good: black, warn: black, bad: black, accent, stale: black, good_fill: Fill::Outline, warn_fill: Fill::Hatched, bad_fill: Fill::Solid }
+        }
+    }
+
+    /// RGB → ink indices for this set: a grey set by luminance, every other one as it always was.
+    pub fn quantize(&self, img: &image::RgbImage, measured: &[[u8; 3]], dither: bool) -> image::GrayImage {
+        if self.grey && self.pure.len() > 2 {
+            crate::render::quantize_grey(img, measured, dither)
+        } else {
+            crate::render::quantize(img, measured, dither)
         }
     }
 

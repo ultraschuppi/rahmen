@@ -264,7 +264,7 @@ impl Device {
     pub fn hangs(&self, household: &str) -> String {
         match &self.mount {
             Some(m) if crate::settings::MOUNTS.contains(&m.as_str()) => m.clone(),
-            _ if self.small() => "landscape".into(),
+            _ if self.small() => crate::panels::small(self.kind.as_deref()).map_or("landscape", |p| p.natural()).into(),
             _ => household.to_string(),
         }
     }

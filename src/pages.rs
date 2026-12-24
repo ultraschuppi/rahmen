@@ -245,7 +245,7 @@ fn render_page(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, page: &
     let slots: Vec<Slot> = page.tiles.iter().map(|k| Slot { key: k, tile: all.iter().find(|t| &t.key == k) }).collect();
     if page.kind == "board" {
         let img = board::draw(panel.w(), panel.h(), &panel.panel.inks.look(), &page.title, &slots, &battery_line(sc.db, device_id), t, sc.tz);
-        let bytes = panel.pack(&render::quantize(&img, panel.panel.inks.pure, false));
+        let bytes = panel.pack(&panel.panel.inks.quantize(&img, panel.panel.inks.pure, false));
         return Ok(Some(Frame { key: format!("b{}-{}", board::VERSION, sha(&bytes)), bytes }));
     }
     let Some(photo) = own_photo(sc, device_id, ts, store) else { return Ok(None) };
@@ -259,7 +259,7 @@ fn render_page(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, page: &
     let inks = panel.panel.inks;
     let mut band = RgbImage::from_pixel(w, h, image::Rgb(inks.pure[1]));
     let strip_h = board::strip(&mut band, &inks.look(), &slots, t);
-    let band = render::quantize(&band, inks.pure, false);
+    let band = inks.quantize(&band, inks.pure, false);
     let key = format!("{}-{}-s{}-{}", sc.render_key(&photo), panel.key(), board::VERSION, sha(band.as_raw()));
     let file = paths.renders.join(format!("{key}.bin"));
     if let Ok(bytes) = std::fs::read(&file) {
@@ -267,7 +267,7 @@ fn render_page(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, page: &
     }
     let (photo_h, upright) = (h - strip_h, panel.portrait());
     let top = panel.panel.canvas(&paths.original(&photo), photo.crop_for(upright), photo.fit_for(upright), w, photo_h, &sc.s.display, &sc.s.tone)?;
-    let top = render::quantize(&top, sc.s.tone.measured_for(inks), sc.s.tone.dither != "none");
+    let top = inks.quantize(&top, sc.s.tone.measured_for(inks), sc.s.tone.dither != "none");
     let idx = GrayImage::from_fn(w, h, |x, y| if y < photo_h { *top.get_pixel(x, y) } else { *band.get_pixel(x, y) });
     let bytes = panel.pack(&idx);
     std::fs::write(&file, &bytes)?;
@@ -332,7 +332,7 @@ pub fn preview(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, page: O
 /// One tile alone on a board, to see how it will look.
 pub fn tile_preview(sc: &Sched, panel: &Hung, tile: &Tile) -> Result<Vec<u8>> {
     let img = board::draw(panel.w(), panel.h(), &panel.panel.inks.look(), "", &[Slot { key: &tile.key, tile: Some(tile) }], "", now(), sc.tz);
-    let bytes = panel.pack(&render::quantize(&img, panel.panel.inks.pure, false));
+    let bytes = panel.pack(&panel.panel.inks.quantize(&img, panel.panel.inks.pure, false));
     simulated(sc, panel, &Frame { key: String::new(), bytes })
 }
 
