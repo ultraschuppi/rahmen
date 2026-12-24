@@ -650,15 +650,19 @@ fn settings_set(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
     let mut all = serde_json::to_value(&old).map_err(failed)?;
     overlay(&mut all, patch, "")?;
     let mut new: Settings = serde_json::from_value(all).map_err(|e| bad(format!("settings: {e}")))?;
-    // whatever was sent: these two stay exactly as stored
-    new.info.calendars = old.info.calendars.clone();
-    new.info.untis = old.info.untis.clone();
+    if new.language != old.language && crate::i18n::Lang::parse(&new.language).is_none() {
+        return Err(bad("language: en or de"));
+    }
     // the server fetches a ski resort's address: only bergfex, as the web app's search gives it
     let resorts = |s: &Settings| s.info.ski.iter().chain(s.info.trips.iter().flat_map(|t| t.ski.iter())).map(|r| r.url.clone()).collect::<Vec<_>>();
     let before = resorts(&old);
-    if let Some(u) = resorts(&new).into_iter().find(|u| !before.contains(u) && !(u.starts_with("https://") && sources::host_of(u).starts_with("www.bergfex."))) {
+    if let Some(u) = resorts(&new).into_iter().find(|u| !before.contains(u) && !sources::ski::allowed(u)) {
         return Err(bad(format!("a ski resort's address must be its bergfex snow report, not '{}'", sources::without_paths(&u))));
     }
+    // whatever was sent: these two stay exactly as stored, also when the web app saved meanwhile
+    let stored = st.db.settings().info;
+    new.info.calendars = stored.calendars;
+    new.info.untis = stored.untis;
     crate::api::save_settings(st, new).map_err(api_err)?;
     Ok(Out::Json(json!({ "settings": public_settings(&st.db.settings()) })))
 }
@@ -1023,6 +1027,9 @@ mod through_the_router {
         let (code, v) = set(json!({ "schedule": { "pause": true } })).await;
         assert!(code == 400 && v["error"].as_str().unwrap().contains("schedule.pause"), "{v}");
         assert_eq!(set(json!({ "info": { "ski": [{ "name": "x", "url": "http://192.168.1.1/admin" }] } })).await.0, 400);
+        assert_eq!(set(json!({ "info": { "ski": [{ "name": "x", "url": "https://www.bergfex.evil.example/x" }] } })).await.0, 400);
+        assert_eq!(set(json!({ "language": "xx" })).await.0, 400);
+        assert!(st.db.settings().info.ski.is_empty());
         assert_eq!(set(json!({ "schedule": { "timezone": "Nowhere/None" } })).await.0, 400);
         assert_eq!(st.db.settings().info.untis.kids[0].password, "hunter2");
 

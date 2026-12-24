@@ -59,6 +59,43 @@ pub fn get(url: &str) -> Result<String> {
     Ok(resp.body_mut().with_config().limit(32 * 1024 * 1024).read_to_string()?)
 }
 
+/// Like `get`, for an address somebody typed or sent: every hop, also one a redirect names,
+/// has to pass `allowed`. So a page cannot send the server on to the home network.
+pub fn get_within(url: &str, allowed: fn(&str) -> bool) -> Result<String> {
+    let agent: ureq::Agent = ureq::config::Config::builder()
+        .timeout_global(Some(std::time::Duration::from_secs(25)))
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .user_agent(concat!("rahmen/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .new_agent();
+    let mut at = url.to_string();
+    for _ in 0..4 {
+        if !allowed(&at) {
+            let from = host_of(&at);
+            anyhow::bail!(tr!("{from} is not an address rahmen fetches here", "{from} ist keine Adresse, die rahmen hier abruft"));
+        }
+        let mut resp = agent.get(&at).call()?;
+        let status = resp.status();
+        if status.is_redirection() {
+            let to = resp.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
+            at = match to.strip_prefix('/') {
+                Some(_) if !to.starts_with("//") => format!("{}{}{to}", &at[..at.find("://").map_or(0, |i| i + 3)], host_of(&at)),
+                _ => to,
+            };
+            continue;
+        }
+        if !status.is_success() {
+            let (status, from) = (status.as_u16(), host_of(&at));
+            anyhow::bail!(tr!("HTTP {status} from {from}", "HTTP {status} von {from}"));
+        }
+        return Ok(resp.body_mut().with_config().limit(32 * 1024 * 1024).read_to_string()?);
+    }
+    let from = host_of(url);
+    anyhow::bail!(tr!("too many redirects from {from}", "zu viele Weiterleitungen von {from}"))
+}
+
 /// The host of an address, for messages: path and query can hold a secret (calendar links).
 pub fn host_of(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);

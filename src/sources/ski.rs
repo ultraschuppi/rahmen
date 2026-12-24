@@ -86,10 +86,20 @@ impl Snow {
     }
 }
 
+/// bergfex's own hosts. The server fetches a resort's address, and an address can come from
+/// an agent (`settings_set`): nothing but exactly these, so not "www.bergfex.evil.example",
+/// no port and no user part.
+const HOSTS: [&str; 7] = ["www.bergfex.at", "www.bergfex.de", "www.bergfex.ch", "www.bergfex.it", "www.bergfex.com", "www.bergfex.fr", "www.bergfex.es"];
+
+/// Whether this is an address on bergfex itself.
+pub fn allowed(url: &str) -> bool {
+    url.strip_prefix("https://").is_some_and(|rest| HOSTS.contains(&rest.split(['/', '?', '#']).next().unwrap_or_default()))
+}
+
 /// Loads and reads the report behind a bergfex snow-report address.
 pub fn fetch(url: &str) -> Result<Snow> {
     let url = url.trim();
-    if !url.starts_with("https://") || !url.contains("bergfex.") {
+    if !allowed(url) {
         return Err(anyhow!(tr!("Please give the link to the bergfex snow report, e.g. https://www.bergfex.at/soelden/schneebericht/", "Bitte den Link zum bergfex-Schneebericht angeben, etwa https://www.bergfex.at/soelden/schneebericht/")));
     }
     let body = get_patient(url)?;
@@ -103,7 +113,7 @@ fn get_patient(url: &str) -> Result<String> {
     let mut last = None;
     for wait in [0u64, 4, 12] {
         std::thread::sleep(std::time::Duration::from_secs(wait));
-        match super::get(url) {
+        match super::get_within(url, allowed) {
             Ok(b) => return Ok(b),
             Err(e) => last = Some(e),
         }
@@ -412,6 +422,20 @@ mod index_tests {
 <tr><td><a href="/achensee/schneebericht/">Achensee</a></td></tr>
 <a href="/tirol/wetter/">Tirol</a><a href="/soelden/schneebericht/"><b>S&ouml;lden</b></a>
 <a href="/soelden/schneebericht/">Sölden</a>"#;
+        assert!(allowed("https://www.bergfex.at/soelden/schneebericht/") && allowed("https://www.bergfex.ch"));
+        for no in [
+            "https://www.bergfex.evil.example/x",
+            "https://www.bergfex.127.0.0.1.nip.io:8765/api/x",
+            "https://www.bergfex.at:8765/x",
+            "https://user@www.bergfex.at/x",
+            "https://www.bergfex.at@evil.example/x",
+            "http://www.bergfex.at/x",
+            "https://WWW.bergfex.at.evil.example",
+            "https://bergfex.at.example/",
+        ] {
+            assert!(!allowed(no), "{no}");
+        }
+        assert!(INDEX.iter().all(|(_, u)| allowed(u)));
         let r = index_links(html, "https://www.bergfex.at", "Österreich");
         assert_eq!(r.len(), 2);
         assert_eq!(r[1].name, "Sölden");
