@@ -24,8 +24,15 @@ Other Kindles (Paperwhite 1 and 2: 758 × 1024; Oasis 2 and 3: 1264 × 1680; Pap
 later) have other screen sizes and no preset yet. Open an issue if you have one and can test.
 
 The picture is in the Kindle's own portrait orientation. By default the Kindle stands upright;
-under **Settings › Frame** you can set it to hang in landscape instead (its top then points to
-the left).
+under **Settings › Frame** you can set it to hang another way. The names there are those of the
+large frame; for a Kindle they mean:
+
+| Settings › Frame | The Kindle |
+|---|---|
+| Portrait (rotated right) | stands normally (the default) |
+| Portrait (rotated left) | stands upside down |
+| Landscape | lies on its side, its top to the left |
+| Landscape, upside down | lies on its side, its top to the right |
 
 ## Community pages
 
@@ -49,6 +56,12 @@ repaints only when it changed:
 
 - With `curl` it sends the ETag of the last picture; the server answers `304` when nothing is new,
   and the screen is left alone. Without `curl` it uses `wget` and compares the file instead.
+- A download that breaks off is never shown: the picture is only taken when the transfer
+  finished and the answer was `200`.
+- With `wget` it gives up on a stalled connection after 60 seconds (`-T 60`) and reads
+  `X-Sleep-Seconds` (`-S`), but only if the Kindle's wget offers these options; some old busybox
+  builds lack them. Without `-T` a stalled connection can hold the script until the connection
+  drops; without `-S` it waits 5 minutes between fetches.
 - It repaints only on `200`; `204` (nothing to show yet) and errors keep what is on the screen.
 - It waits as long as `X-Sleep-Seconds` says (between 1 and 60 minutes; 5 minutes when it cannot
   read the header) and asks again.
