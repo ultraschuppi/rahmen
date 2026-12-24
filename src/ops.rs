@@ -17,6 +17,8 @@ use crate::db::now;
 use crate::pages::{self, Page, PanelConfig};
 use crate::panels;
 use crate::sched::Sched;
+use crate::settings::Settings;
+use crate::sources;
 use crate::tiles::{self, Input};
 use crate::tokens::{self, Actor, Scope};
 use crate::Shared;
@@ -207,6 +209,97 @@ pub const ALL: &[Op] = &[
             r#"["id"]"#
         ),
         run: panels_preview,
+    },
+    Op {
+        name: "frame_now",
+        about: "What the large frame shows now and what comes next (slot, time, picture), and whether the programme is paused.",
+        needs: Needs::All,
+        reads: true,
+        args: schema!("", "[]"),
+        run: frame_now,
+    },
+    Op {
+        name: "programme_get",
+        about: "The coming slots of the large frame by day, each with its key and the picture chosen for it.",
+        needs: Needs::All,
+        reads: true,
+        args: schema!(r#""days": {"type": "integer", "description": "1 to 31, default 7"}"#, "[]"),
+        run: programme_get,
+    },
+    Op {
+        name: "programme_set",
+        about: "Changes the picture of a coming slot: 'pin' fixes a picture (the one given, else the one chosen), 'unpin' sets the choice free again, 'reroll' chooses another. Not for a slot that is already on the frame.",
+        needs: Needs::All,
+        reads: false,
+        args: schema!(
+            r#""slot": {"type": "string", "description": "The slot's key from programme_get"}, "action": {"type": "string", "enum": ["pin", "unpin", "reroll"]}, "picture": {"type": "integer", "description": "pin: id of the picture"}"#,
+            r#"["slot", "action"]"#
+        ),
+        run: programme_set,
+    },
+    Op {
+        name: "pictures_list",
+        about: "The pictures with id, name, size, whether they take part and are favourites. view: all, favorites, off, trash. The picture itself: GET /photos/<id>/thumb or /photos/<id>/image. A new one: POST /api/photos (multipart form, field 'file').",
+        needs: Needs::All,
+        reads: true,
+        args: schema!(r#""view": {"type": "string", "enum": ["all", "favorites", "off", "trash"]}"#, "[]"),
+        run: pictures_list,
+    },
+    Op {
+        name: "pictures_update",
+        about: "Takes a picture out of the rotation or back in (enabled), or marks it as a favourite.",
+        needs: Needs::All,
+        reads: false,
+        args: schema!(r#""id": {"type": "integer"}, "enabled": {"type": "boolean"}, "favorite": {"type": "boolean"}"#, r#"["id"]"#),
+        run: pictures_update,
+    },
+    Op {
+        name: "pictures_delete",
+        about: "Moves a picture to the trash. It can be restored with pictures_restore.",
+        needs: Needs::All,
+        reads: false,
+        args: schema!(r#""id": {"type": "integer"}"#, r#"["id"]"#),
+        run: |st, a, v| pictures_trash(st, a, v, true),
+    },
+    Op {
+        name: "pictures_restore",
+        about: "Takes a picture back out of the trash.",
+        needs: Needs::All,
+        reads: false,
+        args: schema!(r#""id": {"type": "integer"}"#, r#"["id"]"#),
+        run: |st, a, v| pictures_trash(st, a, v, false),
+    },
+    Op {
+        name: "pictures_show_next",
+        about: "Shows this picture at the frame's next slot.",
+        needs: Needs::All,
+        reads: false,
+        args: schema!(r#""id": {"type": "integer"}"#, r#"["id"]"#),
+        run: pictures_show_next,
+    },
+    Op {
+        name: "log_get",
+        about: "The server's latest events (frame wake-ups, fetch errors, changes), newest first. Addresses are cut down to their host.",
+        needs: Needs::All,
+        reads: true,
+        args: schema!(r#""limit": {"type": "integer", "description": "1 to 300, default 100"}"#, "[]"),
+        run: log_get,
+    },
+    Op {
+        name: "settings_get",
+        about: "The settings without their secrets: language, schedule (times, time zone, paused), display, tone, selection, and of the information weather, ski resorts, holidays (trips). Calendars and school logins appear by name only.",
+        needs: Needs::All,
+        reads: true,
+        args: schema!("", "[]"),
+        run: settings_get,
+    },
+    Op {
+        name: "settings_set",
+        about: "Changes settings. Send only what changes, shaped like settings_get, e.g. {\"schedule\": {\"paused\": true}}; a list is replaced as a whole. Calendars and school logins hold secrets and are set in the web app only.",
+        needs: Needs::All,
+        reads: false,
+        args: schema!(r#""settings": {"type": "object", "description": "The part of the settings that changes"}"#, r#"["settings"]"#),
+        run: settings_set,
     },
     Op {
         name: "tokens_list",
@@ -407,6 +500,174 @@ fn panels_preview(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
         Err(e) => Err(bad(e.to_string())),
     }
 }
+
+// -- the frame's programme, pictures, log, settings --------------------------------------
+
+fn api_err(e: crate::api::ApiError) -> OpErr {
+    let (status, msg) = e.parts();
+    OpErr { status, msg }
+}
+
+fn number(v: &Map<String, Value>, key: &str) -> Result<i64, OpErr> {
+    v.get(key).and_then(Value::as_i64).ok_or_else(|| bad(format!("'{key}' is needed (a whole number)")))
+}
+
+/// What leaves through an operation: a webcam's address only as its host (it can hold a key).
+fn public(mut v: Value) -> Value {
+    fn walk(v: &mut Value) {
+        match v {
+            Value::Object(m) => {
+                if let Some(Value::String(u)) = m.get_mut("webcam").and_then(|w| w.get_mut("url")) {
+                    *u = sources::without_paths(u);
+                }
+                m.values_mut().for_each(walk);
+            }
+            Value::Array(a) => a.iter_mut().for_each(walk),
+            _ => {}
+        }
+    }
+    walk(&mut v);
+    v
+}
+
+fn frame_now(st: &Shared, _: &Actor, _: &Map<String, Value>) -> Res {
+    let sc = Sched::new(&st.db);
+    let t = now();
+    let slot = |s: Option<crate::sched::SlotAt>| {
+        s.map(|s| {
+            let p = sc.photo_for(&s, true);
+            crate::api::slot_json(&sc, st, &s, p.as_ref())
+        })
+    };
+    Ok(Out::Json(public(json!({ "now": slot(sc.frame_slot(t)), "next": slot(sc.next_slot(t)), "paused": sc.s.schedule.paused }))))
+}
+
+fn programme_get(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
+    let days = v.get("days").and_then(Value::as_i64).unwrap_or(7).clamp(1, 31);
+    Ok(Out::Json(public(crate::api::programme_json(st, days))))
+}
+
+fn programme_set(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
+    let (slot, action) = (text(v, "slot")?, text(v, "action")?);
+    if !["pin", "unpin", "reroll"].contains(&action) {
+        return Err(bad("action: pin, unpin or reroll"));
+    }
+    crate::api::slot_do(st, slot, action, v.get("picture").and_then(Value::as_i64)).map_err(api_err)?;
+    Ok(Out::Json(json!({ "ok": true })))
+}
+
+fn pictures_list(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
+    let w = match v.get("view").and_then(Value::as_str).unwrap_or("all") {
+        "all" => "deleted_at IS NULL",
+        "favorites" => "favorite=1 AND deleted_at IS NULL",
+        "off" => "enabled=0 AND deleted_at IS NULL",
+        "trash" => "deleted_at IS NOT NULL",
+        _ => return Err(bad("view: all, favorites, off or trash")),
+    };
+    let list: Vec<Value> = st.db.photos(w).iter().map(crate::api::photo_json).collect();
+    Ok(Out::Json(public(json!({ "pictures": list }))))
+}
+
+fn picture(st: &Shared, v: &Map<String, Value>) -> Result<crate::db::Photo, OpErr> {
+    st.db.photo(number(v, "id")?).ok_or_else(|| missing("there is no such picture"))
+}
+
+fn pictures_update(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
+    let p = picture(st, v)?;
+    let (enabled, favorite) = (v.get("enabled").and_then(Value::as_bool), v.get("favorite").and_then(Value::as_bool));
+    {
+        let c = st.db.conn();
+        if let Some(e) = enabled {
+            c.execute("UPDATE photos SET enabled=? WHERE id=?", rusqlite::params![e as i64, p.id]).map_err(failed)?;
+        }
+        if let Some(f) = favorite {
+            c.execute("UPDATE photos SET favorite=? WHERE id=?", rusqlite::params![f as i64, p.id]).map_err(failed)?;
+        }
+    }
+    if enabled.is_some_and(|e| e != p.enabled) {
+        // the pool changed: choose the coming slots again
+        st.db.forget_planned_slots();
+    }
+    Ok(Out::Json(public(st.db.photo(p.id).as_ref().map(crate::api::photo_json).unwrap_or_default())))
+}
+
+fn pictures_trash(st: &Shared, _: &Actor, v: &Map<String, Value>, delete: bool) -> Res {
+    let p = picture(st, v)?;
+    st.db.conn().execute("UPDATE photos SET deleted_at=? WHERE id=?", rusqlite::params![delete.then(now), p.id]).map_err(failed)?;
+    Ok(Out::Json(json!({ "ok": true, "id": p.id })))
+}
+
+fn pictures_show_next(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
+    Ok(Out::Json(crate::api::show_next(st, number(v, "id")?).map_err(api_err)?))
+}
+
+fn log_get(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
+    let limit = v.get("limit").and_then(Value::as_i64).unwrap_or(100).clamp(1, 300);
+    let events: Vec<Value> = st.db.events(limit).iter().map(|e| json!({ "at": e.at, "level": e.level, "device": e.device_id, "text": sources::without_paths(&e.msg) })).collect();
+    Ok(Out::Json(json!({ "events": events })))
+}
+
+/// The settings as an operation hands them out: calendars and school logins by name only.
+/// Their links and passwords never leave through here, and `settings_set` cannot touch them.
+fn public_settings(s: &Settings) -> Value {
+    let mut v = serde_json::to_value(s).unwrap_or_default();
+    v["info"]["calendars"] = s.info.calendars.iter().map(|c| json!({ "name": c.name })).collect();
+    v["info"]["untis"] = json!({ "kids": s.info.untis.kids.iter().map(|k| json!({ "name": k.name })).collect::<Vec<_>>() });
+    v
+}
+
+fn settings_get(st: &Shared, _: &Actor, _: &Map<String, Value>) -> Res {
+    Ok(Out::Json(json!({ "settings": public_settings(&st.db.settings()) })))
+}
+
+/// Lays `patch` over `into`: objects key by key, everything else as a whole. A key the
+/// settings do not have is an error, so a typo is not silently dropped.
+fn overlay(into: &mut Value, patch: &Value, path: &str) -> Result<(), OpErr> {
+    match (into, patch) {
+        (Value::Object(a), Value::Object(b)) => {
+            for (k, p) in b {
+                let at = if path.is_empty() { k.clone() } else { format!("{path}.{k}") };
+                let slot = a.get_mut(k).ok_or_else(|| bad(format!("there is no setting '{at}'")))?;
+                overlay(slot, p, &at)?;
+            }
+            Ok(())
+        }
+        (a, b) => {
+            *a = b.clone();
+            Ok(())
+        }
+    }
+}
+
+fn settings_set(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
+    let Some(patch @ Value::Object(sent)) = v.get("settings") else {
+        return Err(bad("'settings' is needed: an object with what changes"));
+    };
+    if sent.get("info").and_then(Value::as_object).is_some_and(|i| i.contains_key("calendars") || i.contains_key("untis")) {
+        return Err(forbidden("calendars and school logins hold secrets: they are set in the web app"));
+    }
+    let old = st.db.settings();
+    let mut all = serde_json::to_value(&old).map_err(failed)?;
+    overlay(&mut all, patch, "")?;
+    let mut new: Settings = serde_json::from_value(all).map_err(|e| bad(format!("settings: {e}")))?;
+    if new.language != old.language && crate::i18n::Lang::parse(&new.language).is_none() {
+        return Err(bad("language: en or de"));
+    }
+    // the server fetches a ski resort's address: only bergfex, as the web app's search gives it
+    let resorts = |s: &Settings| s.info.ski.iter().chain(s.info.trips.iter().flat_map(|t| t.ski.iter())).map(|r| r.url.clone()).collect::<Vec<_>>();
+    let before = resorts(&old);
+    if let Some(u) = resorts(&new).into_iter().find(|u| !before.contains(u) && !sources::ski::allowed(u)) {
+        return Err(bad(format!("a ski resort's address must be its bergfex snow report, not '{}'", sources::without_paths(&u))));
+    }
+    // whatever was sent: these two stay exactly as stored, also when the web app saved meanwhile
+    let stored = st.db.settings().info;
+    new.info.calendars = stored.calendars;
+    new.info.untis = stored.untis;
+    crate::api::save_settings(st, new).map_err(api_err)?;
+    Ok(Out::Json(json!({ "settings": public_settings(&st.db.settings()) })))
+}
+
+// -- tokens ------------------------------------------------------------------------------
 
 fn tokens_create(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
     let scope = Scope::parse(text(v, "scope")?).ok_or_else(|| bad("scope: values, tiles or all"))?;
@@ -687,11 +948,15 @@ mod through_the_router {
         call(&st, "DELETE", "/api/tiles/work.agent", &agent, Value::Null).await;
         assert_eq!(call(&st, "PUT", "/api/tiles/work.agent", &laptop, json!({ "kind": "text", "text": "mine now" })).await.0, 403);
 
-        // a token for everything reads a little more, and that is all: no settings (calendar
-        // links, stored passwords), no installing, updating or pairing
-        assert_eq!(call(&st, "GET", "/api/state", &laptop, Value::Null).await.0, 403);
-        assert_eq!(call(&st, "GET", "/api/state", &agent, Value::Null).await.0, 200);
+        // a token for everything gets the pictures themselves and may add one; what it knows
+        // and changes beyond that goes through operations that leave the secrets out
+        assert_eq!(call(&st, "GET", "/api/battery", &laptop, Value::Null).await.0, 403);
+        assert_eq!(call(&st, "GET", "/api/battery", &agent, Value::Null).await.0, 200);
         for (method, path) in [
+            ("GET", "/api/state"),
+            ("GET", "/api/photos"),
+            ("GET", "/api/programme"),
+            ("GET", "/api/log"),
             ("GET", "/api/settings"),
             ("PUT", "/api/settings"),
             ("POST", "/api/info/untis-test"),
@@ -701,7 +966,6 @@ mod through_the_router {
             ("POST", "/api/frame-app/certificate"),
             ("POST", "/api/pairing-code"),
             ("POST", "/api/panels/x/approve"),
-            ("POST", "/api/photos"),
             ("DELETE", "/api/photos/1"),
         ] {
             assert_eq!(call(&st, method, path, &agent, json!({})).await.0, 403, "{method} {path}");
@@ -724,6 +988,62 @@ mod through_the_router {
         // revoked means out, at once
         tokens::revoke(&st.db, tokens::list(&st.db).iter().find(|t| t.name == "laptop").unwrap().id);
         assert_eq!(call(&st, "GET", "/api/tiles", &laptop, Value::Null).await.0, 401);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Settings through an operation: everything but the secrets, which neither come out nor change.
+    #[tokio::test]
+    async fn settings_without_their_secrets() {
+        let (st, dir) = state();
+        let mut s = st.db.settings();
+        s.info.calendars = vec![crate::settings::Calendar { name: "Family".into(), url: "https://calendar.example/private-abc123/basic.ics".into(), ..Default::default() }];
+        s.info.untis.kids = vec![crate::settings::UntisKid { name: "Kid".into(), server: "school.example".into(), school: "gym".into(), user: "kid.login".into(), password: "hunter2".into(), ..Default::default() }];
+        st.db.save_settings(&s).unwrap();
+        let (agent, laptop) = (tokens::create(&st.db, "agent", Scope::All, "").unwrap().1, tokens::create(&st.db, "laptop", Scope::Tiles, "").unwrap().1);
+
+        assert_eq!(call(&st, "POST", "/api/op/settings_get", &laptop, json!({})).await.0, 403);
+        let (code, v) = call(&st, "POST", "/api/op/settings_get", &agent, json!({})).await;
+        assert_eq!(code, 200);
+        let text = v.to_string();
+        for secret in ["private-abc123", "calendar.example", "hunter2", "kid.login", "school.example", "••••"] {
+            assert!(!text.contains(secret), "{secret} in {text}");
+        }
+        assert_eq!(v["settings"]["info"]["calendars"][0]["name"], "Family");
+        assert_eq!(v["settings"]["schedule"]["paused"], false);
+
+        // one value changes; calendars and logins stay as they are
+        let (code, v) = call(&st, "POST", "/api/op/settings_set", &agent, json!({ "settings": { "schedule": { "paused": true }, "info": { "school_holidays": true } } })).await;
+        assert_eq!(code, 200, "{v}");
+        let now = st.db.settings();
+        assert!(now.schedule.paused && now.info.school_holidays);
+        assert_eq!(now.info.calendars, s.info.calendars);
+        assert_eq!(now.info.untis, s.info.untis);
+        assert_eq!(now.schedule.weekday, s.schedule.weekday);
+
+        // the secrets cannot be reached, a typo is named, a foreign address is not fetched
+        let set = |body: Value| call(&st, "POST", "/api/op/settings_set", &agent, json!({ "settings": body }));
+        assert_eq!(set(json!({ "info": { "calendars": [] } })).await.0, 403);
+        assert_eq!(set(json!({ "info": { "untis": { "kids": [] } } })).await.0, 403);
+        let (code, v) = set(json!({ "schedule": { "pause": true } })).await;
+        assert!(code == 400 && v["error"].as_str().unwrap().contains("schedule.pause"), "{v}");
+        assert_eq!(set(json!({ "info": { "ski": [{ "name": "x", "url": "http://192.168.1.1/admin" }] } })).await.0, 400);
+        assert_eq!(set(json!({ "info": { "ski": [{ "name": "x", "url": "https://www.bergfex.evil.example/x" }] } })).await.0, 400);
+        assert_eq!(set(json!({ "language": "xx" })).await.0, 400);
+        assert!(st.db.settings().info.ski.is_empty());
+        assert_eq!(set(json!({ "schedule": { "timezone": "Nowhere/None" } })).await.0, 400);
+        assert_eq!(st.db.settings().info.untis.kids[0].password, "hunter2");
+
+        // the log names hosts, never the path of an address
+        st.db.event("warn", "Calendar: HTTP 404 from https://calendar.example/private-abc123/basic.ics", None);
+        let (_, v) = call(&st, "POST", "/api/op/log_get", &agent, json!({})).await;
+        assert!(v["events"][0]["text"].as_str().unwrap().ends_with("https://calendar.example/…"), "{v}");
+
+        // pictures and programme answer, also with nothing in them
+        assert_eq!(call(&st, "POST", "/api/op/pictures_list", &agent, json!({})).await.1["pictures"], json!([]));
+        assert_eq!(call(&st, "POST", "/api/op/pictures_delete", &agent, json!({ "id": 5 })).await.0, 404);
+        assert_eq!(call(&st, "POST", "/api/op/programme_get", &agent, json!({ "days": 2 })).await.0, 200);
+        assert_eq!(call(&st, "POST", "/api/op/frame_now", &agent, json!({})).await.0, 200);
+        assert_eq!(call(&st, "POST", "/api/op/frame_now", &laptop, json!({})).await.0, 403);
         let _ = std::fs::remove_dir_all(dir);
     }
 

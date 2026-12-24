@@ -179,10 +179,10 @@ schedule** you switch it to *Its own pages*:
 
 That something else needs an **access token** (Settings › Access › Scripts and assistants). A
 token is shown once, can be revoked, and reaches as far as you say: `values` updates tiles of its
-own, `tiles` also creates and deletes them, `all` reaches every tile and the pages and schedules
-of the small panels, and may look at what the frame shows and at your pictures. No token gets
-to the settings and sources (they hold calendar links and passwords), uploads or deletes
-pictures, installs or updates anything, or manages access. Below `all` a token sees only the
+own, `tiles` also creates and deletes them, `all` reaches every tile, the pages and schedules
+of the small panels, your pictures, the frame's programme and the settings. No token ever gets
+a calendar link or a school login, or can change them; none installs or updates anything,
+pairs a device or manages access. Below `all` a token sees only the
 tiles it made itself, so not your appointments. A prefix such as `work.` keeps it to one area. Tokens also work from outside the house, so a work laptop can report in.
 
 ```sh
@@ -205,8 +205,17 @@ Everything a script can do is an **operation** with one name, reachable three wa
 The operations: `tiles_kinds`, `tiles_list`, `tiles_get`, `tiles_set`, `tiles_delete`,
 `tiles_restore`, `tiles_preview`, `panels_list`, `panels_get`, `panels_configure`,
 `panels_preview`. The two previews answer with a picture, so an assistant can look at what it
-made. A token with scope `all` may also read `/api/state`, `/api/programme`, `/api/photos`,
-`/api/log`, `/api/battery` and the pictures themselves; nothing else of the web app's API.
+made. With scope `all` there are also `frame_now`, `programme_get`, `programme_set`,
+`pictures_list`, `pictures_update`, `pictures_delete`, `pictures_restore`, `pictures_show_next`,
+`log_get`, `settings_get` and `settings_set`. Settings come without calendars' links and school
+logins, and `settings_set` takes only what changes:
+
+```sh
+rahmen api settings_set settings='{"schedule": {"paused": true}}'
+```
+
+Such a token also fetches the pictures themselves (`/photos/<id>/image`) and adds one with
+`POST /api/photos`; nothing else of the web app's API.
 
 An assistant that speaks **MCP** connects in one of two ways: with a token in the
 `Authorization` header, or by signing in itself. For the second it only needs the address; rahmen

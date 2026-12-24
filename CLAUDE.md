@@ -85,9 +85,12 @@ in `panel_slots`. The large frame is not configured there; its settings format i
   `rahmen.*` are built from the sources and not stored.
 - `src/tokens.rs`: access tokens with scope `values` < `tiles` < `all` and an optional key
   prefix; `Actor` (person or token) is set by `auth::require`. Tokens reach an allowlist
-  (`auth::token_may`): `/api/op`, `/api/tiles`, `/mcp`, and with `all` a few routes that only
-  read and carry no secrets. Never settings (calendar links, stored passwords), installing,
-  updating, pairing or access; a new route is closed to tokens until it is listed there.
+  (`auth::token_may`): `/api/op`, `/api/tiles`, `/mcp`, and with `all` the pictures themselves,
+  uploading one and `/api/battery`. Never the settings routes (calendar links, stored
+  passwords), lists with webcam addresses, installing, updating, pairing or access; a new
+  route is closed to tokens until it is listed there. What agents may know or change of the
+  rest are operations that leave secrets out (`settings_get`/`settings_set` never carry
+  calendars or school logins; addresses go out as host only, `sources::without_paths`).
   Tokens work from outside the LAN. Tiles belong to a token by its name; below `all` a token
   reads only its own.
 - `src/ops.rs`: every operation is defined once in `ops::ALL` and is then reachable as

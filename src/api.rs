@@ -31,6 +31,12 @@ impl<E: std::fmt::Display> From<E> for ApiError {
         ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
     }
 }
+impl ApiError {
+    /// Status and text, for callers that answer in another shape (`ops.rs`).
+    pub(crate) fn parts(self) -> (StatusCode, String) {
+        (self.0, self.1)
+    }
+}
 fn bad(msg: &str) -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, msg.into())
 }
@@ -48,7 +54,7 @@ async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> 
         .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
-fn photo_json(p: &Photo) -> Value {
+pub(crate) fn photo_json(p: &Photo) -> Value {
     let mut v = serde_json::to_value(p).unwrap_or_default();
     v["thumb"] = json!(format!("/photos/{}/thumb?v={}", p.id, p.rev));
     v
@@ -76,7 +82,7 @@ fn day_label(sc: &Sched, date: &str) -> String {
 /// kv: the render key the frame fetched last, i.e. what it shows now.
 pub const KV_SHOWN: &str = "frame.shown";
 
-fn slot_json(sc: &Sched, st: &Shared, slot: &SlotAt, photo: Option<&Photo>) -> Value {
+pub(crate) fn slot_json(sc: &Sched, st: &Shared, slot: &SlotAt, photo: Option<&Photo>) -> Value {
     let row = sc.db.slot(&slot.key);
     let occ = row.as_ref().and_then(|r| r.occasion_id).and_then(|id| sc.db.occasions().into_iter().find(|o| o.id == id));
     let key = photo.map(|p| sc.slot_render_key(slot, p));
@@ -183,22 +189,24 @@ pub struct DaysQ {
 pub async fn programme(State(st): State<Shared>, Query(q): Query<DaysQ>) -> R {
     let days = q.days.unwrap_or(7).clamp(1, 31);
     let st2 = st.clone();
-    let v = blocking(move || {
-        let sc = Sched::new(&st2.db);
-        let mut out: Vec<Value> = vec![];
-        for (slot, p) in sc.programme(days) {
-            let sj = slot_json(&sc, &st2, &slot, p.as_ref());
-            if out.last().is_none_or(|d| d["date"] != json!(slot.date)) {
-                let d = NaiveDate::parse_from_str(&slot.date, "%Y-%m-%d").unwrap();
-                let info = sc.day_info(d);
-                out.push(json!({ "date": slot.date, "day": day_label(&sc, &slot.date), "kind": info.kind, "label": info.label, "slots": [] }));
-            }
-            out.last_mut().unwrap()["slots"].as_array_mut().unwrap().push(sj);
-        }
-        json!({ "days": out, "paused": sc.s.schedule.paused })
-    })
-    .await?;
+    let v = blocking(move || programme_json(&st2, days)).await?;
     Ok(Json(v).into_response())
+}
+
+/// The coming slots by day, each with its picture.
+pub(crate) fn programme_json(st: &Shared, days: i64) -> Value {
+    let sc = Sched::new(&st.db);
+    let mut out: Vec<Value> = vec![];
+    for (slot, p) in sc.programme(days) {
+        let sj = slot_json(&sc, st, &slot, p.as_ref());
+        if out.last().is_none_or(|d| d["date"] != json!(slot.date)) {
+            let d = NaiveDate::parse_from_str(&slot.date, "%Y-%m-%d").unwrap();
+            let info = sc.day_info(d);
+            out.push(json!({ "date": slot.date, "day": day_label(&sc, &slot.date), "kind": info.kind, "label": info.label, "slots": [] }));
+        }
+        out.last_mut().unwrap()["slots"].as_array_mut().unwrap().push(sj);
+    }
+    json!({ "days": out, "paused": sc.s.schedule.paused })
 }
 
 #[derive(Deserialize, Default)]
@@ -209,29 +217,31 @@ pub struct PinBody {
 pub async fn slot_action(State(st): State<Shared>, Path((key, action)): Path<(String, String)>, body: Option<Json<PinBody>>) -> R {
     let st2 = st.clone();
     let body = body.map(|b| b.0).unwrap_or_default();
-    blocking(move || -> Result<(), ApiError> {
-        let sc = Sched::new(&st2.db);
-        let slot = sc.slot_by_key(&key).ok_or_else(not_found)?;
-        if st2.db.slot(&key).is_some_and(|r| r.served_at.is_some()) {
-            return Err(bad(&tr!("This picture is already on the frame.", "Dieses Bild hängt schon am Rahmen.")));
-        }
-        match action.as_str() {
-            "reroll" => {
-                sc.reroll(&slot);
-            }
-            "pin" => {
-                let id = body.photo_id.or_else(|| sc.photo_for(&slot, true).map(|p| p.id)).ok_or_else(|| bad(&tr!("no picture", "kein Bild")))?;
-                st2.db.photo(id).filter(|p| p.deleted_at.is_none()).ok_or_else(not_found)?;
-                sc.pin(&slot, id);
-            }
-            "unpin" => sc.unpin(&slot),
-            _ => return Err(not_found()),
-        }
-        let _ = sc.photo_for(&slot, true).map(|p| sc.ensure_slot_render(&st2.paths, &slot, &p));
-        Ok(())
-    })
-    .await??;
+    blocking(move || slot_do(&st2, &key, &action, body.photo_id)).await??;
     Ok(Json(json!({"ok": true})).into_response())
+}
+
+/// Another picture for a coming slot (`reroll`), a fixed one (`pin`), or the choice set free (`unpin`).
+pub(crate) fn slot_do(st: &Shared, key: &str, action: &str, photo_id: Option<i64>) -> Result<(), ApiError> {
+    let sc = Sched::new(&st.db);
+    let slot = sc.slot_by_key(key).ok_or_else(not_found)?;
+    if st.db.slot(key).is_some_and(|r| r.served_at.is_some()) {
+        return Err(bad(&tr!("This picture is already on the frame.", "Dieses Bild hängt schon am Rahmen.")));
+    }
+    match action {
+        "reroll" => {
+            sc.reroll(&slot);
+        }
+        "pin" => {
+            let id = photo_id.or_else(|| sc.photo_for(&slot, true).map(|p| p.id)).ok_or_else(|| bad(&tr!("no picture", "kein Bild")))?;
+            st.db.photo(id).filter(|p| p.deleted_at.is_none()).ok_or_else(not_found)?;
+            sc.pin(&slot, id);
+        }
+        "unpin" => sc.unpin(&slot),
+        _ => return Err(not_found()),
+    }
+    let _ = sc.photo_for(&slot, true).map(|p| sc.ensure_slot_render(&st.paths, &slot, &p));
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -450,18 +460,19 @@ pub async fn photo_restore(State(st): State<Shared>, Path(id): Path<i64>) -> R {
 /// "Als Nächstes zeigen": pins the photo into the next slot.
 pub async fn photo_next(State(st): State<Shared>, Path(id): Path<i64>) -> R {
     let st2 = st.clone();
-    let v = blocking(move || -> Result<Value, ApiError> {
-        let sc = Sched::new(&st2.db);
-        st2.db.photo(id).filter(|p| p.deleted_at.is_none()).ok_or_else(not_found)?;
-        let slot = sc.next_slot(now()).ok_or_else(|| bad(&tr!("no next slot", "kein nächster Termin")))?;
-        sc.pin(&slot, id);
-        if let Some(p) = st2.db.photo(id) {
-            let _ = sc.ensure_slot_render(&st2.paths, &slot, &p);
-        }
-        Ok(json!({ "slot": slot.key, "day": day_label(&sc, &slot.date), "time": slot.time }))
-    })
-    .await??;
+    let v = blocking(move || show_next(&st2, id)).await??;
     Ok(Json(v).into_response())
+}
+
+pub(crate) fn show_next(st: &Shared, id: i64) -> Result<Value, ApiError> {
+    let sc = Sched::new(&st.db);
+    st.db.photo(id).filter(|p| p.deleted_at.is_none()).ok_or_else(not_found)?;
+    let slot = sc.next_slot(now()).ok_or_else(|| bad(&tr!("no next slot", "kein nächster Termin")))?;
+    sc.pin(&slot, id);
+    if let Some(p) = st.db.photo(id) {
+        let _ = sc.ensure_slot_render(&st.paths, &slot, &p);
+    }
+    Ok(json!({ "slot": slot.key, "day": day_label(&sc, &slot.date), "time": slot.time }))
 }
 
 pub async fn thumb(State(st): State<Shared>, Path(id): Path<i64>) -> Response {
@@ -548,10 +559,19 @@ pub async fn settings_get(State(st): State<Shared>) -> R {
     Ok(Json(json!({ "settings": shown, "mounts": mounts, "battery_estimate": battery_estimate(&s) })).into_response())
 }
 
-pub async fn settings_put(State(st): State<Shared>, Json(mut s): Json<Settings>) -> R {
+pub async fn settings_put(State(st): State<Shared>, Json(s): Json<Settings>) -> R {
+    let st2 = st.clone();
+    blocking(move || save_settings(&st2, s)).await??;
+    settings_get(State(st)).await
+}
+
+/// Checks and stores the settings and starts what follows from the change. Runs on a blocking
+/// thread: names of schools and calendars may need the network.
+pub(crate) fn save_settings(st: &Shared, mut s: Settings) -> Result<(), ApiError> {
     // an older page may still send the old form ("BY" for the region)
     s.migrate();
-    s.info.unmask(&st.db.settings().info);
+    let known = st.db.settings().info;
+    s.info.unmask(&known);
     for k in &mut s.info.untis.kids {
         k.server = k.server.trim().trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_string();
         k.school = k.school.trim().to_string();
@@ -561,33 +581,30 @@ pub async fn settings_put(State(st): State<Shared>, Json(mut s): Json<Settings>)
         return Err(bad(&tr!("Every child needs a name.", "Jedes Kind braucht einen Namen.")));
     }
     // server and login name of the school from whatever was typed (needs the network at times)
+    // a login that is stored as it stands was resolved when it was saved
     let kids = s.info.untis.kids.clone();
-    let resolved = blocking(move || {
-        kids.into_iter()
-            .map(|k| if k.configured() { sources::untis::resolve(&k).map_err(|e| format!("{}: {e}", k.name)) } else { Ok(k) })
-            .collect::<Result<Vec<_>, String>>()
-    })
-    .await?;
+    let resolved = kids
+        .into_iter()
+        .map(|k| if k.configured() && !known.untis.kids.contains(&k) { sources::untis::resolve(&k).map_err(|e| format!("{}: {e}", k.name)) } else { Ok(k) })
+        .collect::<Result<Vec<_>, String>>();
     s.info.untis.kids = resolved.map_err(|e| bad(&e))?;
     // a calendar without a name gets the feed's own, or a number
     let cals = s.info.calendars.clone();
-    s.info.calendars = blocking(move || {
-        cals.into_iter()
-            .filter(|c| !c.url.trim().is_empty())
-            .enumerate()
-            .map(|(i, mut c)| {
-                c.url = c.url.trim().to_string();
-                if c.name.trim().is_empty() {
-                    c.name = sources::ical::fetch(&c.url).ok().and_then(|ics| sources::ical::calendar_name(&ics)).unwrap_or_else(|| {
-                        let n = i + 1;
-                        tr!("Calendar {n}", "Kalender {n}")
-                    });
-                }
-                c
-            })
-            .collect::<Vec<_>>()
-    })
-    .await?;
+    s.info.calendars = cals
+        .into_iter()
+        .filter(|c| !c.url.trim().is_empty())
+        .enumerate()
+        .map(|(i, mut c)| {
+            c.url = c.url.trim().to_string();
+            if c.name.trim().is_empty() {
+                c.name = sources::ical::fetch(&c.url).ok().and_then(|ics| sources::ical::calendar_name(&ics)).unwrap_or_else(|| {
+                    let n = i + 1;
+                    tr!("Calendar {n}", "Kalender {n}")
+                });
+            }
+            c
+        })
+        .collect::<Vec<_>>();
     // holidays: a date is needed, the end not before the start, in order
     for t in &mut s.info.trips {
         t.name = t.name.trim().to_string();
@@ -655,13 +672,13 @@ pub async fn settings_put(State(st): State<Shared>, Json(mut s): Json<Settings>)
         }
         // new sources have no cache yet: fetch them now, in the background
         let st2 = st.clone();
-        tokio::task::spawn_blocking(move || {
+        std::thread::spawn(move || {
             let sc = Sched::new(&st2.db);
             sources::refresh(&st2.db, &sc.s, sc.tz, false);
             sc.prepare_ahead(&st2.paths);
         });
     }
-    settings_get(State(st)).await
+    Ok(())
 }
 
 // -- information sources -------------------------------------------------------

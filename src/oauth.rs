@@ -362,10 +362,10 @@ pub async fn authorize(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<
         tiles = option(Scope::Tiles, tr!("Create and manage tiles", "Kacheln anlegen und verwalten"), tr!("Create, change and delete tiles of its own.", "Eigene Kacheln anlegen, ändern und löschen.")),
         all = option(
             Scope::All,
-            tr!("All tiles and the panels", "Alle Kacheln und die Panels"),
+            tr!("Everything without secrets", "Alles ohne Geheimnisse"),
             tr!(
-                "Read and change every tile, set the pages and schedules of the small panels, see what the frame shows and your pictures. Not: settings, sources, uploading or deleting pictures, password, passkeys, tokens.",
-                "Alle Kacheln lesen und ändern, Seiten und Zeitpläne der kleinen Panels festlegen, sehen, was der Rahmen zeigt, und eure Bilder ansehen. Nicht: Einstellungen, Quellen, Bilder hochladen oder löschen, Passwort, Passkeys, Tokens."
+                "Every tile, the pages and schedules of the small panels, your pictures (see, add, delete, choose what comes next), the frame's programme and the settings. Not: calendar links, school logins, installing and updating, pairing devices, password, passkeys, tokens.",
+                "Alle Kacheln, Seiten und Zeitpläne der kleinen Panels, eure Bilder (ansehen, hinzufügen, löschen, das nächste bestimmen), das Programm des Rahmens und die Einstellungen. Nicht: Kalender-Links, Schul-Logins, Installieren und Aktualisieren, Geräte koppeln, Passwort, Passkeys, Tokens."
             ),
         ),
         prefix_title = tr!("Only tiles whose name starts with (optional)", "Nur Kacheln, deren Name so beginnt (optional)"),
