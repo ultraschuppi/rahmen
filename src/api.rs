@@ -388,7 +388,8 @@ async fn receive(st: &Shared, mp: &mut Multipart, intake: Intake) -> Result<(Vec
             // could take a Pi's memory
             static KEYS: std::sync::Mutex<()> = std::sync::Mutex::new(());
             let _turn = one_at_a_time.then(|| KEYS.lock().unwrap_or_else(|e| e.into_inner()));
-            let r = library::add_bytes_as(&st2.db, &st2.paths, &bytes, &name, "upload", by2.as_deref(), restore);
+            let giver = if restore { library::Giver::Person } else { library::Giver::Key };
+            let r = library::add_bytes_as(&st2.db, &st2.paths, &bytes, &name, "upload", by2.as_deref(), giver);
             if let Ok(Added::New(id)) = &r {
                 // suggestions right away, so the review can start as soon as the upload is done
                 let _ = st2.db.conn().execute("UPDATE photos SET reviewed=0 WHERE id=?", [*id]);
