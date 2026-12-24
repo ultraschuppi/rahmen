@@ -327,10 +327,10 @@ pub const ALL: &[Op] = &[
     },
     Op {
         name: "picture_add",
-        about: "Adds a picture address (#42): a panel without our firmware that fetches its picture as a PNG from a URL on the home network. preset: picture_spectra6_800x480, picture_bw_800x480 or picture_spectra6_1600x1200. The secret in the answer is shown once.",
+        about: "Adds a picture address (#42): a panel without our firmware that fetches its picture as a PNG from a URL on the home network. preset: picture_spectra6_800x480, picture_bw_800x480, picture_spectra6_1600x1200, or for an old Kindle (16 greys, portrait) picture_kindle_600x800 or picture_kindle_1072x1448. The secret in the answer is shown once.",
         needs: Needs::Person,
         reads: false,
-        args: schema!(r#""preset": {"type": "string", "enum": ["picture_spectra6_800x480", "picture_bw_800x480", "picture_spectra6_1600x1200"]}, "name": {"type": "string"}"#, r#"["preset"]"#),
+        args: schema!(r#""preset": {"type": "string", "enum": ["picture_spectra6_800x480", "picture_bw_800x480", "picture_spectra6_1600x1200", "picture_kindle_600x800", "picture_kindle_1072x1448"]}, "name": {"type": "string"}"#, r#"["preset"]"#),
         run: picture_add,
     },
     Op {

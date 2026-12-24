@@ -367,6 +367,36 @@ pub fn quantize(img: &RgbImage, measured: &[[u8; 3]], dither: bool) -> GrayImage
     out
 }
 
+/// RGB → indices of a grey palette by luminance (Rec. 601), dithered on that one channel.
+/// `measured` holds greys (r = g = b); its first channel is taken.
+pub fn quantize_grey(img: &RgbImage, measured: &[[u8; 3]], dither: bool) -> GrayImage {
+    let (w, h) = img.dimensions();
+    let pal: Vec<f32> = measured.iter().map(|c| c[0] as f32).collect();
+    let near = |v: f32| (0..pal.len()).min_by(|a, b| (pal[*a] - v).abs().total_cmp(&(pal[*b] - v).abs())).unwrap_or(0);
+    let mut out = GrayImage::new(w, h);
+    let wu = w as usize;
+    let mut cur = vec![0f32; wu + 2];
+    let mut next = vec![0f32; wu + 2];
+    for y in 0..h {
+        for x in 0..w {
+            let v = (luma(img.get_pixel(x, y)) + cur[x as usize + 1]).clamp(0.0, 255.0);
+            let i = near(v);
+            out.put_pixel(x, y, Luma([i as u8]));
+            if dither {
+                let err = v - pal[i];
+                let xi = x as usize + 1;
+                cur[xi + 1] += err * 7.0 / 16.0;
+                next[xi - 1] += err * 3.0 / 16.0;
+                next[xi] += err * 5.0 / 16.0;
+                next[xi + 1] += err / 16.0;
+            }
+        }
+        std::mem::swap(&mut cur, &mut next);
+        next.iter_mut().for_each(|v| *v = 0.0);
+    }
+    out
+}
+
 /// Logical (as seen on the wall) → the panel's native landscape buffer.
 pub fn to_native(idx: &GrayImage, mount: &str) -> GrayImage {
     match mount {

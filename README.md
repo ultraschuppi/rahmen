@@ -15,6 +15,7 @@ next holiday. Everything stays at home; you set it up and run it from your phone
 | Samsung EM32DX | 32″ colour (E Ink Spectra 6), 2560×1440, mains | tested daily |
 | Seeed reTerminal E1002 | 7.3″ colour (Spectra 6), 800×480, battery | tested |
 | Any display that loads a picture from a web address: ESPHome, a Raspberry Pi with a Pimoroni Inky Impression (7.3″ or 13.3″), photo frame firmware | 800×480 or 1600×1200, six colours or black and white | via [picture address](docs/picture-address.md) |
+| An old Kindle (jailbroken; Kindle 3, 4, Touch, Basic, Paperwhite 3/4, Voyage, Oasis 1) with a small script | 600×800 or 1072×1448, 16 greys | via [picture address](docs/kindle.md), untested |
 | 7.5″ black and white with rahmen's firmware (reTerminal E1001 and other UC8179 boards) | 800×480, battery | planned ([#31](https://github.com/ultraschuppi/rahmen/issues/31)) |
 
 *Tested daily*: hangs at the maintainer's home. *Tested*: run by the maintainer, not every
@@ -417,7 +418,7 @@ rahmen ist ein E-Paper-Rahmen für die Familie: Fotos und daneben der Tag, also 
 Es läuft auf einem Raspberry Pi im Heimnetz (oder jedem anderen Rechner, der läuft, wenn der Rahmen
 aufwacht, etwa einem NAS; siehe „Other ways to run it“) und versorgt den Samsung EM32DX und den
 Seeed reTerminal E1002, dazu über eine Bildadresse jedes Display, das ein Bild von einer Webadresse
-holen kann (ESPHome, ein Pi mit Inky Impression); Schwarz-Weiß-Panels mit eigener Firmware sind
+holen kann (ESPHome, ein Pi mit Inky Impression, ein alter Kindle mit Jailbreak, ungetestet); Schwarz-Weiß-Panels mit eigener Firmware sind
 geplant. Die Daten bleiben zu Hause.
 Web-App und Bild gibt es auf Deutsch; die Web-App richtet sich nach der Sprache des Browsers, das Bild
 nach der Einstellung **Einstellungen › Language / Sprache**.
@@ -450,7 +451,8 @@ nach der Einstellung **Einstellungen › Language / Sprache**.
    Ein Display ohne unsere Firmware, das ein Bild von einer Webadresse holen kann (ESPHome, ein Pi
    mit Inky Impression, eine Bilderrahmen-Firmware), bekommt unter **Einstellungen › Rahmen ›
    Eine Bildadresse hinzufügen** eine Adresse im WLAN, die immer sein aktuelles Bild liefert. Sie ist
-   aus, bis ihr eine anlegt. Siehe [docs/picture-address.md](docs/picture-address.md).
+   aus, bis ihr eine anlegt. Siehe [docs/picture-address.md](docs/picture-address.md), fÃ¼r alte Kindles
+   [docs/kindle.md](docs/kindle.md) (ungetestet).
 
 5. Von unterwegs und „Teilen → rahmen“ unter Android: Tailscale Funnel auf dem Pi (siehe oben), zu
    Hause unter **Einstellungen › Zugang** einen Code holen, am Handy damit einen Passkey anlegen und

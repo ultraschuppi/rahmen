@@ -20,7 +20,7 @@ use image::GrayImage;
 use std::path::Path;
 
 use crate::db::Crop;
-use crate::inks::{InkSet, BW, SPECTRA6};
+use crate::inks::{InkSet, BW, GREY16, SPECTRA6};
 use crate::render;
 use crate::settings::{Display, Tone};
 
@@ -41,6 +41,8 @@ pub struct Small {
     /// Runs our firmware (`firmware/`). Without it the panel is a picture address (#42): it
     /// fetches a PNG from `/picture/<secret>.png` and is never announced or paired.
     pub firmware: bool,
+    /// Its own buffer stands in portrait (a Kindle): `w` < `h`, and it hangs upright unless set otherwise.
+    pub upright: bool,
     /// Battery voltage in mV → percent.
     battery: &'static [(f64, f64)],
 }
@@ -54,16 +56,23 @@ pub const E1002: Small = Small {
     h: 480,
     inks: &SPECTRA6,
     firmware: true,
+    upright: false,
     battery: &[(3270.0, 0.0), (3410.0, 10.0), (3750.0, 50.0), (3960.0, 90.0), (4150.0, 100.0)],
 };
 
 /// Picture addresses (#42): a panel of this size and these inks, driven by whatever fetches the
 /// picture (ESPHome, a script on a Pi, another firmware). More only for devices someone has.
-pub const PIC_S6: Small = Small { kind: "picture_spectra6_800x480", id_prefix: "pic_", key: "pic6", name: "Spectra 6 · 800×480", w: 800, h: 480, inks: &SPECTRA6, firmware: false, battery: &[] };
-pub const PIC_BW: Small = Small { kind: "picture_bw_800x480", id_prefix: "pic_", key: "picbw", name: "1-bit · 800×480", w: 800, h: 480, inks: &BW, firmware: false, battery: &[] };
-pub const PIC_S6_LARGE: Small = Small { kind: "picture_spectra6_1600x1200", id_prefix: "pic_", key: "pic6l", name: "Spectra 6 · 1600×1200", w: 1600, h: 1200, inks: &SPECTRA6, firmware: false, battery: &[] };
+pub const PIC_S6: Small = Small { kind: "picture_spectra6_800x480", id_prefix: "pic_", key: "pic6", name: "Spectra 6 · 800×480", w: 800, h: 480, inks: &SPECTRA6, firmware: false, upright: false, battery: &[] };
+pub const PIC_BW: Small = Small { kind: "picture_bw_800x480", id_prefix: "pic_", key: "picbw", name: "1-bit · 800×480", w: 800, h: 480, inks: &BW, firmware: false, upright: false, battery: &[] };
+pub const PIC_S6_LARGE: Small = Small { kind: "picture_spectra6_1600x1200", id_prefix: "pic_", key: "pic6l", name: "Spectra 6 · 1600×1200", w: 1600, h: 1200, inks: &SPECTRA6, firmware: false, upright: false, battery: &[] };
 
-pub const ALL: [&Small; 4] = [&E1002, &PIC_S6, &PIC_BW, &PIC_S6_LARGE];
+/// Old Kindles behind a picture address (#46): sixteen greys, their buffer in portrait. Untested on
+/// hardware. 600Ã800: Kindle 3/Keyboard, 4, Touch, Basic 7th, 8th and 10th generation.
+/// 1072Ã1448: Paperwhite 3 and 4, Voyage, Oasis 1.
+pub const PIC_KINDLE: Small = Small { kind: "picture_kindle_600x800", id_prefix: "pic_", key: "kin", name: "Kindle Â· 600Ã800", w: 600, h: 800, inks: &GREY16, firmware: false, upright: true, battery: &[] };
+pub const PIC_KINDLE_HD: Small = Small { kind: "picture_kindle_1072x1448", id_prefix: "pic_", key: "kinhd", name: "Kindle Â· 1072Ã1448", w: 1072, h: 1448, inks: &GREY16, firmware: false, upright: true, battery: &[] };
+
+pub const ALL: [&Small; 6] = [&E1002, &PIC_S6, &PIC_BW, &PIC_S6_LARGE, &PIC_KINDLE, &PIC_KINDLE_HD];
 
 /// A picture address preset by its kind.
 pub fn picture(kind: Option<&str>) -> Option<&'static Small> {
@@ -98,21 +107,39 @@ impl Hung {
         Hung { panel, mount: mount.to_string() }
     }
 
-    /// As it was built: in landscape.
+    /// As it was built: in landscape, or upright for a panel whose buffer stands (a Kindle).
     pub fn flat(panel: &'static Small) -> Hung {
-        Hung::new(panel, "landscape")
+        Hung::new(panel, panel.natural())
     }
 
     pub fn portrait(&self) -> bool {
         self.mount.starts_with("portrait")
     }
 
+    /// Width as seen on the wall: the short side in portrait, whichever way the buffer stands.
     pub fn w(&self) -> u32 {
-        if self.portrait() { self.panel.h } else { self.panel.w }
+        let (short, long) = (self.panel.w.min(self.panel.h), self.panel.w.max(self.panel.h));
+        if self.portrait() { short } else { long }
     }
 
     pub fn h(&self) -> u32 {
-        if self.portrait() { self.panel.w } else { self.panel.h }
+        let (short, long) = (self.panel.w.min(self.panel.h), self.panel.w.max(self.panel.h));
+        if self.portrait() { long } else { short }
+    }
+
+    /// The turn from the wall to the buffer, named as for a panel built in landscape. An upright
+    /// panel (a Kindle) is its own way in `portrait_cw`, upside down in `portrait_ccw`, and turned
+    /// a quarter when it lies (`landscape`: its top to the left on the wall, like `portrait_ccw`).
+    fn turn(&self) -> &str {
+        if !self.panel.upright {
+            return &self.mount;
+        }
+        match self.mount.as_str() {
+            "portrait_ccw" => "landscape_flipped",
+            "landscape" => "portrait_ccw",
+            "landscape_flipped" => "portrait_cw",
+            _ => "landscape",
+        }
     }
 
     /// Part of render file names; landscape keeps the plain key it always had.
@@ -121,23 +148,28 @@ impl Hung {
     }
 
     pub fn pack(&self, idx: &GrayImage) -> Vec<u8> {
-        self.panel.pack(&render::to_native(idx, &self.mount))
+        self.panel.pack(&render::to_native(idx, self.turn()))
     }
 
     pub fn unpack(&self, frame: &[u8]) -> GrayImage {
-        render::from_native(&self.panel.unpack(frame), &self.mount)
+        render::from_native(&self.panel.unpack(frame), self.turn())
     }
 
     /// The photo as this panel shows it: the frame's bytes and a preview.
     pub fn render(&self, path: &Path, crop: Option<Crop>, fit: &str, d: &Display, t: &Tone) -> Result<(Vec<u8>, Vec<u8>)> {
         let frame = self.panel.canvas(path, crop, fit, self.w(), self.h(), d, t)?;
         let inks = t.measured_for(self.panel.inks);
-        let idx = render::quantize(&frame, inks, t.dither != "none");
+        let idx = self.panel.inks.quantize(&frame, inks, t.dither != "none");
         Ok((self.pack(&idx), render::jpeg(&render::simulate(&idx, inks, 900), 85)?))
     }
 }
 
 impl Small {
+    /// How it hangs when nobody said otherwise.
+    pub fn natural(&self) -> &'static str {
+        if self.upright { "portrait_cw" } else { "landscape" }
+    }
+
     pub fn battery_pct(&self, mv: f64) -> f64 {
         let c = self.battery;
         if c.is_empty() {

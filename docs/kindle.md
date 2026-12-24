@@ -1,0 +1,62 @@
+# An old Kindle as a display
+
+> **Untested on hardware.** Nobody has run this on a Kindle yet. If you try it, please
+> [open an issue](https://github.com/ultraschuppi/rahmen/issues) and tell us the model and what
+> happened.
+
+An old Kindle can show rahmen's picture through a [picture address](picture-address.md): rahmen
+serves a finished 16-grey PNG at an address on your home network, and a small script on the
+Kindle fetches it and puts it on the screen.
+
+This needs a **jailbroken** Kindle. rahmen does not ship a jailbreak and does not explain one: that
+work belongs to the Kindle community, and whether a model can be jailbroken depends on its
+firmware version, which changes. Jailbreaking voids the warranty and can go wrong; read the
+community's pages first and decide for yourself.
+
+## Which Kindle, which picture address
+
+| Kindle | Screen | Choose in rahmen |
+|---|---|---|
+| Kindle 3 (Keyboard), Kindle 4, Kindle Touch, Kindle Basic (7th, 8th, 10th generation) | 600 × 800 | Kindle, 16 greys, 600 × 800 |
+| Kindle Paperwhite 3 and 4, Kindle Voyage, Kindle Oasis 1 | 1072 × 1448 | Kindle, 16 greys, 1072 × 1448 |
+
+Other Kindles (Paperwhite 1 and 2, Oasis 2 and 3, newer models) have other screen sizes and no
+preset yet. Open an issue if you have one and can test.
+
+The picture is in the Kindle's own portrait orientation. By default the Kindle stands upright;
+under **Settings › Frame** you can set it to hang in landscape instead (its top then points to
+the left).
+
+## Community pages
+
+- [kindlemodding.org](https://kindlemodding.org/): which jailbreak fits which model and firmware
+  (see its jailbreak wizard), and how to install KUAL and a hotfix so the jailbreak survives updates.
+- [MobileRead Kindle forum](https://www.mobileread.com/forums/forumdisplay.php?f=150): the
+  long-standing place for questions about Kindle hacks.
+- [FBInk](https://github.com/NiLuJe/FBInk): a tool that draws images on the Kindle's screen
+  (`fbink -g file=…`). Many KUAL packages include it.
+- [eips](https://wiki.mobileread.com/wiki/Eips): the Kindle's own screen tool (`eips -g file.png`),
+  present without anything extra.
+
+## The script
+
+[`contrib/kindle/rahmen-kindle.sh`](../contrib/kindle/rahmen-kindle.sh) fetches the picture and
+repaints only when it changed:
+
+- With `curl` it sends the ETag of the last picture; the server answers `304` when nothing is new,
+  and the screen is left alone. Without `curl` it uses `wget` and compares the file instead.
+- It repaints only on `200`; `204` (nothing to show yet) and errors keep what is on the screen.
+- It waits as long as `X-Sleep-Seconds` says (between 1 and 60 minutes; 5 minutes when it cannot
+  read the header) and asks again.
+- It draws with FBInk when it finds it, else with `eips`.
+
+Copy it to the Kindle (for example to `/mnt/us/rahmen/`), put your picture address in
+`RAHMEN_PICTURE` at its top, and start it from KUAL or a terminal:
+
+    sh /mnt/us/rahmen/rahmen-kindle.sh &
+
+The Kindle's own screen saver and sleep will cover the picture or stop the script. Keeping the
+Kindle awake and on its charger is up to you; the community pages above describe how people do it.
+A Kindle that stays awake needs power: plan for a cable.
+
+The picture address works only on your home network, like every picture address.
