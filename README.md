@@ -237,12 +237,14 @@ A small panel can show something else than the frame. Under **Settings › Frame
 schedule** you switch it to *Its own pages*:
 
 - A **page** is a board of up to six tiles, or a photo from the library with up to three tiles
-  in a strip under it.
+  in a strip under it. On a board the first tile can *lead*: it gets a column of the full height
+  (for a long list), with up to four tiles beside it.
 - The **schedule** is a list of times, each naming a page: the work board every 30 minutes from
   08:00 to 17:00 on weekdays, a photo at 19:00. The panel sleeps in between and only redraws when
   the page has changed.
 - A **tile** is a small piece of information: a number with its course, a list, a status, a
-  text. The server brings three of its own from the Info tab (`rahmen.weather`, `rahmen.today`,
+  text. States are `ok`, `warning`, `problem` and `busy` (something running); on black and white
+  they are an empty, a hatched, a full and a half-filled box. The server brings three of its own from the Info tab (`rahmen.weather`, `rahmen.today`,
   `rahmen.tomorrow`); all others you fill yourself under **Info › Tiles**, or let something else
   fill them.
 
@@ -261,6 +263,21 @@ curl -X PUT http://raspberrypi.fritz.box:8765/api/tiles/work.open_prs \
   -d '{"kind": "number", "label": "Open PRs", "value": 12, "good": "down"}'
 # later only the value
 curl -X PUT http://raspberrypi.fritz.box:8765/api/tiles/work.open_prs -H "Authorization: Bearer rt_…" -d '{"value": 9}'
+```
+
+A list line is a text, or a record with up to three cells (a mark and a short value each), set
+as columns on the right; cells that do not fit go from the right, so put the important one
+first. `indent` (0–2) nests a line under the one before, `head` makes a sub-heading. A list holds
+up to 16 lines and shows as many as fit. `summary` is what a tile says in a strip under a photo.
+
+```sh
+curl -X PUT http://raspberrypi.fritz.box:8765/api/tiles/work.prs -H "Authorization: Bearer rt_…" -d '{
+  "kind": "list", "label": "Pull requests", "summary": "1 failing",
+  "lines": [
+    {"text": "#51 tiles", "cells": [{"state": "busy", "value": "3/5"}, {"state": "ok"}, {"value": "7"}]},
+    {"text": "#53 docs", "indent": 1, "state": "ok", "value": "5/5"},
+    {"text": "#52 power", "state": "problem", "value": "1/5"}
+  ]}'
 ```
 
 Everything a script can do is an **operation** with one name, reachable three ways:

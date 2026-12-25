@@ -46,6 +46,9 @@ pub struct Page {
     pub title: String,
     /// Keys of the tiles, in reading order: up to 6 on a board, up to 3 under a photo.
     pub tiles: Vec<String>,
+    /// Board only: the first tile leads, a full-height column beside up to four others (#51).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub lead: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -87,6 +90,20 @@ fn seconds(hhmm: &str) -> Option<u32> {
     (h < 24 && m < 60).then_some(h * 3600 + m * 60)
 }
 
+/// A lead (#51) only on a board, and with at most `board::MAX_LEAD` tiles.
+#[cfg(test)]
+#[test]
+fn a_lead_is_checked() {
+    let page = |kind: &str, n: usize| Page { kind: kind.into(), title: String::new(), tiles: (0..n).map(|i| format!("t{i}")).collect(), lead: true };
+    let mut p = page("board", 5);
+    assert!(check_page(&mut p, "x").is_ok() && p.lead);
+    assert!(check_page(&mut page("board", 6), "x").is_err());
+    let mut p = page("photo", 2);
+    assert!(check_page(&mut p, "x").is_ok() && !p.lead);
+    // without a lead nothing is written: configs stored before stay as they were
+    assert_eq!(serde_json::to_string(&Page { kind: "board".into(), ..Default::default() }).unwrap(), r#"{"kind":"board","title":"","tiles":[]}"#);
+}
+
 fn check_page(page: &mut Page, name: &str) -> Result<(), String> {
     let max = match page.kind.as_str() {
         "board" => board::MAX_BOARD,
@@ -96,6 +113,12 @@ fn check_page(page: &mut Page, name: &str) -> Result<(), String> {
     if page.tiles.len() > max {
         return Err(tr!("Page “{name}” takes at most {max} tiles.", "Seite „{name}“ fasst höchstens {max} Kacheln."));
     }
+    if page.lead && page.kind == "board" && page.tiles.len() > board::MAX_LEAD {
+        let max = board::MAX_LEAD;
+        return Err(tr!("Page “{name}”: with a leading tile at most {max} tiles.", "Seite „{name}“: Mit führender Kachel höchstens {max} Kacheln."));
+    }
+    // only a board has a lead
+    page.lead &= page.kind == "board";
     if let Some(bad) = page.tiles.iter().find(|k| !tiles::valid_key(k)) {
         return Err(tr!("Page “{name}”: “{bad}” is not the name of a tile.", "Seite „{name}“: „{bad}“ ist kein Kachelname."));
     }
@@ -256,7 +279,7 @@ fn render_page(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, page: &
     let slots: Vec<Slot> = page.tiles.iter().map(|k| Slot { key: k, tile: all.iter().find(|t| &t.key == k) }).collect();
     if page.kind == "board" {
         let footer = battery_line(sc.db, device_id);
-        let img = board::scaled(panel.w(), panel.h(), panel.panel.scale, |w, h| board::draw(w, h, &panel.panel.inks.look(), &page.title, &slots, &footer, t, sc.tz));
+        let img = board::scaled(panel.w(), panel.h(), panel.panel.scale, |w, h| board::draw_page(w, h, &panel.panel.inks.look(), &page.title, &slots, &footer, t, sc.tz, page.lead));
         let bytes = panel.pack(&panel.panel.inks.quantize(&img, panel.panel.inks.pure, false));
         return Ok(Some(Frame { key: format!("b{}-{}", board::VERSION, sha(&bytes)), bytes }));
     }

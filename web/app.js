@@ -1733,10 +1733,14 @@ async function opImage(name, args) {
 }
 const previewImg = (src) => `<img src="${src}" alt="" style="width:100%;border:1px solid var(--line);border-radius:8px">`;
 const tileKinds = () => ({ number: t('Number', 'Zahl'), list: t('List', 'Liste'), status: t('Status', 'Status'), text: t('Text', 'Text') });
-const stateNames = () => ({ ok: 'OK', warning: t('Warning', 'Warnung'), problem: t('Problem', 'Problem') });
+const stateNames = () => ({ ok: 'OK', warning: t('Warning', 'Warnung'), problem: t('Problem', 'Problem'), busy: t('Running', 'Läuft') });
+// a list line is a text, or a record from a sender with cells (#51)
+const lineText = (l) => (typeof l === 'string' ? l : l.text || '');
+const structured = (x) => (x.lines || []).some((l) => typeof l !== 'string');
 function tileSummary(x) {
   if (x.kind === 'number') return `${x.value}${x.unit ? ' ' + x.unit : ''}`;
-  if (x.kind === 'list') return x.lines.length ? x.lines.join(' · ') : '–';
+  if (x.summary) return x.summary;
+  if (x.kind === 'list') return x.lines.length ? x.lines.map(lineText).join(' · ') : '–';
   if (x.kind === 'status') return `${stateNames()[x.state]}${x.text ? ' · ' + x.text : ''}`;
   return x.text || '–';
 }
@@ -1772,7 +1776,8 @@ function tileSheet(x) {
     if (d.kind === 'number') return `<label class="field">${t('Value', 'Wert')}<input id="tv" type="number" step="any" value="${esc(d.value ?? '')}"></label>
       <div class="row"><label class="field grow">${t('Unit (optional)', 'Einheit (optional)')}<input type="text" id="tu" maxlength="8" value="${esc(d.unit || '')}"></label>
       <label class="field grow">${t('Good news is', 'Gut ist')}<select id="tg">${[['none', t('neither', 'egal')], ['up', t('more', 'mehr')], ['down', t('less', 'weniger')]].map(([k, l]) => `<option value="${k}" ${d.good === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>`;
-    if (d.kind === 'list') return `<label class="field">${t('Lines (up to 8, one per line)', 'Zeilen (bis zu 8, eine je Zeile)')}<textarea id="tl" rows="6">${esc((d.lines || []).join('\n'))}</textarea></label>`;
+    if (d.kind === 'list' && structured(d)) return `<p class="small muted">${t('These lines come from a sender, with marks and values; they are changed there. The preview shows them.', 'Diese Zeilen kommen von einem Sender, mit Markierungen und Werten; geändert werden sie dort. Die Vorschau zeigt sie.')}</p>`;
+    if (d.kind === 'list') return `<label class="field">${t('Lines (up to 16, one per line; as many as fit are shown)', 'Zeilen (bis zu 16, eine je Zeile; gezeigt wird, was passt)')}<textarea id="tl" rows="6">${esc((d.lines || []).join('\n'))}</textarea></label>`;
     if (d.kind === 'status') return `<label class="field">${t('State', 'Zustand')}<select id="ts">${Object.entries(stateNames()).map(([k, l]) => `<option value="${k}" ${d.state === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label class="field">${t('Explanation (optional)', 'Erklärung (optional)')}<input type="text" id="tt" maxlength="160" value="${esc(d.text || '')}"></label>`;
     return `<label class="field">${t('Text', 'Text')}<textarea id="tt" rows="3" maxlength="160">${esc(d.text || '')}</textarea></label>`;
@@ -1781,7 +1786,7 @@ function tileSheet(x) {
     const v = (id) => { const el = $(id, card); return el ? el.value : undefined; };
     const a = { key: isNew ? (v('#tk') || '').trim().toLowerCase() : x.key, kind: d.kind, label: v('#tb') };
     if (d.kind === 'number') { a.value = parseFloat(v('#tv')); a.unit = v('#tu'); a.good = v('#tg'); }
-    if (d.kind === 'list') a.lines = v('#tl').split('\n').map((l) => l.trim()).filter(Boolean);
+    if (d.kind === 'list') a.lines = structured(d) ? d.lines : v('#tl').split('\n').map((l) => l.trim()).filter(Boolean);
     if (d.kind === 'status') { a.state = v('#ts'); a.text = v('#tt'); }
     if (d.kind === 'text') a.text = v('#tt');
     a.valid_minutes = parseInt(v('#tm'), 10) || 0;
@@ -1825,13 +1830,16 @@ routes.panel = async (id) => {
   const cfg = { mode: p.mode, mirror: { kind: 'photo', title: '', tiles: [], ...p.mirror }, pages: Object.entries(p.pages).map(([name, pg]) => ({ name, ...pg })), schedule: p.schedule.map((e) => ({ ...e })) };
   const days = [['mon', t('Mon', 'Mo')], ['tue', t('Tue', 'Di')], ['wed', t('Wed', 'Mi')], ['thu', t('Thu', 'Do')], ['fri', t('Fri', 'Fr')], ['sat', t('Sat', 'Sa')], ['sun', t('Sun', 'So')]];
   const label = (key) => { const x = tiles.find((y) => y.key === key); return x ? x.label : key; };
-  const max = (pg) => pg.kind === 'board' ? p.limits.tiles_on_a_board : p.limits.tiles_under_a_photo;
+  const max = (pg) => pg.kind === 'board' ? (pg.lead ? p.limits.tiles_with_a_lead : p.limits.tiles_on_a_board) : p.limits.tiles_under_a_photo;
+  // what a page sends: a lead only on a board
+  const pageOut = (pg) => ({ kind: pg.kind, title: pg.kind === 'board' ? pg.title || '' : '', tiles: pg.tiles || [], ...(pg.kind === 'board' && pg.lead ? { lead: true } : {}) });
   let dirty = false;
   // i === 'mirror': the one page a panel shows that follows the frame's times
   const pageCard = (pg, i) => `<section class="card stack" data-page="${i}">
       <div class="row">${i === 'mirror' ? '' : `<label class="field grow">${t('Name of the page', 'Name der Seite')}<input type="text" data-f="name" maxlength="64" autocapitalize="off" value="${esc(pg.name)}"></label>`}
       <label class="field grow">${t('Shows', 'Zeigt')}<select data-f="kind"><option value="board" ${pg.kind === 'board' ? 'selected' : ''}>${t('Tiles', 'Kacheln')}</option><option value="photo" ${pg.kind === 'photo' ? 'selected' : ''}>${i === 'mirror' ? t('The frame’s photo', 'Das Foto des Rahmens') : t('A photo', 'Ein Foto')}</option></select></label></div>
-      ${pg.kind === 'board' ? `<label class="field">${t('Heading (optional)', 'Überschrift (optional)')}<input type="text" data-f="title" maxlength="40" value="${esc(pg.title || '')}"></label>` : ''}
+      ${pg.kind === 'board' ? `<label class="field">${t('Heading (optional)', 'Überschrift (optional)')}<input type="text" data-f="title" maxlength="40" value="${esc(pg.title || '')}"></label>
+      <label class="switch"><span>${t('The first tile leads', 'Die erste Kachel führt')}<br><span class="small muted">${t('It gets a column of the full height, for a long list; up to four others beside it.', 'Sie bekommt eine Spalte über die volle Höhe, für eine lange Liste; bis zu vier andere daneben.')}</span></span><input type="checkbox" data-lead ${pg.lead ? 'checked' : ''}></label>` : ''}
       <div class="small muted">${pg.kind === 'board' ? t(`Tiles in reading order (up to ${max(pg)})`, `Kacheln in Lesereihenfolge (bis zu ${max(pg)})`) : t(`Tiles in a strip under the photo (up to ${max(pg)}, optional)`, `Kacheln in einem Streifen unter dem Foto (bis zu ${max(pg)}, freiwillig)`)}</div>
       <div class="row wrap">${(pg.tiles || []).map((k, n) => `<button class="chip on" data-untile="${n}" title="${esc(k)}">${esc(label(k))} ×</button>`).join('')}
         ${(pg.tiles || []).length < max(pg) ? `<select data-addtile><option value="">${t('Add a tile …', 'Kachel hinzufügen …')}</option>${tiles.filter((x) => !(pg.tiles || []).includes(x.key)).map((x) => `<option value="${esc(x.key)}">${esc(x.label)} (${esc(x.key)})</option>`).join('')}</select>` : ''}</div>
@@ -1869,9 +1877,11 @@ routes.panel = async (id) => {
         touch(f !== 'title');
       });
       $$('[data-untile]', el).forEach((b) => b.onclick = () => { pg.tiles.splice(+b.dataset.untile, 1); touch(true); });
+      const lead = $('[data-lead]', el);
+      if (lead) lead.onchange = () => { pg.lead = lead.checked; pg.tiles = (pg.tiles || []).slice(0, max(pg)); touch(true); };
       const add = $('[data-addtile]', el);
       if (add) add.onchange = () => { if (add.value) { pg.tiles = [...(pg.tiles || []), add.value]; touch(true); } };
-      $('[data-preview]', el).onclick = async () => { try { $('[data-prev]', el).innerHTML = previewImg(await opImage('panels_preview', { id, draft: { kind: pg.kind, title: pg.title || '', tiles: pg.tiles || [] } })); } catch (e) { fail(e); } };
+      $('[data-preview]', el).onclick = async () => { try { $('[data-prev]', el).innerHTML = previewImg(await opImage('panels_preview', { id, draft: pageOut(pg) })); } catch (e) { fail(e); } };
       if (!mirror) $('[data-delpage]', el).onclick = () => { cfg.schedule = cfg.schedule.filter((e) => e.page !== pg.name); cfg.pages.splice(+el.dataset.page, 1); touch(true); };
     });
     $$('[data-entry]').forEach((el) => {
@@ -1893,9 +1903,9 @@ routes.panel = async (id) => {
         if (cfg.mode === 'own' && !cfg.schedule.length) throw new Error(t('Its own pages need at least one time in the schedule.', 'Eigene Seiten brauchen mindestens eine Zeit im Zeitplan.'));
         const names = cfg.pages.map((pg) => pg.name);
         if (new Set(names).size !== names.length || names.some((n) => !/^[a-z0-9._-]{1,64}$/.test(n))) throw new Error(t('Page names: a-z, 0-9, . _ - and each only once.', 'Seitennamen: a-z, 0-9, . _ - und jeder nur einmal.'));
-        const pages = Object.fromEntries(cfg.pages.map(({ name, ...pg }) => [name, { kind: pg.kind, title: pg.kind === 'board' ? pg.title || '' : '', tiles: pg.tiles || [] }]));
+        const pages = Object.fromEntries(cfg.pages.map(({ name, ...pg }) => [name, pageOut(pg)]));
         const schedule = cfg.schedule.map((e) => (e.every_minutes ? { days: e.days || [], from: e.from, until: e.until, every_minutes: e.every_minutes, page: e.page } : { days: e.days || [], from: e.from, page: e.page }));
-        const mirror = { kind: cfg.mirror.kind, title: cfg.mirror.kind === 'board' ? cfg.mirror.title || '' : '', tiles: cfg.mirror.tiles || [] };
+        const mirror = pageOut(cfg.mirror);
         await op('panels_configure', { id, mode: cfg.mode, mirror, pages, schedule });
         toast(t('Saved', 'Gespeichert')); routes.panel(id);
       } catch (e) { fail(e); }

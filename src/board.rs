@@ -12,15 +12,20 @@ use image::{Rgb, RgbImage};
 use crate::i18n::{self, Lang};
 use crate::info::{self, Pen};
 use crate::inks::{Fill, Look};
-use crate::tiles::{Body, Good, State, Tile};
+use crate::tiles::{Body, Good, Line, State, Tile};
 
 /// Bump when drawing changes, so cached pictures are made again.
 pub const VERSION: u32 = 1;
 /// Tiles a board shows at most, and a strip under a photo.
 pub const MAX_BOARD: usize = 6;
 pub const MAX_STRIP: usize = 3;
+/// With a lead tile (#51): the lead and up to four beside or below it.
+pub const MAX_LEAD: usize = 5;
+/// The height of a number, a status or a text stacked beside a lead.
+const SMALL: i32 = 104;
 
 /// One place on a page: the tile, or only its key while nobody has filled it yet.
+#[derive(Clone, Copy)]
 pub struct Slot<'a> {
     pub key: &'a str,
     pub tile: Option<&'a Tile>,
@@ -105,7 +110,11 @@ struct Fit {
 }
 
 fn fit(w: i32, h: i32) -> Fit {
-    if w < 300 {
+    // very short: four tiles stacked beside a lead under a title and a footer (#51)
+    if h < 120 {
+        Fit { label: 18.0, big: 40.0, body: 18.0 }
+    } else if w < 300 || h < 170 {
+        // narrow, or a short tile stacked beside a lead
         Fit { label: 20.0, big: 50.0, body: 20.0 }
     } else if h > 250 {
         Fit { label: 28.0, big: 96.0, body: 28.0 }
@@ -120,6 +129,10 @@ fn mark(pen: &mut Pen, lk: &Look, (x, y, s): (i32, i32, i32), color: [u8; 3], fi
     match fill {
         Fill::Solid => pen.rect(x, y, s, s, color),
         Fill::Outline => pen.rect(x, y, s, s, lk.white),
+        Fill::Half => {
+            pen.rect(x, y, s, s, lk.white);
+            pen.rect(x, y, s / 2, s, color);
+        }
         Fill::Hatched => {
             pen.rect(x, y, s, s, lk.white);
             for dy in 0..s {
@@ -131,6 +144,42 @@ fn mark(pen: &mut Pen, lk: &Look, (x, y, s): (i32, i32, i32), color: [u8; 3], fi
             }
         }
     }
+}
+
+/// Colour and fill of a state in this look.
+fn style(lk: &Look, state: State) -> ([u8; 3], Fill) {
+    match state {
+        State::Ok => (lk.good, lk.good_fill),
+        State::Warning => (lk.warn, lk.warn_fill),
+        State::Problem => (lk.bad, lk.bad_fill),
+        State::Busy => (lk.busy, lk.busy_fill),
+    }
+}
+
+/// A state as a box of `s` pixels with its top left at `(x, y)`. Yellow is faint on white:
+/// every state gets a black frame.
+fn framed(pen: &mut Pen, lk: &Look, (x, y, s): (i32, i32, i32), state: State) {
+    let (color, fill) = style(lk, state);
+    pen.rect(x, y, s, s, lk.black);
+    mark(pen, lk, (x + 3, y + 3, s - 6), color, fill);
+}
+
+/// Widths of the cell columns of `lines`: the same position is the same column (#51).
+fn columns(pen: &Pen, size: f32, mark_s: i32, lines: &[Line]) -> Vec<f32> {
+    let mut cols: Vec<f32> = vec![];
+    for line in lines {
+        let Line::Row(r) = line else { continue };
+        for (c, cell) in r.cells.iter().enumerate() {
+            let m = if cell.state.is_some() { mark_s as f32 } else { 0.0 };
+            let v = if cell.value.is_empty() { 0.0 } else { pen.width(false, size, &cell.value) };
+            let cw = m + v + if m > 0.0 && v > 0.0 { 6.0 } else { 0.0 };
+            if cols.len() <= c {
+                cols.push(0.0);
+            }
+            cols[c] = cols[c].max(cw);
+        }
+    }
+    cols
 }
 
 /// One tile in the rectangle `(x, y, w, h)`.
@@ -165,10 +214,19 @@ fn draw_tile(pen: &mut Pen, lk: &Look, slot: &Slot, (x, y, w, h): (i32, i32, i32
     let lines_fit = (((body_bottom - body_top) / line_h).floor() as usize).max(1);
 
     match &tile.body {
-        Body::Number { value, unit, good, history } => {
+        Body::Number { value, unit, good, history, state } => {
             let bars_w = if history.len() >= 2 { (w as f32 * 0.36) as i32 } else { 0 };
             let value_y = label_y + f.big * 0.98;
-            pen.text_fit(true, f.big, left, value_y, (w - bars_w - 14) as f32, lk.black, &with_unit(*value, unit));
+            // a state stands as a box before the value
+            let shift = match state {
+                Some(st) => {
+                    let s = (f.big * 0.5) as i32;
+                    framed(pen, lk, (x, (value_y - f.big * 0.62) as i32, s), *st);
+                    s + 14
+                }
+                None => 0,
+            };
+            pen.text_fit(true, f.big, left + shift as f32, value_y, (w - bars_w - 14 - shift) as f32, lk.black, &with_unit(*value, unit));
             if stale.is_none() {
                 if let Some((up, text, news)) = change(*value, unit, *good, history) {
                     let color = match news {
@@ -178,8 +236,11 @@ fn draw_tile(pen: &mut Pen, lk: &Look, slot: &Slot, (x, y, w, h): (i32, i32, i32
                     };
                     let a = (f.body * 0.85) as i32;
                     let cy = (value_y + f.body + 14.0).min(foot_y);
-                    arrow(pen, x, cy as i32 - a + 2, a, up, color);
-                    pen.text(true, f.body, left + a as f32 + 8.0, cy, color, &text);
+                    // only where it does not run into the value
+                    if cy - f.body >= value_y + 2.0 {
+                        arrow(pen, x, cy as i32 - a + 2, a, up, color);
+                        pen.text(true, f.body, left + a as f32 + 8.0, cy, color, &text);
+                    }
                 }
             }
             // course: bars on the right, the newest one black
@@ -201,35 +262,81 @@ fn draw_tile(pen: &mut Pen, lk: &Look, slot: &Slot, (x, y, w, h): (i32, i32, i32
             if lines.is_empty() {
                 pen.text(false, f.body, left, body_top + f.body, lk.black, "–");
             }
-            let more = lines.len().saturating_sub(lines_fit);
-            for (i, line) in lines.iter().take(lines_fit).enumerate() {
+            // what fits; when not all do, the last place says how many more there are, and a
+            // heading never stands alone at the end
+            let total = lines.len();
+            // with room for one line only, that line and no count
+            let mut show = if total <= lines_fit { total } else { (lines_fit - 1).max(1) };
+            while show > 1 && show < total && lines[show - 1].head() {
+                show -= 1;
+            }
+            // cells as columns at the right; when the text would get too little room the
+            // columns go from the right
+            let mark_s = (f.body * 0.8) as i32;
+            let mut cols = columns(pen, f.body, mark_s, &lines[..show]);
+            const GAP: f32 = 12.0;
+            // the text keeps room for about ten letters, after the deepest indent shown
+            let indent = lines[..show].iter().map(|l| if let Line::Row(r) = l { r.indent } else { 0 }).max().unwrap_or(0);
+            let min_text = pen.width(false, f.body, "abcdefghij") + indent as f32 * f.body * 1.1;
+            while !cols.is_empty() && w as f32 - cols.iter().map(|c| c + GAP).sum::<f32>() < min_text {
+                cols.pop();
+            }
+            let mut col_x = vec![0.0; cols.len()];
+            let mut right = left + w as f32;
+            for c in (0..cols.len()).rev() {
+                col_x[c] = right - cols[c];
+                right = col_x[c] - GAP;
+            }
+            for (i, line) in lines[..show].iter().enumerate() {
                 let ly = body_top + f.body + i as f32 * line_h;
-                if more > 0 && i + 1 == lines_fit {
-                    let rest = more + 1;
-                    let text = match i18n::household() {
-                        Lang::De => format!("+ {rest} weitere"),
-                        Lang::En => format!("+ {rest} more"),
-                    };
-                    pen.text(false, f.body, left, ly, lk.accent, &text);
-                } else {
-                    let text = clip(pen, false, f.body, line, w as f32);
-                    pen.text(false, f.body, left, ly, lk.black, &text);
+                match line {
+                    Line::Plain(text) => {
+                        let text = clip(pen, false, f.body, text, w as f32);
+                        pen.text(false, f.body, left, ly, lk.black, &text);
+                    }
+                    Line::Row(r) => {
+                        let ind = r.indent as f32 * f.body * 1.1;
+                        let cells = r.cells.len().min(cols.len());
+                        let end = if cells > 0 { col_x[0] - GAP } else { left + w as f32 };
+                        // a row of cells only, whose cells had to go: their values as its text
+                        let own = if r.text.is_empty() && cells == 0 { r.cells.iter().map(|c| c.value.as_str()).filter(|v| !v.is_empty()).collect::<Vec<_>>().join(" ") } else { r.text.clone() };
+                        let text = clip(pen, r.head, f.body, &own, end - left - ind);
+                        pen.text(r.head, f.body, left + ind, ly, lk.black, &text);
+                        for (c, cell) in r.cells[..cells].iter().enumerate() {
+                            let mut cx = col_x[c];
+                            if let Some(st) = cell.state {
+                                framed(pen, lk, (cx as i32, (ly - f.body * 0.72) as i32, mark_s), st);
+                                cx += mark_s as f32 + 6.0;
+                            }
+                            if !cell.value.is_empty() {
+                                pen.text(false, f.body, cx, ly, lk.black, &cell.value);
+                            }
+                        }
+                    }
                 }
+            }
+            if show < total && show < lines_fit {
+                let rest = total - show;
+                let text = match i18n::household() {
+                    Lang::De => format!("+ {rest} weitere"),
+                    Lang::En => format!("+ {rest} more"),
+                };
+                pen.text(false, f.body, left, body_top + f.body + show as f32 * line_h, lk.accent, &text);
             }
         }
         Body::Status { state, text } => {
-            let (color, fill, word) = match (state, i18n::household()) {
-                (State::Ok, _) => (lk.good, lk.good_fill, "OK"),
-                (State::Warning, Lang::De) => (lk.warn, lk.warn_fill, "Warnung"),
-                (State::Warning, Lang::En) => (lk.warn, lk.warn_fill, "Warning"),
-                (State::Problem, _) => (lk.bad, lk.bad_fill, "Problem"),
+            let word = match (state, i18n::household()) {
+                (State::Ok, _) => "OK",
+                (State::Warning, Lang::De) => "Warnung",
+                (State::Warning, Lang::En) => "Warning",
+                (State::Problem, _) => "Problem",
+                (State::Busy, Lang::De) => "Läuft",
+                (State::Busy, Lang::En) => "Running",
             };
             let size = f.big * 0.55;
             let sy = label_y + size + 12.0;
             let box_s = (size * 0.78) as i32;
-            // yellow is faint on white: every state gets a black frame
-            pen.rect(x, sy as i32 - box_s, box_s, box_s, lk.black);
-            mark(pen, lk, (x + 3, sy as i32 - box_s + 3, box_s - 6), color, fill);
+            framed(pen, lk, (x, sy as i32 - box_s, box_s), *state);
             pen.text(true, size, left + box_s as f32 + 12.0, sy, lk.black, word);
             let room = (((body_bottom - sy - 6.0) / line_h).floor() as usize).min(3);
             if room > 0 {
@@ -251,6 +358,16 @@ fn draw_tile(pen: &mut Pen, lk: &Look, slot: &Slot, (x, y, w, h): (i32, i32, i32
 
 /// A page of tiles: title, when the newest tile changed, the tiles in a grid, a footer.
 pub fn draw(w: u32, h: u32, lk: &Look, title: &str, slots: &[Slot], footer: &str, now: i64, tz: Tz) -> RgbImage {
+    draw_page(w, h, lk, title, slots, footer, now, tz, false)
+}
+
+/// A place on a board: its rectangle, and whether a line parts it from the place above / left.
+type Place = ((i32, i32, i32, i32), bool, bool);
+
+/// `draw`, and with `lead` the first tile leads (#51): on a wide panel it takes the left column
+/// at full height and the others stack on the right; upright it is twice as high at the top.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_page(w: u32, h: u32, lk: &Look, title: &str, slots: &[Slot], footer: &str, now: i64, tz: Tz, lead: bool) -> RgbImage {
     let mut img = RgbImage::from_pixel(w, h, Rgb(lk.white));
     let mut pen = Pen::new(&mut img);
     const M: i32 = 24;
@@ -276,31 +393,61 @@ pub fn draw(w: u32, h: u32, lk: &Look, title: &str, slots: &[Slot], footer: &str
         bottom = hi - 36;
     }
 
-    let shown = &slots[..slots.len().min(MAX_BOARD)];
-    // upright: one tile per row while they stay readable, then two columns
-    let (cols, rows) = match (shown.len(), w < h) {
-        (0, _) => return img,
-        (1, _) => (1, 1),
-        (n, true) if n <= 4 => (1, n as i32),
-        (_, true) => (2, 3),
-        (2, false) => (2, 1),
-        (3 | 4, false) => (2, 2),
-        (_, false) => (3, 2),
-    };
+    let lead = lead && slots.len() >= 2;
+    let shown = &slots[..slots.len().min(if lead { MAX_LEAD } else { MAX_BOARD })];
     const GAP: i32 = 20;
-    let cell_w = (wi - 2 * M - (cols - 1) * 2 * GAP) / cols;
-    let cell_h = (bottom - top) / rows;
-    for (i, slot) in shown.iter().enumerate() {
-        let (col, row) = (i as i32 % cols, i as i32 / cols);
-        let x = M + col * (cell_w + 2 * GAP);
-        let y = top + row * cell_h;
-        if col > 0 {
-            pen.rect(x - GAP - 1, y + 14, 2, cell_h - 28, lk.black);
+    // each place: its rectangle, and whether a line separates it from the place above / left
+    let mut places: Vec<Place> = vec![];
+    if lead {
+        // beside a lead a number, a status or a text gets what it needs, the lists share the rest
+        let list = |s: &Slot| matches!(s.tile.map(|t| &t.body), Some(Body::List { .. }));
+        let others = &shown[1..];
+        let avail = bottom - top;
+        let (x0, cw, mut y) = if w < h {
+            let lead_h = avail * 2 / 5;
+            places.push(((M, top, wi - 2 * M, lead_h), false, false));
+            (M, wi - 2 * M, top + lead_h)
+        } else {
+            let cw = (wi - 2 * M - 2 * GAP) / 2;
+            places.push(((M, top, cw, avail), false, false));
+            (M + cw + 2 * GAP, cw, top)
+        };
+        let room = bottom - y;
+        let lists = others.iter().filter(|s| list(s)).count() as i32;
+        let n = others.len() as i32;
+        let small = if lists == 0 { room / n } else { SMALL.min(room / n) };
+        let long = if lists == 0 { small } else { (room - small * (n - lists)) / lists };
+        for (r, s) in others.iter().enumerate() {
+            let ch = if list(s) { long } else { small };
+            places.push(((x0, y, cw, ch), r > 0 || w < h, w >= h));
+            y += ch;
         }
-        if row > 0 {
-            pen.rect(x, y, cell_w, 2, lk.black);
+    } else {
+        // upright: one tile per row while they stay readable, then two columns
+        let (cols, rows) = match (shown.len(), w < h) {
+            (0, _) => return img,
+            (1, _) => (1, 1),
+            (n, true) if n <= 4 => (1, n as i32),
+            (_, true) => (2, 3),
+            (2, false) => (2, 1),
+            (3 | 4, false) => (2, 2),
+            (_, false) => (3, 2),
+        };
+        let cell_w = (wi - 2 * M - (cols - 1) * 2 * GAP) / cols;
+        let cell_h = (bottom - top) / rows;
+        for i in 0..shown.len() as i32 {
+            let (col, row) = (i % cols, i / cols);
+            places.push(((M + col * (cell_w + 2 * GAP), top + row * cell_h, cell_w, cell_h), row > 0, col > 0));
         }
-        draw_tile(&mut pen, lk, slot, (x, y, cell_w, cell_h), now, tz);
+    }
+    for (slot, ((x, y, cw, ch), above, beside)) in shown.iter().zip(places) {
+        if beside {
+            pen.rect(x - GAP - 1, y + 14, 2, ch - 28, lk.black);
+        }
+        if above {
+            pen.rect(x, y, cw, 2, lk.black);
+        }
+        draw_tile(&mut pen, lk, slot, (x, y, cw, ch), now, tz);
     }
     img
 }
@@ -345,17 +492,20 @@ pub fn strip(img: &mut RgbImage, lk: &Look, slots: &[Slot], now: i64) -> u32 {
             None => (slot.key.to_string(), "–".to_string(), lk.black),
             Some(t) => {
                 let old = t.stale(now);
+                // a sender's summary says it best; else what the tile holds, in one line
                 let value = match &t.body {
+                    _ if !t.summary.is_empty() => t.summary.clone(),
                     Body::Number { value, unit, .. } => with_unit(*value, unit),
-                    Body::List { lines } => lines.first().cloned().unwrap_or_else(|| "–".into()),
+                    Body::List { lines } => lines.iter().find(|l| !l.head() && !l.text().is_empty()).map(|l| l.text().to_string()).unwrap_or_else(|| "–".into()),
                     Body::Status { state: State::Ok, text } if text.is_empty() => "OK".into(),
                     Body::Status { text, .. } => text.clone(),
                     Body::Text { text } => text.clone(),
                 };
                 let color = match &t.body {
                     _ if old => lk.stale,
-                    Body::Status { state: State::Problem, .. } => lk.bad,
-                    Body::Status { state: State::Ok, .. } => lk.good,
+                    Body::Status { state: State::Problem, .. } | Body::Number { state: Some(State::Problem), .. } => lk.bad,
+                    Body::Status { state: State::Ok, .. } | Body::Number { state: Some(State::Ok), .. } => lk.good,
+                    Body::Status { state: State::Busy, .. } | Body::Number { state: Some(State::Busy), .. } => lk.busy,
                     _ => lk.black,
                 };
                 (t.label.clone(), value, color)
@@ -418,8 +568,8 @@ mod tests {
     #[test]
     fn every_kind_draws_in_pure_inks_at_every_grid() {
         let tiles = [
-            tile("n", Body::Number { value: 23.0, unit: "h".into(), good: Good::Down, history: vec![30.0, 20.0, 23.0] }),
-            tile("l", Body::List { lines: (1..=8).map(|i| format!("Line number {i} that is rather long for a narrow tile")).collect() }),
+            tile("n", Body::Number { value: 23.0, unit: "h".into(), good: Good::Down, history: vec![30.0, 20.0, 23.0], state: None }),
+            tile("l", Body::List { lines: (1..=8).map(|i| format!("Line number {i} that is rather long for a narrow tile").into()).collect() }),
             tile("s", Body::Status { state: State::Warning, text: "Build is slow since this morning, look at the queue".into() }),
             tile("t", Body::Text { text: "On call this week: Sam, then Alex from Thursday".into() }),
             tile("p", Body::Status { state: State::Problem, text: String::new() }),
@@ -438,9 +588,98 @@ mod tests {
         assert_eq!(draw(800, 480, &crate::inks::SPECTRA6.look(), "Work", &slots, "", 2_000, TZ).as_raw(), draw(800, 480, &crate::inks::SPECTRA6.look(), "Work", &slots, "", 9_000, TZ).as_raw());
     }
 
+    /// A leading tile (#51) takes the left column at full height; alone it is no different.
+    #[test]
+    fn a_lead_tile_takes_a_column() {
+        let lines: Vec<Line> = (1..=12).map(|i| format!("Session {i}").into()).collect();
+        let list = tile("l", Body::List { lines });
+        let n = tile("n", Body::Number { value: 3.0, unit: String::new(), good: Good::Down, history: vec![], state: Some(State::Problem) });
+        let s = tile("s", Body::Status { state: State::Busy, text: String::new() });
+        let slots = [Slot { key: "l", tile: Some(&list) }, Slot { key: "n", tile: Some(&n) }, Slot { key: "s", tile: Some(&s) }];
+        let lk = crate::inks::SPECTRA6.look();
+        for (w, h) in [(800, 480), (480, 800)] {
+            let plain = draw(w, h, &lk, "", &slots, "", 2_000, TZ);
+            let led = draw_page(w, h, &lk, "", &slots, "", 2_000, TZ, true);
+            assert!(pure(&led) && plain.as_raw() != led.as_raw());
+            assert_eq!(draw(w, h, &lk, "", &slots[..1], "", 2_000, TZ).as_raw(), draw_page(w, h, &lk, "", &slots[..1], "", 2_000, TZ, true).as_raw());
+        }
+        // on a wide panel the left column runs the whole height: more lines than in a 2×2 cell
+        let rows = |img: &RgbImage| (0..480).filter(|y| (24..300).any(|x| img.get_pixel(x, *y).0 == PURE[0])).count();
+        let plain = draw(800, 480, &lk, "", &slots, "", 2_000, TZ);
+        let led = draw_page(800, 480, &lk, "", &slots, "", 2_000, TZ, true);
+        assert!(rows(&led) > rows(&plain) + 30, "{} {}", rows(&led), rows(&plain));
+        // a seventh tile never shows with a lead: five at most
+        assert_eq!(MAX_LEAD, 5);
+    }
+
+    /// Five tiles with a lead under a title and above a footer: every tile stays inside its
+    /// place, and a list shows at least one line, not only how many more there are.
+    #[test]
+    fn five_with_a_lead_stay_inside() {
+        let lines: Vec<Line> = (1..=12).map(|i| format!("Session {i}").into()).collect();
+        let list = tile("l", Body::List { lines: lines.clone() });
+        let n = tile("n", Body::Number { value: 3.0, unit: String::new(), good: Good::Down, history: vec![1.0, 5.0, 3.0], state: Some(State::Problem) });
+        let s = tile("s", Body::Status { state: State::Busy, text: "Deploy of the shop, step 3 of 5".into() });
+        let t = tile("t", Body::Text { text: "Sam until Thursday".into() });
+        let l2 = tile("m", Body::List { lines });
+        let lk = crate::inks::SPECTRA6.look();
+        for (w, h) in [(800, 480), (480, 800)] {
+            for others in [[&n, &s, &t, &l2], [&l2, &l2, &l2, &l2], [&n, &s, &t, &n]] {
+                let mut all = vec![Slot { key: "l", tile: Some(&list) }];
+                all.extend(others.iter().map(|o| Slot { key: &o.key, tile: Some(*o) }));
+                assert!(pure(&draw_page(w, h, &lk, "Desk", &all, "Battery 80 %", 2_000, TZ, true)));
+            }
+        }
+        // inside: draw each kind into a short place and look for ink outside it
+        for ch in [88, 93, 104, 120, 150] {
+            for cw in [356, 432] {
+                for t in [&n, &s, &t, &list] {
+                    let mut img = RgbImage::from_pixel(800, 480, Rgb(lk.white));
+                    let mut pen = Pen::new(&mut img);
+                    draw_tile(&mut pen, &lk, &Slot { key: &t.key, tile: Some(t) }, (100, 100, cw, ch), 2_000, TZ);
+                    let outside = img.enumerate_pixels().filter(|(x, y, p)| p.0 != lk.white && !((100..100 + cw as u32).contains(x) && (100..100 + ch as u32).contains(y))).count();
+                    assert_eq!(outside, 0, "{} at {cw}×{ch}", t.key);
+                    // a list shows a line of its own above any count
+                    if t.key == "l" {
+                        let inked = |y0: u32, y1: u32| (y0..y1).any(|y| (100..300).any(|x| img.get_pixel(x, y).0 == lk.black));
+                        assert!(inked(100 + 36, 100 + ch as u32), "list at {cw}×{ch} shows no line");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Lines with cells (#51): marks and values in columns, in pure inks at every grid; a plain
+    /// line inside them draws as it always did.
+    #[test]
+    fn rows_with_cells_draw() {
+        use crate::tiles::{Cell, Row};
+        let row = |text: &str, cells: Vec<Cell>, indent: u8, head: bool| Line::Row(Row { text: text.into(), cells, indent, head });
+        let c = |state: Option<State>, value: &str| Cell { state, value: value.into() };
+        let lines = vec![
+            row("rahmen", vec![], 0, true),
+            row("structured-tiles", vec![c(Some(State::Busy), "3/5"), c(Some(State::Ok), ""), c(None, "7")], 0, false),
+            row("kindle", vec![c(Some(State::Problem), "fail")], 1, false),
+            Line::Plain("a plain line".into()),
+        ];
+        let t = tile("l", Body::List { lines });
+        let slots: Vec<Slot> = (0..6).map(|_| Slot { key: "l", tile: Some(&t) }).collect();
+        for (w, h) in [(800, 480), (480, 800)] {
+            for n in 1..=6 {
+                let img = draw(w, h, &crate::inks::SPECTRA6.look(), "", &slots[..n], "", 2_000, TZ);
+                assert!(pure(&img), "{n} at {w}×{h}");
+            }
+        }
+        // a heading is never left alone as the last line
+        let heads: Vec<Line> = (0..20).map(|i| row(&format!("repo {i}"), vec![], 0, i % 2 == 0)).collect();
+        let t = tile("h", Body::List { lines: heads });
+        let img = draw(800, 480, &crate::inks::SPECTRA6.look(), "", &[Slot { key: "h", tile: Some(&t) }], "", 2_000, TZ);
+        assert!(pure(&img));
+    }
+
     #[test]
     fn strip_covers_only_the_bottom() {
-        let t = tile("n", Body::Number { value: 7.0, unit: String::new(), good: Good::None, history: vec![7.0] });
+        let t = tile("n", Body::Number { value: 7.0, unit: String::new(), good: Good::None, history: vec![7.0], state: None });
         let mut img = RgbImage::from_pixel(800, 480, Rgb([10, 200, 90]));
         let two = [Slot { key: "n", tile: Some(&t) }, Slot { key: "missing", tile: None }];
         assert_eq!(strip(&mut img, &crate::inks::SPECTRA6.look(), &two, 2_000), STRIP_H);
@@ -468,8 +707,8 @@ mod examples {
     fn board_examples() {
         let t = |key: &str, label: &str, body: Body| test_tile(json!({ "key": key, "label": label, "updated": 1_798_000_000, "changed": 1_798_000_000 }), body);
         let tiles = [
-            t("a", "Merged this week", Body::Number { value: 23.0, unit: String::new(), good: Good::Up, history: vec![14.0, 18.0, 12.0, 20.0, 17.0, 19.0, 23.0] }),
-            t("b", "Time to merge", Body::Number { value: 26.0, unit: "h".into(), good: Good::Down, history: vec![31.0, 28.0, 35.0, 22.0, 20.0, 26.0] }),
+            t("a", "Merged this week", Body::Number { value: 23.0, unit: String::new(), good: Good::Up, history: vec![14.0, 18.0, 12.0, 20.0, 17.0, 19.0, 23.0], state: None }),
+            t("b", "Time to merge", Body::Number { value: 26.0, unit: "h".into(), good: Good::Down, history: vec![31.0, 28.0, 35.0, 22.0, 20.0, 26.0], state: None }),
             t("c", "Build", Body::Status { state: State::Warning, text: "Queue is slow since this morning".into() }),
             t("d", "Waiting for review", Body::List { lines: vec!["Billing: retry on timeout".into(), "Search: new ranking flag".into(), "Docs: onboarding".into(), "Infra: bump runners".into()] }),
             t("e", "On call", Body::Text { text: "Sam until Thursday, then Alex".into() }),
@@ -484,6 +723,51 @@ mod examples {
         }
         for n in 1..=6 {
             draw(480, 800, &crate::inks::SPECTRA6.look(), "Work", &slots[..n], "Battery 80 %", 1_798_000_100, chrono_tz::Europe::Berlin).save(dir.join(format!("upright-{n}.png"))).unwrap();
+        }
+        // structured tiles (#51): coding sessions and pull requests, as a sender like remora fills them
+        {
+            use crate::tiles::{Cell, Row};
+            let row = |text: &str, cells: Vec<Cell>, indent: u8, head: bool| Line::Row(Row { text: text.into(), cells, indent, head });
+            let c = |state: Option<State>, value: &str| Cell { state, value: value.into() };
+            let sessions = test_tile(json!({ "key": "remora.sessions", "label": "Sessions", "updated": 1_798_000_000, "changed": 1_798_000_000 }), Body::List { lines: vec![
+                row("rahmen", vec![], 0, true),
+                row("structured-tiles", vec![c(Some(State::Problem), "4 min")], 0, false),
+                row("kindle-docs", vec![c(Some(State::Warning), "12 min")], 0, false),
+                row("tile-scale", vec![c(Some(State::Busy), "1 h")], 0, false),
+                row("powered-panels", vec![c(None, "2 h")], 0, false),
+                row("remora", vec![], 0, true),
+                row("json-contract", vec![c(Some(State::Busy), "8 min")], 0, false),
+                row("pr-fields", vec![c(None, "1 d")], 0, false),
+                row("sender", vec![c(None, "2 d")], 0, false),
+                row("old-branch", vec![c(None, "5 d")], 0, false),
+            ] });
+            let waits = test_tile(json!({ "key": "remora.waits", "label": "Waiting for you", "updated": 1_798_000_000, "changed": 1_798_000_000, "summary": "1 waiting" }), Body::Number { value: 1.0, unit: String::new(), good: Good::Down, history: vec![], state: Some(State::Problem) });
+            let prs = test_tile(json!({ "key": "remora.prs", "label": "Pull requests", "updated": 1_798_000_000, "changed": 1_798_000_000 }), Body::List { lines: vec![
+                row("#51 structured-tiles", vec![c(Some(State::Busy), "3/5"), c(None, "review"), c(None, "7")], 0, false),
+                row("#53 tile-docs", vec![c(Some(State::Ok), "5/5"), c(Some(State::Ok), "ok"), c(None, "2")], 1, false),
+                row("#52 powered", vec![c(Some(State::Problem), "1/5"), c(Some(State::Warning), "changes"), c(None, "12")], 0, false),
+                row("#50 tile-scale", vec![c(Some(State::Ok), "merged")], 0, false),
+            ] });
+            let build = test_tile(json!({ "key": "remora.build", "label": "Build", "updated": 1_798_000_000, "changed": 1_798_000_000 }), Body::Status { state: State::Busy, text: "Deploy to staging".into() });
+            let slots = [Slot { key: "remora.sessions", tile: Some(&sessions) }, Slot { key: "remora.waits", tile: Some(&waits) }, Slot { key: "remora.prs", tile: Some(&prs) }, Slot { key: "remora.build", tile: Some(&build) }];
+            let tz = chrono_tz::Europe::Berlin;
+            let s6 = crate::inks::SPECTRA6.look();
+            draw(800, 480, &s6, "Desk", &slots, "", 1_798_000_100, tz).save(dir.join("remora-2x2.png")).unwrap();
+            draw_page(800, 480, &s6, "Desk", &slots[..3], "", 1_798_000_100, tz, true).save(dir.join("remora-lead.png")).unwrap();
+            draw_page(800, 480, &s6, "Desk", &slots, "", 1_798_000_100, tz, true).save(dir.join("remora-lead-4.png")).unwrap();
+            // five, the most a lead takes, under a title and above a footer
+            let five = [slots[0], slots[1], slots[2], slots[3], slots[1]];
+            draw_page(800, 480, &s6, "Desk", &five, "Battery 80 %", 1_798_000_100, tz, true).save(dir.join("remora-lead-5.png")).unwrap();
+            draw_page(480, 800, &s6, "Desk", &five, "Battery 80 %", 1_798_000_100, tz, true).save(dir.join("remora-upright-lead-5.png")).unwrap();
+            draw_page(480, 800, &s6, "Desk", &slots[..3], "", 1_798_000_100, tz, true).save(dir.join("remora-upright-lead.png")).unwrap();
+            draw(800, 480, &s6, "Desk", &[slots[0], slots[1], slots[2], slots[3], slots[0], slots[2]], "", 1_798_000_100, tz).save(dir.join("remora-3x2.png")).unwrap();
+            draw_page(800, 480, &crate::inks::BW.look(), "Desk", &slots[..3], "", 1_798_000_100, tz, true).save(dir.join("remora-bw-lead.png")).unwrap();
+            let mut photo = RgbImage::from_fn(800, 480, |x, y| Rgb([(x / 4) as u8, (y / 2) as u8, 140]));
+            strip(&mut photo, &s6, &slots[1..], 1_798_000_100);
+            photo.save(dir.join("remora-strip.png")).unwrap();
+            let grey = &crate::inks::GREY16;
+            let idx = grey.quantize(&scaled(1072, 1448, 2, |w, h| draw_page(w, h, &grey.look(), "Desk", &slots[..3], "", 1_798_000_100, tz, true)), grey.pure, false);
+            RgbImage::from_fn(idx.width(), idx.height(), |x, y| Rgb(grey.pure[idx.get_pixel(x, y)[0] as usize])).save(dir.join("remora-kindle-hd-lead.png")).unwrap();
         }
         // a Kindle Paperwhite (#49): as it was, at full density, and enlarged from half size
         let grey = &crate::inks::GREY16;
@@ -523,10 +807,10 @@ mod same_as_before {
     fn spectra_digest() {
         let t = |key: &str, body: Body| test_tile(json!({ "key": key, "label": format!("Label {key}"), "updated": 1_798_000_000, "changed": 1_798_000_000 }), body);
         let tiles = [
-            t("a", Body::Number { value: 23.0, unit: String::new(), good: Good::Up, history: vec![14.0, 18.0, 12.0, 20.0, 17.0, 19.0, 23.0] }),
-            t("b", Body::Number { value: 26.0, unit: "h".into(), good: Good::Down, history: vec![31.0, 28.0, 35.0, 22.0, 20.0, 26.0] }),
+            t("a", Body::Number { value: 23.0, unit: String::new(), good: Good::Up, history: vec![14.0, 18.0, 12.0, 20.0, 17.0, 19.0, 23.0], state: None }),
+            t("b", Body::Number { value: 26.0, unit: "h".into(), good: Good::Down, history: vec![31.0, 28.0, 35.0, 22.0, 20.0, 26.0], state: None }),
             t("c", Body::Status { state: State::Warning, text: "Queue is slow".into() }),
-            t("d", Body::List { lines: (1..=6).map(|i| format!("Line {i}")).collect() }),
+            t("d", Body::List { lines: (1..=6).map(|i| format!("Line {i}").into()).collect() }),
             t("e", Body::Status { state: State::Problem, text: String::new() }),
             t("f", Body::Status { state: State::Ok, text: String::new() }),
         ];
@@ -574,5 +858,37 @@ mod black_and_white {
         let (ok, warn, bad) = (pic(State::Ok), pic(State::Warning), pic(State::Problem));
         // empty box < hatched box < full box, beside words of different length
         assert!(ok < warn && warn < bad, "{ok} {warn} {bad}");
+        let busy = pic(State::Busy);
+        assert!(![ok, warn, bad].contains(&busy), "{busy}");
+    }
+
+    /// Busy is a half-filled box, apart from hatched at a glance (#51): at the sizes a mark has on
+    /// the E1002, in a status, in a 2×2 list and in a 3×2 list. Hatched is spread evenly over the
+    /// box, half is all on the left.
+    #[test]
+    fn busy_is_not_hatched() {
+        let lk = BW.look();
+        for s in [36, 18, 16] {
+            let share = |state: State| {
+                let mut img = RgbImage::from_pixel(60, 60, Rgb(lk.white));
+                framed(&mut Pen::new(&mut img), &lk, (10, 10, s), state);
+                let inner = |x0: i32, x1: i32| {
+                    let (mut ink, mut all) = (0, 0);
+                    for y in 13..10 + s - 3 {
+                        for x in x0..x1 {
+                            all += 1;
+                            ink += (img.get_pixel(x as u32, y as u32).0 == lk.black) as i32;
+                        }
+                    }
+                    ink as f32 / all as f32
+                };
+                let half = (s - 6) / 2;
+                (inner(13, 13 + half), inner(13 + half, 10 + s - 3))
+            };
+            let (bl, br) = share(State::Busy);
+            let (hl, hr) = share(State::Warning);
+            assert!(bl > 0.95 && br < 0.05, "busy at {s}: {bl} {br}");
+            assert!((hl - hr).abs() < 0.2 && hl > 0.2 && hl < 0.5, "hatched at {s}: {hl} {hr}");
+        }
     }
 }

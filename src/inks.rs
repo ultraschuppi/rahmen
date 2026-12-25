@@ -51,6 +51,8 @@ pub enum Fill {
     Solid,
     Hatched,
     Outline,
+    /// The left half filled: busy on black and white, apart from hatched at a glance (#51).
+    Half,
 }
 
 /// The colours tiles draw with, by what they mean, for one ink set. A meaning never rests on
@@ -62,6 +64,8 @@ pub struct Look {
     pub good: [u8; 3],
     pub warn: [u8; 3],
     pub bad: [u8; 3],
+    /// Something running (#51).
+    pub busy: [u8; 3],
     /// Bars of the course, "+ 3 more".
     pub accent: [u8; 3],
     /// A tile that has not been updated for long.
@@ -69,6 +73,7 @@ pub struct Look {
     pub good_fill: Fill,
     pub warn_fill: Fill,
     pub bad_fill: Fill,
+    pub busy_fill: Fill,
 }
 
 impl InkSet {
@@ -76,11 +81,11 @@ impl InkSet {
         let (black, white) = (self.pure[0], self.pure[1]);
         if !self.grey {
             let (yellow, red, blue, green) = (self.pure[2], self.pure[3], self.pure[4], self.pure[5]);
-            Look { black, white, good: green, warn: yellow, bad: red, accent: blue, stale: red, good_fill: Fill::Solid, warn_fill: Fill::Solid, bad_fill: Fill::Solid }
+            Look { black, white, good: green, warn: yellow, bad: red, busy: blue, accent: blue, stale: red, good_fill: Fill::Solid, warn_fill: Fill::Solid, bad_fill: Fill::Solid, busy_fill: Fill::Solid }
         } else {
             // a meaning by its fill, as on black and white; with greys the bars are a mid grey
             let accent = if self.pure.len() > 2 { [119; 3] } else { black };
-            Look { black, white, good: black, warn: black, bad: black, accent, stale: black, good_fill: Fill::Outline, warn_fill: Fill::Hatched, bad_fill: Fill::Solid }
+            Look { black, white, good: black, warn: black, bad: black, busy: black, accent, stale: black, good_fill: Fill::Outline, warn_fill: Fill::Hatched, bad_fill: Fill::Solid, busy_fill: Fill::Half }
         }
     }
 
