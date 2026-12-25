@@ -954,6 +954,9 @@ pub async fn panel_action(State(st): State<Shared>, Path((id, action)): Path<(St
         }
         "forget" => {
             st.db.conn().execute("DELETE FROM devices WHERE device_id=?", [&id])?;
+            // grants to arrange it go too: a panel that announces the same id later is not
+            // the one the household allowed (#54)
+            st.db.conn().execute("DELETE FROM token_grants WHERE kind=? AND target=?", params![crate::tokens::PANEL_PAGES, id])?;
             // its battery readings go too: without the device row nobody knows whose they were
             st.db.conn().execute("DELETE FROM telemetry WHERE device_id=?", [&id])?;
             if crate::panels::picture(d.kind.as_deref()).is_some() {

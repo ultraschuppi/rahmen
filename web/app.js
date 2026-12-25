@@ -1925,18 +1925,32 @@ routes.panel = async (id) => {
 
 /** Section of Settings › Access: tokens for scripts and assistants. */
 async function tokenSection(el) {
-  const [{ tokens }, access] = await Promise.all([op('tokens_list'), api('/api/auth/access').catch(() => ({}))]);
+  const [{ tokens }, access, { panels }] = await Promise.all([op('tokens_list'), api('/api/auth/access').catch(() => ({})), op('panels_list').catch(() => ({ panels: [] }))]);
+  // grants (#54): a token may arrange the pages of one small panel, with its own tiles
+  const small = panels.filter((x) => x.pages_of_its_own && x.approved);
+  const panelName = (id) => { const x = panels.find((y) => y.id === id); return x ? esc(x.name || x.id) : t(`${esc(id)} (gone)`, `${esc(id)} (nicht mehr da)`); };
+  const grants = (k) => k.scope === 'upload' || k.scope === 'all' ? '' : `<div class="row wrap" style="margin-top:4px">${(k.grants || []).map((g) => `<button class="chip on" data-ungrant="${g.id}" data-token="${k.id}" title="${t('Take away', 'Entziehen')}">${t('arranges', 'richtet ein')} ${panelName(g.target)} ×</button>`).join('')}
+      ${small.some((x) => !(k.grants || []).some((g) => g.target === x.id)) ? `<select data-grant="${k.id}"><option value="">${t('May arrange a panel …', 'Darf ein Panel einrichten …')}</option>${small.filter((x) => !(k.grants || []).some((g) => g.target === x.id)).map((x) => `<option value="${esc(x.id)}">${esc(x.name || x.id)}</option>`).join('')}</select>` : ''}</div>`;
   const scopes = { values: t('update tiles', 'Kacheln aktualisieren'), tiles: t('create and manage tiles', 'Kacheln anlegen und verwalten'), all: t('everything without secrets', 'alles ohne Geheimnisse') };
   const labels = { ...scopes, upload: t('only add pictures', 'nur Bilder hinzufügen') };
   el.innerHTML = `<b>${t('Scripts and assistants', 'Skripte und Assistenten')}</b>
     <p class="small muted">${t('An access token lets a script or an AI assistant fill tiles. With “everything without secrets” it also sets up the pages of a panel, manages pictures and the programme and changes settings. It works from away too. No token gets at calendar links or school logins, or can change the password, passkeys or tokens. Assistants that speak MCP can also connect to <code>/mcp</code> and ask you here for permission; those show up in this list as well.', 'Mit einem Zugangs-Token füllt ein Skript oder ein KI-Assistent Kacheln. Mit „alles ohne Geheimnisse“ richtet es auch die Seiten eines Panels ein, verwaltet Bilder und Programm und ändert Einstellungen. Es gilt auch von unterwegs. Kein Token kommt an Kalender-Links oder Schul-Logins und keines kann Passwort, Passkeys oder Tokens ändern. Assistenten, die MCP sprechen, können sich auch mit <code>/mcp</code> verbinden und fragen dann hier um Erlaubnis; auch sie stehen in dieser Liste.')}</p>
     ${tokens.map((k) => `<div class="spread" style="padding:8px 0;border-top:1px solid var(--line)"><span><b>${esc(k.name)}</b>${k.client_id ? ` <span class="pill">${t('signed in itself', 'selbst angemeldet')}</span>` : ''}<br>
-      <span class="small muted">${labels[k.scope] || esc(k.scope)}${k.prefix ? t(`, only ${esc(k.prefix)}…`, `, nur ${esc(k.prefix)}…`) : ''} · ${t('since', 'seit')} ${fmtDay(k.created_at)}${k.last_used ? t(` · last used ${ago(k.last_used)}`, ` · zuletzt ${ago(k.last_used)}`) : t(' · never used', ' · nie benutzt')}</span></span>
+      <span class="small muted">${labels[k.scope] || esc(k.scope)}${k.prefix ? t(`, only ${esc(k.prefix)}…`, `, nur ${esc(k.prefix)}…`) : ''} · ${t('since', 'seit')} ${fmtDay(k.created_at)}${k.last_used ? t(` · last used ${ago(k.last_used)}`, ` · zuletzt ${ago(k.last_used)}`) : t(' · never used', ' · nie benutzt')}</span>${grants(k)}</span>
       <button class="btn" data-revoke="${k.id}">${t('Revoke', 'Widerrufen')}</button></div>`).join('') || `<p class="small muted">${t('None yet.', 'Noch keins.')}</p>`}
     <div class="row wrap"><label class="field grow">${t('Name, e.g. work laptop', 'Name, z. B. Arbeitslaptop')}<input type="text" id="tkname" maxlength="40"></label>
       <label class="field">${t('May', 'Darf')}<select id="tkscope">${Object.entries(scopes).map(([k, l]) => `<option value="${k}" ${k === 'tiles' ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div>
     <label class="field">${t('Only tiles whose name starts with (optional), e.g. work.', 'Nur Kacheln, deren Name so beginnt (optional), z. B. work.')}<input type="text" id="tkprefix" maxlength="40" autocapitalize="off"></label>
     <div class="row wrap"><button class="primary" id="tkmake">${t('Create token', 'Token anlegen')}</button><button id="tkios">${t('Share from iPhone', 'Vom iPhone teilen')}</button></div><div id="tkbox"></div>`;
+  $$('[data-grant]', el).forEach((sel) => sel.onchange = async () => {
+    if (!sel.value) return;
+    const who = (tokens.find((k) => k.id === +sel.dataset.grant) || {}).name || '', where = (small.find((x) => x.id === sel.value) || {}).name || sel.value;
+    if (!confirm(t(`Let “${who}” arrange “${where}”? It may set its pages, schedule, orientation and mains power, and replace pages you made, but only with tiles it fills itself: no photos and none of your appointments.`, `„${who}“ erlauben, „${where}“ einzurichten? Es darf Seiten, Zeitplan, Ausrichtung und Dauerstrom festlegen und eure Seiten ersetzen, aber nur mit Kacheln, die es selbst füllt: keine Fotos und keine eurer Termine.`))) { sel.value = ''; return; }
+    try { await op('tokens_grant', { id: +sel.dataset.grant, grant: 'panel.pages', target: sel.value }); toast(t('Allowed', 'Erlaubt')); tokenSection(el); } catch (e) { fail(e); }
+  });
+  $$('[data-ungrant]', el).forEach((b) => b.onclick = async () => {
+    try { await op('tokens_ungrant', { id: +b.dataset.token, grant_id: +b.dataset.ungrant }); toast(t('Taken away', 'Entzogen')); tokenSection(el); } catch (e) { fail(e); }
+  });
   $$('[data-revoke]', el).forEach((b) => b.onclick = async () => {
     if (!confirm(t('Revoke this token? Whatever uses it stops working at once.', 'Dieses Token widerrufen? Was es benutzt, funktioniert sofort nicht mehr.'))) return;
     try { await op('tokens_revoke', { id: +b.dataset.revoke }); toast(t('Revoked', 'Widerrufen')); tokenSection(el); } catch (e) { fail(e); }
