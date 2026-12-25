@@ -1791,7 +1791,7 @@ async function outsideSection(el, check) {
       : p(t(`Tailscale was not found on the server. Install it there from ${link('https://tailscale.com/download')}.`, `Auf dem Server wurde kein Tailscale gefunden. Dort von ${link('https://tailscale.com/download')} installieren.`)))
       + (o.seen ? p(t(`The frame was opened as ${esc(o.seen)} before. If Tailscale runs elsewhere (on the NAS itself, next to a container), rahmen cannot ask it and this list stays here; the address may work all the same.`, `Der Rahmen wurde schon einmal als ${esc(o.seen)} geöffnet. Läuft Tailscale woanders (auf dem NAS selbst, neben einem Container), kann rahmen es nicht fragen und diese Liste bleibt hier stehen; die Adresse kann trotzdem gehen.`)) : ''),
     daemon: () => (o.os === 'linux'
-      ? p(t('Tailscale is installed, but its service does not answer. Start it on the server:', 'Tailscale ist installiert, aber sein Dienst antwortet nicht. Auf dem Server starten:')) + cmd('sudo systemctl enable --now tailscaled')
+      ? p(t('Tailscale is installed, but its service does not answer. Right after a restart, wait a moment and check again; otherwise start it on the server:', 'Tailscale ist installiert, aber sein Dienst antwortet nicht. Kurz nach einem Neustart einen Moment warten und neu prüfen; sonst auf dem Server starten:')) + cmd('sudo systemctl enable --now tailscaled')
       : p(t('Tailscale is installed, but does not answer. Start the Tailscale app on the server.', 'Tailscale ist installiert, antwortet aber nicht. Die Tailscale-App auf dem Server starten.'))),
     login: () => p(t('Nobody has signed in to Tailscale on the server yet. This prints a link; open it and sign in (the free account is enough):', 'Auf dem Server ist noch niemand bei Tailscale angemeldet. Das hier gibt einen Link aus; öffnen und anmelden (das kostenlose Konto reicht):')) + cmd(`${sudo}tailscale up`),
     approval: () => p(t(`The server is signed in and waits for approval in your Tailscale account: ${link('https://login.tailscale.com/admin/machines')}.`, `Der Server ist angemeldet und wartet auf die Freigabe in eurem Tailscale-Konto: ${link('https://login.tailscale.com/admin/machines')}.`)),
@@ -1807,7 +1807,8 @@ async function outsideSection(el, check) {
   const there = !o.url ? '' : (o.step === 'open'
     ? p(t(`Open to the internet at ${link(o.url)}; phones need no Tailscale. Only a passkey gets in.`, `Offen im Internet unter ${link(o.url)}; Handys brauchen kein Tailscale. Hinein kommt nur, wer einen Passkey hat.`))
       + p(`<span class="muted">${t('To switch it off again:', 'Wieder abschalten:')}</span>`) + cmd(`${sudo}tailscale funnel --https=${offPort} off`)
-    : p(t(`Reachable at ${link(o.url)} for devices that run Tailscale themselves and are in your tailnet. For phones without Tailscale, open it to the internet instead:`, `Erreichbar unter ${link(o.url)} für Geräte, auf denen selbst Tailscale läuft und die in eurem Tailnet sind. Für Handys ohne Tailscale stattdessen ins Internet öffnen:`)) + cmd(funnel))
+    : p(t(`Reachable at ${link(o.url)} for devices that run Tailscale themselves and are in your tailnet. For phones without Tailscale, open it to the internet instead:`, `Erreichbar unter ${link(o.url)} für Geräte, auf denen selbst Tailscale läuft und die in eurem Tailnet sind. Für Handys ohne Tailscale stattdessen ins Internet öffnen:`)) + cmd(funnel)
+      + `<div><button class="btn" id="outagain">${t('Done, check again', 'Erledigt, neu prüfen')}</button></div>`)
     + `<div><button class="btn" id="outcheck">${t('Test the address', 'Adresse testen')}</button></div>${reached}`;
   // [title, done from this step on, the steps at which it is the next thing to do]
   const steps = [

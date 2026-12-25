@@ -3,7 +3,11 @@
 //! into the checklist under Settings › Access. Nothing here changes Tailscale.
 
 use serde_json::Value;
-use std::process::Command;
+use std::io::Read;
+use std::process::{Command, Stdio};
+
+/// How long the command line tool may take to answer.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Where the command line tool lives when it is not on the PATH (Windows, Synology, macOS).
 const EXES: [&str; 4] = [
@@ -25,9 +29,24 @@ pub enum Asked {
 pub fn ask(args: &[&str]) -> Asked {
     let mut found = false;
     for exe in EXES {
-        let Ok(out) = Command::new(exe).args(args).output() else { continue };
+        let Ok(mut child) = Command::new(exe).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn() else { continue };
         found = true;
-        if let Ok(v) = serde_json::from_slice::<Value>(&out.stdout) {
+        // read beside the wait: a long peer list fills the pipe, and a hung service must
+        // not keep the page waiting
+        let (tx, rx) = std::sync::mpsc::channel();
+        if let Some(mut pipe) = child.stdout.take() {
+            std::thread::spawn(move || {
+                let mut buf = vec![];
+                let _ = pipe.read_to_end(&mut buf);
+                let _ = tx.send(buf);
+            });
+        }
+        let out = rx.recv_timeout(PATIENCE);
+        if out.is_err() {
+            let _ = child.kill();
+        }
+        let _ = child.wait();
+        if let Some(v) = out.ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) {
             return Asked::Json(v);
         }
     }
@@ -135,7 +154,8 @@ fn served(cfg: &Value, port: u16) -> Vec<(String, bool)> {
     for c in std::iter::once(cfg).chain(nested) {
         let Some(web) = c["Web"].as_object() else { continue };
         for (at, site) in web {
-            let here = site["Handlers"].as_object().is_some_and(|h| h.values().any(|x| x["Proxy"].as_str().is_some_and(|p| leads_here(p, port))));
+            // only the whole address: the web app does not work below a path
+            let here = site["Handlers"]["/"]["Proxy"].as_str().is_some_and(|p| leads_here(p, port));
             if here {
                 out.push((at.clone(), c["AllowFunnel"][at.as_str()] == true));
             }
@@ -224,6 +244,9 @@ mod tests {
         c["AllowFunnel"] = json!({ "pi.tail1.ts.net:8443": true });
         let o = judge(&running(), &Asked::Json(c), 8765);
         assert_eq!((o.step, o.url.as_deref()), (Step::Open, Some("https://pi.tail1.ts.net:8443")));
+        // handed on below a path only: the address itself does not lead here
+        let c = json!({ "Web": { "pi.tail1.ts.net:443": { "Handlers": { "/rahmen": { "Proxy": "http://127.0.0.1:8765" } } } }, "AllowFunnel": { "pi.tail1.ts.net:443": true } });
+        assert_eq!(judge(&running(), &Asked::Json(c), 8765).step, Step::Closed);
         // started without --bg
         let c = json!({ "Foreground": { "abc": serve(true, "pi.tail1.ts.net:443", "http://127.0.0.1:8765") } });
         assert_eq!(judge(&running(), &Asked::Json(c), 8765).step, Step::Open);
