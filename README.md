@@ -261,6 +261,10 @@ of the small panels, your pictures, the frame's programme and the settings. No t
 a calendar link or a school login, or can change them; none installs or updates anything,
 pairs a device or manages access. Below `all` a token sees only the
 tiles it made itself, so not your appointments. A prefix such as `work.` keeps it to one area. Tokens also work from outside the house, so a work laptop can report in.
+A token below `all` can also be allowed to **arrange one panel** (Settings › Access, under the
+token): it may then set that panel's pages and schedule, but only boards of tiles it can read
+itself, so no photos and none of your appointments, and no other panel. You take that away on
+its own, without revoking the token.
 
 ```sh
 # from anywhere, e.g. a cron job on the work laptop

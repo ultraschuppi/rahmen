@@ -10,6 +10,11 @@
 //! that lives on a phone (the iPhone Shortcut, docs/iphone-shortcut.md). It sorts below
 //! `values`, so every `scope >= …` check leaves it out; OAuth never issues it.
 //!
+//! A grant (#54) adds one narrow ability with its target to a token, on top of its scope, and
+//! can be taken away on its own: `panel.pages` lets a token arrange the pages of one panel
+//! (`target` = its device id), with tiles it may read itself and no photos. A grant this build
+//! does not know opens nothing.
+//!
 //! Tokens made by the OAuth flow (`oauth.rs`) are rows of the same table that expire and can be
 //! renewed with a refresh token.
 
@@ -37,7 +42,19 @@ CREATE TABLE IF NOT EXISTS tokens (
     refresh_hash TEXT,
     client_id    TEXT
 );
+CREATE TABLE IF NOT EXISTS token_grants (
+    id         INTEGER PRIMARY KEY,
+    token_id   INTEGER NOT NULL,
+    kind       TEXT NOT NULL,
+    target     TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE(token_id, kind, target)
+);
 "#;
+
+/// The grants this build knows.
+pub const PANEL_PAGES: &str = "panel.pages";
+pub const GRANTS: [&str; 1] = [PANEL_PAGES];
 
 /// Calls a token may make per hour, tiles it may own, and how large one delivery may be.
 pub const CALLS_PER_HOUR: u32 = 1200;
@@ -90,6 +107,22 @@ pub struct Token {
     pub expires_at: Option<i64>,
     /// Set for tokens an application got through the OAuth flow.
     pub client_id: Option<String>,
+    /// Narrow abilities on top of the scope (#54).
+    pub grants: Vec<Grant>,
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct Grant {
+    pub id: i64,
+    pub kind: String,
+    pub target: String,
+}
+
+/// The grants of a token, read with the guard the caller holds.
+fn grants_of(c: &rusqlite::Connection, token_id: i64) -> Vec<Grant> {
+    let Ok(mut st) = c.prepare("SELECT id, kind, target FROM token_grants WHERE token_id=? ORDER BY id") else { return vec![] };
+    let rows = st.query_map([token_id], |r| Ok(Grant { id: r.get(0)?, kind: r.get(1)?, target: r.get(2)? })).map(|it| it.flatten().collect()).unwrap_or_default();
+    rows
 }
 
 impl Token {
@@ -107,6 +140,7 @@ impl Token {
             revoked_at: r.get("revoked_at")?,
             expires_at: r.get("expires_at")?,
             client_id: r.get("client_id")?,
+            grants: vec![],
         })
     }
 }
@@ -162,6 +196,21 @@ impl Actor {
             _ if exists && owner != Some(t.name.as_str()) => Err("this tile belongs to someone else; a token with scope 'all' can change it".into()),
             Scope::Values if !exists => Err("this token may only update tiles that exist (scope 'values'); creating needs 'tiles'".into()),
             _ => Ok(()),
+        }
+    }
+    /// May arrange the pages of this panel: a person, a token with `all`, or one with a
+    /// `panel.pages` grant for exactly this device (#54).
+    pub fn may_arrange(&self, device_id: &str) -> bool {
+        match self {
+            Actor::Person => true,
+            Actor::Token(t) => t.scope == Scope::All || (t.scope != Scope::Upload && t.grants.iter().any(|g| g.kind == PANEL_PAGES && g.target == device_id)),
+        }
+    }
+    /// Has a `panel.pages` grant for some panel: may call the panel operations at all.
+    pub fn arranges_any(&self) -> bool {
+        match self {
+            Actor::Person => true,
+            Actor::Token(t) => t.scope == Scope::All || (t.scope != Scope::Upload && t.grants.iter().any(|g| g.kind == PANEL_PAGES)),
         }
     }
     /// May create, relabel and delete tiles at all.
@@ -245,19 +294,48 @@ pub fn refresh_oauth(db: &Db, refresh: &str, client_id: &str, lifetime: i64) -> 
 }
 
 pub fn get(db: &Db, id: i64) -> Option<Token> {
-    db.conn().query_row("SELECT * FROM tokens WHERE id=?", [id], Token::from_row).optional().ok().flatten()
+    let c = db.conn();
+    let mut t = c.query_row("SELECT * FROM tokens WHERE id=?", [id], Token::from_row).optional().ok().flatten()?;
+    t.grants = grants_of(&c, t.id);
+    Some(t)
+}
+
+/// Adds a grant to a working token. The caller checks the target (a panel that exists).
+pub fn grant(db: &Db, token_id: i64, kind: &str, target: &str) -> Result<Token, String> {
+    let t = get(db, token_id).filter(|t| t.revoked_at.is_none()).ok_or_else(|| tr!("There is no such token.", "Dieses Token gibt es nicht."))?;
+    if !GRANTS.contains(&kind) {
+        return Err(tr!("Unknown grant “{kind}”.", "Unbekannte Berechtigung „{kind}“."));
+    }
+    if t.scope == Scope::Upload {
+        return Err(tr!("A key for adding pictures gets nothing else.", "Ein Schlüssel zum Bilderhinzufügen bekommt nichts weiter."));
+    }
+    db.conn()
+        .execute("INSERT OR IGNORE INTO token_grants(token_id, kind, target, created_at) VALUES(?,?,?,?)", params![token_id, kind, target, now()])
+        .map_err(|e| e.to_string())?;
+    get(db, token_id).ok_or_else(|| "token vanished".into())
+}
+
+/// Takes one grant away; the token keeps working with what is left.
+pub fn ungrant(db: &Db, token_id: i64, grant_id: i64) -> bool {
+    db.conn().execute("DELETE FROM token_grants WHERE id=? AND token_id=?", params![grant_id, token_id]).unwrap_or(0) > 0
 }
 
 /// Tokens that work, newest first.
 pub fn list(db: &Db) -> Vec<Token> {
     let c = db.conn();
     let Ok(mut st) = c.prepare("SELECT * FROM tokens WHERE revoked_at IS NULL ORDER BY created_at DESC, id DESC") else { return vec![] };
-    let rows = st.query_map([], Token::from_row).map(|it| it.flatten().collect()).unwrap_or_default();
+    let mut rows: Vec<Token> = st.query_map([], Token::from_row).map(|it| it.flatten().collect()).unwrap_or_default();
+    for t in &mut rows {
+        t.grants = grants_of(&c, t.id);
+    }
     rows
 }
 
 pub fn revoke(db: &Db, id: i64) -> bool {
-    db.conn().execute("UPDATE tokens SET revoked_at=?, refresh_hash=NULL WHERE id=? AND revoked_at IS NULL", params![now(), id]).unwrap_or(0) > 0
+    let c = db.conn();
+    let done = c.execute("UPDATE tokens SET revoked_at=?, refresh_hash=NULL WHERE id=? AND revoked_at IS NULL", params![now(), id]).unwrap_or(0) > 0;
+    let _ = c.execute("DELETE FROM token_grants WHERE token_id=?", [id]);
+    done
 }
 
 /// The token a secret belongs to, if it works; notes that it was used.
@@ -266,11 +344,13 @@ pub fn check(db: &Db, secret: &str) -> Option<Token> {
         return None;
     }
     let c = db.conn();
-    let (t, scope) = c
+    let (mut t, scope) = c
         .query_row("SELECT * FROM tokens WHERE hash=? AND revoked_at IS NULL", [hash(secret)], |r| Ok((Token::from_row(r)?, r.get::<_, String>("scope")?)))
         .optional()
         .ok()
         .flatten()?;
+    // read on every request: a grant taken away counts from the next one
+    t.grants = grants_of(&c, t.id);
     // a scope this build does not know opens nothing
     Scope::parse(&scope)?;
     let at = now();
@@ -359,7 +439,7 @@ mod tests {
     fn an_upload_key_sits_below_everything() {
         assert!(Scope::Upload < Scope::Values && Scope::parse("upload") == Some(Scope::Upload) && Scope::Upload.name() == "upload");
         let key = Actor::Token(Token {
-            id: 1, name: "iPhone".into(), scope: Scope::Upload, prefix: String::new(), created_at: 0, last_used: None, revoked_at: None, expires_at: None, client_id: None,
+            id: 1, name: "iPhone".into(), scope: Scope::Upload, prefix: String::new(), created_at: 0, last_used: None, revoked_at: None, expires_at: None, client_id: None, grants: vec![],
         });
         assert!(!key.all() && !key.may_manage() && !key.may_read("x.y", Some("iPhone")));
         assert!(key.may_write("x.y", false, None).is_err() && key.may_write("x.y", true, Some("iPhone")).is_err());
@@ -383,7 +463,7 @@ mod tests {
     #[test]
     fn scopes_reach_only_so_far() {
         let token = |scope, prefix: &str| Actor::Token(Token {
-            id: 1, name: "laptop".into(), scope, prefix: prefix.into(), created_at: 0, last_used: None, revoked_at: None, expires_at: None, client_id: None,
+            id: 1, name: "laptop".into(), scope, prefix: prefix.into(), created_at: 0, last_used: None, revoked_at: None, expires_at: None, client_id: None, grants: vec![],
         });
         let values = token(Scope::Values, "work.");
         assert!(values.may_write("work.a", true, Some("laptop")).is_ok());
