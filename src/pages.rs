@@ -66,8 +66,10 @@ pub struct Entry {
     pub page: String,
 }
 
+// unknown fields are ignored, not refused: a server one version older must still read what a
+// newer one stored, or a save there would overwrite the pages with defaults (#52 review)
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct PanelConfig {
     /// "mirror": the frame's times, showing `mirror`. "own": the schedule below.
     pub mode: String,
@@ -76,13 +78,23 @@ pub struct PanelConfig {
     pub mirror: Page,
     pub pages: BTreeMap<String, Page>,
     pub schedule: Vec<Entry>,
+    /// On mains power (#52): it looks every minute, and a changed page reaches it as soon as
+    /// `redraw_minutes` have passed since its last new picture. Only for panels with our firmware.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub powered: bool,
+    /// The shortest time between two new pictures when powered; none = the inks' `min_every`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub redraw_minutes: Option<u32>,
 }
 
 impl Default for PanelConfig {
     fn default() -> Self {
-        PanelConfig { mode: "mirror".into(), mirror: Page { kind: "photo".into(), ..Default::default() }, pages: BTreeMap::new(), schedule: Vec::new() }
+        PanelConfig { mode: "mirror".into(), mirror: Page { kind: "photo".into(), ..Default::default() }, pages: BTreeMap::new(), schedule: Vec::new(), powered: false, redraw_minutes: None }
     }
 }
+
+/// How often a panel on mains power looks, in seconds.
+pub const LOOK: i64 = 60;
 
 fn seconds(hhmm: &str) -> Option<u32> {
     let (h, m) = hhmm.trim().split_once(':')?;
@@ -132,8 +144,22 @@ impl PanelConfig {
     }
 
     /// Checks everything and tidies what is harmless (case of days, spaces).
-    /// `min_every`: the shortest time between two looks the panel's inks allow, in minutes.
-    pub fn validate(&mut self, min_every: u32) -> Result<(), String> {
+    /// `min_every`: the shortest time between two looks the panel's inks allow, in minutes;
+    /// `min_redraw`: the shortest gap between two pictures a powered panel may be given.
+    pub fn validate(&mut self, min_every: u32, min_redraw: u32) -> Result<(), String> {
+        if let Some(r) = self.redraw_minutes {
+            if r < min_redraw {
+                return Err(tr!(
+                    "On this panel at most one new picture every {min_redraw} minutes: its maker recommends no shorter gap.",
+                    "Auf diesem Panel höchstens alle {min_redraw} Minuten ein neues Bild: Kürzer empfiehlt der Hersteller nicht."
+                ));
+            }
+            if r > 1440 {
+                return Err(tr!("A new picture at least once a day: 1440 minutes at most.", "Mindestens einmal am Tag ein neues Bild: höchstens 1440 Minuten."));
+            }
+        }
+        // a powered panel repeats a page as often as it may get a new picture, and no more often
+        let min_every = if self.powered { self.redraw_minutes.unwrap_or(min_every) } else { min_every };
         if !["mirror", "own"].contains(&self.mode.as_str()) {
             return Err(tr!("Mode: mirror or own.", "Modus: mirror oder own."));
         }
@@ -218,8 +244,23 @@ pub fn config(db: &Db, device_id: &str) -> PanelConfig {
 }
 
 pub fn save_config(db: &Db, device_id: &str, cfg: &mut PanelConfig) -> Result<(), String> {
-    let min_every = db.device(device_id).and_then(|d| crate::panels::small(d.kind.as_deref())).map_or(crate::inks::SPECTRA6.min_every, |p| p.inks.min_every);
-    cfg.validate(min_every)?;
+    let panel = db.device(device_id).and_then(|d| crate::panels::small(d.kind.as_deref()));
+    let inks = panel.map_or(&crate::inks::SPECTRA6, |p| p.inks);
+    // a picture address fetches when its own device decides: being powered means nothing there
+    if panel.is_some_and(|p| !p.firmware) {
+        cfg.powered = false;
+        cfg.redraw_minutes = None;
+    }
+    // off mains power, repeats shorter than the inks allow are raised to that, not refused
+    if !cfg.powered {
+        for e in &mut cfg.schedule {
+            if let Some(every) = e.every_minutes.as_mut() {
+                *every = (*every).max(inks.min_every);
+            }
+        }
+    }
+    cfg.validate(inks.min_every, inks.min_redraw)?;
+    forget_drawn(db, device_id);
     let json = serde_json::to_string(cfg).map_err(|e| e.to_string())?;
     db.conn()
         .execute("INSERT INTO panel_config(device_id, json) VALUES(?,?) ON CONFLICT(device_id) DO UPDATE SET json=excluded.json", params![device_id, json])
@@ -236,6 +277,93 @@ pub struct Frame {
 pub struct Shown {
     pub wake_at: i64,
     pub frame: Option<Frame>,
+    /// Which page or slot this is, with its photo: a new one is never held back (#52).
+    pub slot: String,
+    /// Powered and too soon after the last new picture: the panel keeps what it has.
+    pub held: bool,
+}
+
+fn drawn_key(device_id: &str) -> String {
+    format!("panel.drawn.{device_id}")
+}
+
+/// Whatever the household changed (pages, how it hangs): the next picture goes out at once.
+pub fn forget_drawn(db: &Db, device_id: &str) {
+    let _ = db.conn().execute("DELETE FROM settings WHERE key=?", [drawn_key(device_id)]);
+}
+
+/// Whether a panel set to mains power runs on its battery after all: its level fell by 10
+/// points within six hours, or is at half or below. It then gets the normal times until the
+/// level is back (charging), and the household is told once a day.
+pub fn on_battery(db: &Db, device_id: &str, t: i64) -> bool {
+    // a panel that says it is charging is on power, whatever its level
+    let charging: Option<i64> = db.conn().query_row("SELECT charging FROM telemetry WHERE device_id=? ORDER BY at DESC, rowid DESC LIMIT 1", [device_id], |r| r.get(0)).optional().ok().flatten().flatten();
+    if charging == Some(1) {
+        return false;
+    }
+    let row: Option<(Option<f64>, Option<f64>)> = db
+        .conn()
+        .query_row(
+            "SELECT MAX(battery_pct), (SELECT battery_pct FROM telemetry WHERE device_id=?1 AND battery_pct IS NOT NULL ORDER BY at DESC, rowid DESC LIMIT 1) \
+             FROM telemetry WHERE device_id=?1 AND at>=?2 AND battery_pct IS NOT NULL",
+            params![device_id, t - 6 * 3600],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    match row {
+        Some((Some(max), Some(last))) => last <= 50.0 || max - last >= 10.0,
+        _ => false,
+    }
+}
+
+/// What a panel with our firmware gets when it asks, holding the picture `has` (#52). Without
+/// mains power exactly `show`. Powered: it looks again within a minute; a page that only
+/// changed its content waits until `redraw_minutes` have passed since the last new picture. A
+/// new page or photo, and the first picture after its pages were saved, go out at once.
+pub fn answer(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, t: i64, has: Option<&str>) -> Result<Shown> {
+    let cfg = config(sc.db, device_id);
+    let mut shown = show(sc, paths, device_id, panel, t)?;
+    if !cfg.powered || !panel.panel.firmware {
+        return Ok(shown);
+    }
+    if on_battery(sc.db, device_id, t) {
+        let today = sc.date_of(t).to_string();
+        let warned = format!("panel.battery_warned.{device_id}");
+        if sc.db.get_kv(&warned).as_deref() != Some(today.as_str()) {
+            let _ = sc.db.set_kv(&warned, &today);
+            sc.db.event(
+                "warning",
+                &trh!(
+                    "Panel {device_id} is set to mains power but its battery is running down: it gets the normal times until it charges again.",
+                    "Panel {device_id} steht auf Dauerstrom, aber sein Akku leert sich: Es bekommt die normalen Zeiten, bis es wieder lädt."
+                ),
+                Some(device_id),
+            );
+        }
+        // and not more often than on battery: repeats may have been set shorter while powered
+        shown.wake_at = shown.wake_at.max(t + panel.panel.inks.min_every as i64 * 60);
+        return Ok(shown);
+    }
+    shown.wake_at = shown.wake_at.min(t + LOOK);
+    let Some(key) = shown.frame.as_ref().map(|f| f.key.clone()) else { return Ok(shown) };
+    if has == Some(key.as_str()) {
+        return Ok(shown);
+    }
+    let gap = cfg.redraw_minutes.unwrap_or(panel.panel.inks.min_every) as i64 * 60;
+    let last = sc.db.get_kv(&drawn_key(device_id)).and_then(|v| v.split_once(' ').and_then(|(at, slot)| Some((at.parse::<i64>().ok()?, slot.to_string()))));
+    if let Some((at, slot)) = last {
+        // a clock that went back must not hold the panel for longer than one gap
+        let at = at.min(t);
+        if has.is_some() && slot == shown.slot && t - at < gap {
+            shown.held = true;
+            shown.wake_at = shown.wake_at.min(at + gap);
+            return Ok(shown);
+        }
+    }
+    let _ = sc.db.set_kv(&drawn_key(device_id), &format!("{t} {}", shown.slot));
+    Ok(shown)
 }
 
 /// The photo a panel with its own schedule shows at `ts`: chosen once, then kept.
@@ -324,7 +452,8 @@ pub fn show(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, t: i64) ->
             Some((ts, page)) => render_page(sc, paths, device_id, panel, page, &|| own_photo(sc, device_id, ts, true))?,
             None => None,
         };
-        return Ok(Shown { wake_at, frame });
+        let slot = current.map(|(ts, name)| format!("{ts}:{name}")).unwrap_or_default();
+        return Ok(Shown { wake_at, frame, slot, held: false });
     }
     // like the frame: its times and, on a photo page, the slot's photo
     let wake_at = sc.next_wake(t);
@@ -336,10 +465,12 @@ pub fn show(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, t: i64) ->
         *shown.borrow_mut() = Some(photo.clone());
         Some(photo)
     })?;
-    if let (Some(slot), Some(photo)) = (&slot, shown.into_inner()) {
+    let photo = shown.into_inner();
+    let key = format!("{}:{}", slot.as_ref().map_or("", |s| s.key.as_str()), photo.as_ref().map_or(0, |p| p.id));
+    if let (Some(slot), Some(photo)) = (&slot, photo) {
         sc.mark_served(slot, &photo);
     }
-    Ok(Shown { wake_at, frame })
+    Ok(Shown { wake_at, frame, slot: key, held: false })
 }
 
 /// How a frame will roughly look on the glass, as a PNG.
@@ -409,7 +540,7 @@ mod tests {
     #[test]
     fn schedule_names_the_page_for_every_moment() {
         let mut cfg = desk();
-        cfg.validate(5).unwrap();
+        cfg.validate(5, 3).unwrap();
         // 2026-12-23 is a Wednesday
         let (cur, next) = cfg.plan(TZ, at("2026-12-23 08:10"));
         assert_eq!((cur, next), (Some((at("2026-12-23 08:00"), "work")), Some(at("2026-12-23 08:30"))));
@@ -423,11 +554,21 @@ mod tests {
     }
 
     #[test]
+    fn a_newer_config_still_reads() {
+        // a field this version does not know is ignored, so a save here keeps the pages
+        let c: PanelConfig = serde_json::from_str(r#"{"mode":"own","pages":{"a":{"kind":"board"}},"schedule":[],"from_the_future":1}"#).unwrap();
+        assert_eq!(c.pages.len(), 1);
+        let mut c = c;
+        c.redraw_minutes = Some(1441);
+        assert!(c.validate(5, 3).is_err());
+    }
+
+    #[test]
     fn config_is_checked() {
         let bad = |change: fn(&mut PanelConfig)| {
             let mut c = desk();
             change(&mut c);
-            c.validate(5).is_err()
+            c.validate(5, 3).is_err()
         };
         assert!(bad(|c| c.mode = "sometimes".into()));
         assert!(bad(|c| c.schedule[0].page = "nowhere".into()));
@@ -438,13 +579,14 @@ mod tests {
         assert!(bad(|c| c.pages.get_mut("evening").unwrap().tiles = vec!["a".into(); 4]));
         assert!(bad(|c| c.pages.get_mut("work").unwrap().kind = "collage".into()));
         assert!(bad(|c| c.schedule.clear()));
-        assert!(serde_json::from_value::<PanelConfig>(serde_json::json!({ "moed": "own" })).is_err());
+        // unknown fields are ignored (a newer server may have stored them), the rest is still checked
+        assert!(serde_json::from_value::<PanelConfig>(serde_json::json!({ "moed": "own" })).is_ok());
         assert!(bad(|c| c.mirror.kind = "collage".into()));
         assert!(bad(|c| c.mirror.tiles = vec!["a".into(); 4]));
         // a panel nobody configured mirrors the frame and shows its photo
         assert!(!PanelConfig::default().own());
         let mut old: PanelConfig = serde_json::from_value(serde_json::json!({ "mode": "mirror" })).unwrap();
-        old.validate(5).unwrap();
+        old.validate(5, 3).unwrap();
         assert_eq!((old.mirror.kind.as_str(), old.mirror.tiles.len()), ("photo", 0));
     }
 }

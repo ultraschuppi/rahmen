@@ -286,6 +286,8 @@ async fn small_frame(st: Shared, d: Device, panel: Hung, q: SmallQuery, headers:
     let st2 = st.clone();
     let running = q.fw.clone();
     let kind = panel.panel.kind;
+    // the picture it holds, by the ETag it sent back
+    let has = headers.get("if-none-match").and_then(|v| v.to_str().ok()).map(|v| v.replace("W/", "").trim_matches('"').to_string()).filter(|v| !v.is_empty());
     let res = tokio::task::spawn_blocking(move || -> anyhow::Result<(i64, Option<(String, Vec<u8>)>)> {
         let t = now();
         let sc = Sched::new(&st2.db);
@@ -293,9 +295,14 @@ async fn small_frame(st: Shared, d: Device, panel: Hung, q: SmallQuery, headers:
             st2.db.conn().execute("INSERT INTO telemetry(device_id, at, battery_pct) VALUES(?,?,?)", params![d.device_id, t, panel.panel.battery_pct(mv)])?;
         }
         let fw: Option<String> = q.fw.map(|f| f.chars().take(80).collect());
-        let shown = crate::pages::show(&sc, &st2.paths, &d.device_id, &panel, t)?;
+        let shown = crate::pages::answer(&sc, &st2.paths, &d.device_id, &panel, t, has.as_deref())?;
         st2.db.conn().execute("UPDATE devices SET next_wake=?, fw_version=COALESCE(?, fw_version) WHERE device_id=?", params![shown.wake_at, fw, d.device_id])?;
-        Ok((shown.wake_at, shown.frame.map(|f| (f.key, f.bytes))))
+        // held back (#52): the panel keeps the picture it has, which a 304 says
+        let frame = match (shown.held, has) {
+            (true, Some(has)) => Some((has, vec![])),
+            _ => shown.frame.map(|f| (f.key, f.bytes)),
+        };
+        Ok((shown.wake_at, frame))
     })
     .await;
     let (wake_at, picture) = match res {
@@ -541,6 +548,114 @@ mod small_panel {
         assert!(h["etag"].to_str().unwrap().contains("e1002-portrait_cw"));
         let seen = Hung::new(&panels::E1002, "portrait_cw").unpack(&upright);
         assert_eq!(seen.dimensions(), (480, 800));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// On mains power (#52): it looks every minute, changed tiles wait for the redraw gap, a
+    /// saved page goes out at once, and a battery that runs down brings back the normal times.
+    #[tokio::test]
+    async fn powered_panels_redraw_soon_but_not_too_often() {
+        let dir = std::env::temp_dir().join(format!("rahmen-powered-{}", rand::random::<u64>()));
+        let paths = library::Paths::new(&dir).unwrap();
+        let db = crate::db::Db::open(&dir.join("rahmen.db")).unwrap();
+        let st: Shared = Arc::new(AppState { db, paths, port: 8765, auth: Default::default() });
+        let id = "e1002_ddeeff";
+        let hello = json!({ "device_id": id, "kind": "seeed_e1002" });
+        call(&st, "POST", "/api/v1/device/discover", &[], hello.clone()).await;
+        st.db.conn().execute("UPDATE devices SET approved=1 WHERE device_id=?", [id]).unwrap();
+        let (_, _, body) = call(&st, "POST", "/api/v1/device/discover", &[], hello).await;
+        let bearer = format!("Bearer {}", serde_json::from_slice::<Value>(&body).unwrap()["device_token"].as_str().unwrap());
+        let tz = Sched::new(&st.db).tz;
+        let count = |n: i64| {
+            let input: crate::tiles::Input = serde_json::from_value(json!({ "kind": "number", "label": "Open", "value": n })).unwrap();
+            crate::tiles::set(&st.db, "work.open", &input, None, tz).unwrap();
+        };
+        count(1);
+        let save = |powered: bool, redraw: Option<u32>| {
+            let mut cfg = crate::pages::PanelConfig { powered, redraw_minutes: redraw, ..Default::default() };
+            cfg.mirror = crate::pages::Page { kind: "board".into(), tiles: vec!["work.open".into()], ..Default::default() };
+            crate::pages::save_config(&st.db, id, &mut cfg)
+        };
+        let frame = |etag: Option<String>| {
+            let (st, bearer) = (st.clone(), bearer.clone());
+            async move {
+                let mut h = vec![("authorization", bearer.as_str())];
+                if let Some(e) = etag.as_deref() {
+                    h.push(("if-none-match", e));
+                }
+                let (code, headers, _) = call(&st, "GET", &format!("/api/v1/device/{id}/frame"), &h, Value::Null).await;
+                let slept = headers["x-sleep-seconds"].to_str().unwrap().parse::<i64>().unwrap();
+                let etag = headers.get("etag").map(|e| e.to_str().unwrap().to_string());
+                (code, slept, etag)
+            }
+        };
+
+        // on battery: as before, it sleeps until the schedule changes
+        save(false, None).unwrap();
+        let (code, slept, etag) = frame(None).await;
+        assert_eq!(code, 200);
+        assert!(slept > 120, "{slept}");
+
+        // more often than its inks allow is refused
+        assert!(save(true, Some(2)).is_err());
+        save(true, Some(3)).unwrap();
+        // it looks again within a minute
+        let (code, slept, etag) = frame(etag).await;
+        assert_eq!(code, 304, "the page did not change");
+        assert!(slept <= 80, "{slept}");
+        // the first change after saving goes out at once
+        count(2);
+        let (code, _, etag) = frame(etag).await;
+        assert_eq!(code, 200, "first change after saving");
+        // a further change within three minutes is held: it keeps the picture it has
+        count(3);
+        let (code, slept, held) = frame(etag.clone()).await;
+        assert_eq!((code, held.as_deref()), (304, etag.as_deref()));
+        assert!(slept <= 200, "{slept}");
+        // … until the gap has passed
+        let key = format!("panel.drawn.{id}");
+        let was = st.db.get_kv(&key).unwrap();
+        let (at, slot) = was.split_once(' ').unwrap();
+        st.db.set_kv(&key, &format!("{} {slot}", at.parse::<i64>().unwrap() - 200)).unwrap();
+        let (code, _, etag) = frame(etag).await;
+        assert_eq!(code, 200);
+        // a panel that asks without a picture gets one at once
+        count(4);
+        assert_eq!(frame(None).await.0, 200);
+
+        // the battery runs down after all: normal times, and the household is told once
+        for (ago, pct) in [(3 * 3600, 90.0), (0, 75.0)] {
+            st.db.conn().execute("INSERT INTO telemetry(device_id, at, battery_pct) VALUES(?,?,?)", params![id, now() - ago, pct]).unwrap();
+        }
+        let (_, slept, etag) = frame(etag).await;
+        assert!(slept > 120, "{slept}");
+        frame(etag).await;
+        let warned: i64 = st.db.conn().query_row("SELECT COUNT(*) FROM events WHERE level='warning' AND device_id=?", [id], |r| r.get(0)).unwrap();
+        assert_eq!(warned, 1);
+        // … unless it says it is charging
+        st.db.conn().execute("INSERT INTO telemetry(device_id, at, battery_pct, charging) VALUES(?,?,?,1)", params![id, now(), 74.0]).unwrap();
+        assert!(frame(None).await.1 <= 80);
+
+        // its own pages repeating every 3 minutes while powered, then unplugged: on battery it
+        // never wakes sooner than its inks allow
+        let mut cfg = crate::pages::PanelConfig { mode: "own".into(), powered: true, redraw_minutes: Some(3), ..Default::default() };
+        cfg.pages.insert("desk".into(), crate::pages::Page { kind: "board".into(), tiles: vec!["work.open".into()], ..Default::default() });
+        cfg.schedule = vec![crate::pages::Entry { from: "00:00".into(), until: Some("23:57".into()), every_minutes: Some(3), page: "desk".into(), ..Default::default() }];
+        crate::pages::save_config(&st.db, id, &mut cfg).unwrap();
+        // repeats shorter than the redraw gap are refused while powered
+        let mut short = cfg.clone();
+        short.redraw_minutes = Some(10);
+        assert!(crate::pages::save_config(&st.db, id, &mut short).is_err());
+        st.db.conn().execute("INSERT INTO telemetry(device_id, at, battery_pct, charging) VALUES(?,?,?,0)", params![id, now(), 40.0]).unwrap();
+        assert!(frame(None).await.1 >= 300);
+        // switched off mains power, the repeat is raised to what the inks allow, not refused
+        cfg.powered = false;
+        crate::pages::save_config(&st.db, id, &mut cfg).unwrap();
+        assert_eq!(crate::pages::config(&st.db, id).schedule[0].every_minutes, Some(5));
+        // turning it round clears the hold: the new orientation goes out at once
+        st.db.set_kv(&format!("panel.drawn.{id}"), "1 x").unwrap();
+        crate::api::set_mount(&st, id, "portrait_cw").unwrap();
+        assert_eq!(st.db.get_kv(&format!("panel.drawn.{id}")), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 

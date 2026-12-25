@@ -242,6 +242,12 @@ schedule** you switch it to *Its own pages*:
 - The **schedule** is a list of times, each naming a page: the work board every 30 minutes from
   08:00 to 17:00 on weekdays, a photo at 19:00. The panel sleeps in between and only redraws when
   the page has changed.
+- **On mains power** (a switch on the same page, panels with rahmen's firmware): the panel looks
+  every minute and shows a changed page within minutes, but at most one new picture every five
+  minutes (you can go down to three on Spectra 6, as its maker recommends). A new page or a
+  change you saved shows at once. If its battery runs down after all, it gets the normal times
+  until it charges, and the log says so. (The E1002 does not report charging, so it is judged
+  by a falling level.)
 - A **tile** is a small piece of information: a number with its course, a list, a status, a
   text. States are `ok`, `warning`, `problem` and `busy` (something running); on black and white
   they are an empty, a hatched, a full and a half-filled box. The server brings three of its own from the Info tab (`rahmen.weather`, `rahmen.today`,

@@ -19,19 +19,23 @@ pub struct InkSet {
     pub bits: u8,
     /// The shortest time between two looks of a page, in minutes: a colour change takes long.
     pub min_every: u32,
+    /// On mains power (#52): the shortest time between two new pictures the household may choose,
+    /// in minutes. Spectra 6: the panel maker recommends at least 180 s between refreshes
+    /// (Waveshare's manual for the 7.3" E6 panel); a documented harm below that was not found.
+    pub min_redraw: u32,
     /// Only greys: drawn with fills instead of colours, quantized by luminance, sent as a grey PNG.
     pub grey: bool,
 }
 
 /// Black, white, yellow, red, blue, green.
-pub const SPECTRA6: InkSet = InkSet { key: "spectra6", pure: &PURE, measured: &MEASURED, codes: &[0, 1, 2, 3, 5, 6], bits: 4, min_every: 5, grey: false };
+pub const SPECTRA6: InkSet = InkSet { key: "spectra6", pure: &PURE, measured: &MEASURED, codes: &[0, 1, 2, 3, 5, 6], bits: 4, min_every: 5, min_redraw: 3, grey: false };
 
 /// Black and white (UC8179 class, 7.5" 800×480): the picture address preset (#42), later the E1001 (#31, part B).
-pub const BW: InkSet = InkSet { key: "bw", pure: &[[0, 0, 0], [255, 255, 255]], measured: &[[30, 30, 30], [225, 225, 220]], codes: &[0, 1], bits: 1, min_every: 1, grey: true };
+pub const BW: InkSet = InkSet { key: "bw", pure: &[[0, 0, 0], [255, 255, 255]], measured: &[[30, 30, 30], [225, 225, 220]], codes: &[0, 1], bits: 1, min_every: 1, min_redraw: 1, grey: true };
 
 /// Sixteen greys, black and white first as in every set, then the 14 between them (17, 34 … 238):
 /// a Kindle behind a picture address (#46). Not measured, so dithering is against the pure greys.
-pub const GREY16: InkSet = InkSet { key: "grey16", pure: &GREYS, measured: &GREYS, codes: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], bits: 4, min_every: 1, grey: true };
+pub const GREY16: InkSet = InkSet { key: "grey16", pure: &GREYS, measured: &GREYS, codes: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], bits: 4, min_every: 1, min_redraw: 1, grey: true };
 
 const GREYS: [[u8; 3]; 16] = {
     let mut g = [[0u8; 3]; 16];

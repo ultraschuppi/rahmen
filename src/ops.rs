@@ -191,11 +191,11 @@ pub const ALL: &[Op] = &[
     },
     Op {
         name: "panels_configure",
-        about: "Sets what a small panel shows and when. mode 'mirror': the frame's times, showing the page 'mirror' ({kind, title, tiles} like a page below; kind 'photo' is the frame's photo, with tiles a strip under it, kind 'board' only tiles, e.g. rahmen.weather, rahmen.today, rahmen.tomorrow). mode 'own': the schedule below. pages: name → {kind: 'board' (up to 6 tiles, with a title) or 'photo' (a picture from the library, up to 3 tiles in a strip under it), title, tiles: [keys]}. schedule: list of {days: ['mon'…'sun'] (empty = every day), from: 'HH:MM', page, and for a page that repeats: until: 'HH:MM' and every_minutes (5 or more)}. mount: how the panel hangs ('landscape', 'landscape_flipped', 'portrait_ccw', 'portrait_cw'); upright it is higher than wide and a board puts its tiles in fewer columns. Parts left out stay as they are; a part given replaces the old one whole. The panel takes the change at its next wake.",
+        about: "Sets what a small panel shows and when. mode 'mirror': the frame's times, showing the page 'mirror' ({kind, title, tiles} like a page below; kind 'photo' is the frame's photo, with tiles a strip under it, kind 'board' only tiles, e.g. rahmen.weather, rahmen.today, rahmen.tomorrow). mode 'own': the schedule below. pages: name → {kind: 'board' (up to 6 tiles, with a title) or 'photo' (a picture from the library, up to 3 tiles in a strip under it), title, tiles: [keys]}. schedule: list of {days: ['mon'…'sun'] (empty = every day), from: 'HH:MM', page, and for a page that repeats: until: 'HH:MM' and every_minutes (5 or more; on mains power redraw_minutes or more)}. mount: how the panel hangs ('landscape', 'landscape_flipped', 'portrait_ccw', 'portrait_cw'); upright it is higher than wide and a board puts its tiles in fewer columns. Parts left out stay as they are; a part given replaces the old one whole. powered (panels with our firmware only): on mains power it looks every minute and gets a changed page once redraw_minutes (at least 3 on Spectra 6, default 5; null = default) have passed since its last new picture; a panel whose battery runs down gets the normal times (the E1002 reports no charging, so this is judged by its level). Switching powered off raises shorter repeats to 5. The panel takes the change at its next wake.",
         needs: Needs::All,
         reads: false,
         args: schema!(
-            r#""id": {"type": "string"}, "mode": {"type": "string", "enum": ["mirror", "own"]}, "mirror": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["photo", "board"]}, "title": {"type": "string"}, "tiles": {"type": "array", "items": {"type": "string"}}, "lead": {"type": "boolean", "description": "board: the first tile takes a full-height column, at most 5 tiles"}}, "required": ["kind"]}, "mount": {"type": "string", "enum": ["landscape", "landscape_flipped", "portrait_ccw", "portrait_cw"]}, "pages": {"type": "object", "additionalProperties": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["photo", "board"]}, "title": {"type": "string"}, "tiles": {"type": "array", "items": {"type": "string"}}, "lead": {"type": "boolean", "description": "board: the first tile takes a full-height column, at most 5 tiles"}}, "required": ["kind"]}}, "schedule": {"type": "array", "items": {"type": "object", "properties": {"days": {"type": "array", "items": {"type": "string"}}, "from": {"type": "string"}, "until": {"type": "string"}, "every_minutes": {"type": "integer"}, "page": {"type": "string"}}, "required": ["from", "page"]}}"#,
+            r#""id": {"type": "string"}, "mode": {"type": "string", "enum": ["mirror", "own"]}, "mirror": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["photo", "board"]}, "title": {"type": "string"}, "tiles": {"type": "array", "items": {"type": "string"}}, "lead": {"type": "boolean", "description": "board: the first tile takes a full-height column, at most 5 tiles"}}, "required": ["kind"]}, "mount": {"type": "string", "enum": ["landscape", "landscape_flipped", "portrait_ccw", "portrait_cw"]}, "pages": {"type": "object", "additionalProperties": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["photo", "board"]}, "title": {"type": "string"}, "tiles": {"type": "array", "items": {"type": "string"}}, "lead": {"type": "boolean", "description": "board: the first tile takes a full-height column, at most 5 tiles"}}, "required": ["kind"]}}, "schedule": {"type": "array", "items": {"type": "object", "properties": {"days": {"type": "array", "items": {"type": "string"}}, "from": {"type": "string"}, "until": {"type": "string"}, "every_minutes": {"type": "integer"}, "page": {"type": "string"}}, "required": ["from", "page"]}}, "powered": {"type": "boolean"}, "redraw_minutes": {"type": ["integer", "null"], "minimum": 1, "maximum": 1440}"#,
             r#"["id"]"#
         ),
         run: panels_configure,
@@ -479,6 +479,13 @@ fn panel_json(st: &Shared, d: &crate::db::Device, detail: bool) -> Value {
         v["now"] = json!(current.map(|(since, page)| json!({ "page": page, "since": since })));
         v["next_change"] = json!(next);
         v["limits"] = json!({ "tiles_on_a_board": crate::board::MAX_BOARD, "tiles_under_a_photo": crate::board::MAX_STRIP, "tiles_with_a_lead": crate::board::MAX_LEAD });
+        // mains power (#52): only for panels with our firmware
+        if let Some(m) = model.filter(|m| m.firmware) {
+            v["powered"] = json!(cfg.powered);
+            v["redraw_minutes"] = json!(cfg.redraw_minutes.unwrap_or(m.inks.min_every));
+            v["limits"]["redraw_minutes"] = json!({ "min": m.inks.min_redraw, "default": m.inks.min_every });
+            v["on_battery"] = json!(cfg.powered && pages::on_battery(&st.db, &d.device_id, now()));
+        }
     }
     v
 }
@@ -513,6 +520,12 @@ fn panels_configure(st: &Shared, a: &Actor, v: &Map<String, Value>) -> Res {
     if let Some(s) = v.get("schedule") {
         cfg.schedule = serde_json::from_value(s.clone()).map_err(|e| bad(format!("schedule: {e}")))?;
     }
+    if let Some(p) = v.get("powered") {
+        cfg.powered = p.as_bool().ok_or_else(|| bad("'powered' is true or false"))?;
+    }
+    if let Some(r) = v.get("redraw_minutes") {
+        cfg.redraw_minutes = if r.is_null() { None } else { Some(r.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| bad("'redraw_minutes' is a whole number of minutes"))?) };
+    }
     pages::save_config(&st.db, &d.device_id, &mut cfg).map_err(bad)?;
     if let Some(m) = mount {
         crate::api::set_mount(st, &d.device_id, m).map_err(bad)?;
@@ -529,7 +542,7 @@ fn panels_preview(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
     if let Some(p) = &draft {
         // the same checks a stored page gets
         let mut probe = PanelConfig { pages: [("draft".to_string(), p.clone())].into(), ..Default::default() };
-        probe.validate(panel.panel.inks.min_every).map_err(bad)?;
+        probe.validate(panel.panel.inks.min_every, panel.panel.inks.min_redraw).map_err(bad)?;
     }
     let sc = Sched::new(&st.db);
     match pages::preview(&sc, &st.paths, &d.device_id, &panel, draft.as_ref(), v.get("page").and_then(Value::as_str)) {
