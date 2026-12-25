@@ -591,13 +591,11 @@ fn panels_configure(st: &Shared, a: &Actor, v: &Map<String, Value>) -> Res {
     if let Some(r) = v.get("redraw_minutes") {
         cfg.redraw_minutes = if r.is_null() { None } else { Some(r.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| bad("'redraw_minutes' is a whole number of minutes"))?) };
     }
-    // what the panel shows after this call, and everything this call sends even where it is
-    // not shown now: an inactive page would go live with the household's next switch of mode
-    let mut checked = shown_pages(&cfg);
-    if v.contains_key("pages") {
-        checked.extend(cfg.pages.iter().map(|(n, p)| (n.as_str(), p)));
-    }
-    if v.contains_key("mirror") {
+    // every page of its own after this call, shown or not (a schedule alone could name an
+    // unused photo page of the household's, live with its next switch of mode), and the mirror
+    // when it is shown or sent; the household's default photo mirror of an own-mode panel stays
+    let mut checked: Vec<(&str, &Page)> = cfg.pages.iter().map(|(n, p)| (n.as_str(), p)).collect();
+    if !cfg.own() || v.contains_key("mirror") {
         checked.push(("mirror", &cfg.mirror));
     }
     own_tiles_only(st, a, &checked)?;
@@ -1591,6 +1589,13 @@ mod through_the_router {
         let hidden = json!({ "id": "e1002_aaaaaa", "mode": "own", "pages": { "desk": { "kind": "board", "tiles": ["remora.prs"] } }, "schedule": [{ "from": "08:00", "page": "desk" }], "mirror": { "kind": "photo", "tiles": ["rahmen.today"] } });
         assert_eq!(call(&st, "POST", "/api/op/panels_configure", &secret, hidden).await.0, 403);
         assert_eq!(pages::config(&st.db, "e1002_aaaaaa").mirror.tiles, vec!["remora.prs".to_string()], "nothing of it was stored");
+        // nor by naming, with a schedule alone, a photo page the household keeps unused
+        let mut cfg = pages::config(&st.db, "e1002_aaaaaa");
+        cfg.pages.insert("fam".into(), Page { kind: "photo".into(), tiles: vec!["rahmen.today".into()], ..Default::default() });
+        pages::save_config(&st.db, "e1002_aaaaaa", &mut cfg).unwrap();
+        let sched = json!({ "id": "e1002_aaaaaa", "schedule": [{ "from": "08:00", "page": "fam" }] });
+        assert_eq!(call(&st, "POST", "/api/op/panels_configure", &secret, sched).await.0, 403);
+        assert!(pages::config(&st.db, "e1002_aaaaaa").schedule.is_empty());
         // its own pages, with the household's default photo mirror left alone, are fine
         let own = json!({ "id": "e1002_aaaaaa", "mode": "own", "pages": { "desk": { "kind": "board", "tiles": ["remora.prs"] } }, "schedule": [{ "from": "08:00", "page": "desk" }] });
         assert_eq!(call(&st, "POST", "/api/op/panels_configure", &secret, own).await.0, 200);

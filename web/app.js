@@ -1945,7 +1945,7 @@ async function tokenSection(el) {
   $$('[data-grant]', el).forEach((sel) => sel.onchange = async () => {
     if (!sel.value) return;
     const who = (tokens.find((k) => k.id === +sel.dataset.grant) || {}).name || '', where = (small.find((x) => x.id === sel.value) || {}).name || sel.value;
-    if (!confirm(t(`Let “${who}” arrange the pages of “${where}”? Only with tiles it fills itself: no photos and none of your appointments.`, `„${who}“ erlauben, die Seiten von „${where}“ einzurichten? Nur mit Kacheln, die es selbst füllt: keine Fotos und keine eurer Termine.`))) { sel.value = ''; return; }
+    if (!confirm(t(`Let “${who}” arrange “${where}”? It may set its pages, schedule, orientation and mains power, and replace pages you made, but only with tiles it fills itself: no photos and none of your appointments.`, `„${who}“ erlauben, „${where}“ einzurichten? Es darf Seiten, Zeitplan, Ausrichtung und Dauerstrom festlegen und eure Seiten ersetzen, aber nur mit Kacheln, die es selbst füllt: keine Fotos und keine eurer Termine.`))) { sel.value = ''; return; }
     try { await op('tokens_grant', { id: +sel.dataset.grant, grant: 'panel.pages', target: sel.value }); toast(t('Allowed', 'Erlaubt')); tokenSection(el); } catch (e) { fail(e); }
   });
   $$('[data-ungrant]', el).forEach((b) => b.onclick = async () => {
