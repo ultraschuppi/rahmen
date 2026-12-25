@@ -312,7 +312,7 @@ pub fn grant(db: &Db, token_id: i64, kind: &str, target: &str) -> Result<Token, 
     db.conn()
         .execute("INSERT OR IGNORE INTO token_grants(token_id, kind, target, created_at) VALUES(?,?,?,?)", params![token_id, kind, target, now()])
         .map_err(|e| e.to_string())?;
-    get(db, token_id).ok_or_else(|| "token vanished".into())
+    get(db, token_id).ok_or_else(|| tr!("There is no such token.", "Dieses Token gibt es nicht."))
 }
 
 /// Takes one grant away; the token keeps working with what is left.

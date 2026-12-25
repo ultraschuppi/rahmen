@@ -1927,7 +1927,7 @@ routes.panel = async (id) => {
 async function tokenSection(el) {
   const [{ tokens }, access, { panels }] = await Promise.all([op('tokens_list'), api('/api/auth/access').catch(() => ({})), op('panels_list').catch(() => ({ panels: [] }))]);
   // grants (#54): a token may arrange the pages of one small panel, with its own tiles
-  const small = panels.filter((x) => x.pages_of_its_own);
+  const small = panels.filter((x) => x.pages_of_its_own && x.approved);
   const panelName = (id) => { const x = panels.find((y) => y.id === id); return x ? esc(x.name || x.id) : t(`${esc(id)} (gone)`, `${esc(id)} (nicht mehr da)`); };
   const grants = (k) => k.scope === 'upload' || k.scope === 'all' ? '' : `<div class="row wrap" style="margin-top:4px">${(k.grants || []).map((g) => `<button class="chip on" data-ungrant="${g.id}" data-token="${k.id}" title="${t('Take away', 'Entziehen')}">${t('arranges', 'richtet ein')} ${panelName(g.target)} ×</button>`).join('')}
       ${small.some((x) => !(k.grants || []).some((g) => g.target === x.id)) ? `<select data-grant="${k.id}"><option value="">${t('May arrange a panel …', 'Darf ein Panel einrichten …')}</option>${small.filter((x) => !(k.grants || []).some((g) => g.target === x.id)).map((x) => `<option value="${esc(x.id)}">${esc(x.name || x.id)}</option>`).join('')}</select>` : ''}</div>`;
@@ -1944,7 +1944,8 @@ async function tokenSection(el) {
     <div class="row wrap"><button class="primary" id="tkmake">${t('Create token', 'Token anlegen')}</button><button id="tkios">${t('Share from iPhone', 'Vom iPhone teilen')}</button></div><div id="tkbox"></div>`;
   $$('[data-grant]', el).forEach((sel) => sel.onchange = async () => {
     if (!sel.value) return;
-    if (!confirm(t('Let this token arrange the pages of this panel? Only with boards of its own tiles: no photos and none of your appointments.', 'Diesem Token erlauben, die Seiten dieses Panels einzurichten? Nur mit Kacheln, die es selbst füllt: keine Fotos und keine eurer Termine.'))) { sel.value = ''; return; }
+    const who = (tokens.find((k) => k.id === +sel.dataset.grant) || {}).name || '', where = (small.find((x) => x.id === sel.value) || {}).name || sel.value;
+    if (!confirm(t(`Let “${who}” arrange the pages of “${where}”? Only with tiles it fills itself: no photos and none of your appointments.`, `„${who}“ erlauben, die Seiten von „${where}“ einzurichten? Nur mit Kacheln, die es selbst füllt: keine Fotos und keine eurer Termine.`))) { sel.value = ''; return; }
     try { await op('tokens_grant', { id: +sel.dataset.grant, grant: 'panel.pages', target: sel.value }); toast(t('Allowed', 'Erlaubt')); tokenSection(el); } catch (e) { fail(e); }
   });
   $$('[data-ungrant]', el).forEach((b) => b.onclick = async () => {

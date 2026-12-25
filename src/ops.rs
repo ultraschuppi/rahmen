@@ -511,15 +511,15 @@ fn panel_json(st: &Shared, d: &crate::db::Device, detail: bool) -> Value {
 
 fn panels_list(st: &Shared, a: &Actor, _: &Map<String, Value>) -> Res {
     // a token with a grant sees only the panels it arranges
-    let list: Vec<Value> = st.db.devices().iter().filter(|d| a.may_arrange(&d.device_id)).map(|d| panel_json(st, d, false)).collect();
+    let list: Vec<Value> = st.db.devices().iter().filter(|d| a.all() || (a.may_arrange(&d.device_id) && d.approved)).map(|d| panel_json(st, d, false)).collect();
     Ok(Out::Json(json!({ "panels": list })))
 }
 
 /// This panel is one the actor may arrange; asked before anything about it is read, so a
 /// token cannot learn which ids exist.
-fn arranges(a: &Actor, v: &Map<String, Value>) -> Result<(), OpErr> {
+fn arranges(st: &Shared, a: &Actor, v: &Map<String, Value>) -> Result<(), OpErr> {
     let id = text(v, "id")?;
-    if a.may_arrange(id) {
+    if a.all() || (a.may_arrange(id) && st.db.device(id).is_some_and(|d| d.approved)) {
         Ok(())
     } else {
         Err(forbidden("this token may not arrange this panel"))
@@ -539,12 +539,8 @@ fn own_tiles_only(st: &Shared, a: &Actor, pages: &[(&str, &Page)]) -> Result<(),
             return Err(forbidden(format!("page '{name}': this token may only show tiles, not photos")));
         }
         for key in &page.tiles {
-            let ok = !key.starts_with("rahmen.")
-                && match tiles::get(&st.db, key).filter(|t| t.deleted_at.is_none()) {
-                    Some(t) => a.may_read(key, t.owner.as_deref()),
-                    // a tile still to come: one this token could create
-                    None => a.may_write(key, false, None).is_ok(),
-                };
+            // a tile it filled itself and that exists: no key to squat for others to fill later
+            let ok = !key.starts_with("rahmen.") && tiles::get(&st.db, key).filter(|t| t.deleted_at.is_none()).is_some_and(|t| a.may_read(key, t.owner.as_deref()));
             if !ok {
                 return Err(forbidden(format!("page '{name}': this token may not show the tile '{key}'")));
             }
@@ -563,13 +559,13 @@ fn shown_pages(cfg: &PanelConfig) -> Vec<(&str, &Page)> {
 }
 
 fn panels_get(st: &Shared, a: &Actor, v: &Map<String, Value>) -> Res {
-    arranges(a, v)?;
+    arranges(st, a, v)?;
     let d = st.db.device(text(v, "id")?).ok_or_else(|| missing("there is no such panel"))?;
     Ok(Out::Json(panel_json(st, &d, true)))
 }
 
 fn panels_configure(st: &Shared, a: &Actor, v: &Map<String, Value>) -> Res {
-    arranges(a, v)?;
+    arranges(st, a, v)?;
     let (d, _) = small(st, text(v, "id")?)?;
     // everything is checked before anything is stored: a call that fails changes nothing
     let mount = v.get("mount").map(|m| m.as_str().unwrap_or_default());
@@ -595,8 +591,16 @@ fn panels_configure(st: &Shared, a: &Actor, v: &Map<String, Value>) -> Res {
     if let Some(r) = v.get("redraw_minutes") {
         cfg.redraw_minutes = if r.is_null() { None } else { Some(r.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| bad("'redraw_minutes' is a whole number of minutes"))?) };
     }
-    // the whole result, not only what this call sends: a grant may not keep a photo page either
-    own_tiles_only(st, a, &shown_pages(&cfg))?;
+    // what the panel shows after this call, and everything this call sends even where it is
+    // not shown now: an inactive page would go live with the household's next switch of mode
+    let mut checked = shown_pages(&cfg);
+    if v.contains_key("pages") {
+        checked.extend(cfg.pages.iter().map(|(n, p)| (n.as_str(), p)));
+    }
+    if v.contains_key("mirror") {
+        checked.push(("mirror", &cfg.mirror));
+    }
+    own_tiles_only(st, a, &checked)?;
     pages::save_config(&st.db, &d.device_id, &mut cfg).map_err(bad)?;
     if let Some(m) = mount {
         crate::api::set_mount(st, &d.device_id, m).map_err(bad)?;
@@ -608,7 +612,7 @@ fn panels_configure(st: &Shared, a: &Actor, v: &Map<String, Value>) -> Res {
 }
 
 fn panels_preview(st: &Shared, a: &Actor, v: &Map<String, Value>) -> Res {
-    arranges(a, v)?;
+    arranges(st, a, v)?;
     let (d, panel) = small(st, text(v, "id")?)?;
     let draft: Option<Page> = v.get("draft").map(|p| serde_json::from_value(p.clone()).map_err(|e| bad(format!("draft: {e}")))).transpose()?;
     // a preview shows what is drawn: the same limits as storing it
@@ -821,7 +825,7 @@ fn tokens_grant(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
     let id = number(v, "id")?;
     let (kind, target) = (text(v, "grant")?, text(v, "target")?);
     // panel.pages: a small panel that exists (the large frame has no pages)
-    let d = st.db.device(target).filter(|d| panels::small(d.kind.as_deref()).is_some()).ok_or_else(|| bad(tr!("There is no small panel with this id.", "Ein kleines Panel mit dieser Kennung gibt es nicht.")))?;
+    let d = st.db.device(target).filter(|d| d.approved && panels::small(d.kind.as_deref()).is_some()).ok_or_else(|| bad(tr!("There is no connected small panel with this id.", "Ein verbundenes kleines Panel mit dieser Kennung gibt es nicht.")))?;
     let t = tokens::grant(&st.db, id, kind, &d.device_id).map_err(bad)?;
     let (name, panel) = (&t.name, d.name.as_deref().unwrap_or(&d.device_id));
     st.db.event("info", &trh!("Access token “{name}” may arrange panel {panel}", "Zugangs-Token „{name}“ darf Panel {panel} einrichten"), None);
@@ -831,7 +835,7 @@ fn tokens_grant(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
 fn tokens_ungrant(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
     let (id, grant) = (number(v, "id")?, number(v, "grant_id")?);
     if !tokens::ungrant(&st.db, id, grant) {
-        return Err(missing("there is no such grant"));
+        return Err(missing(tr!("There is no such grant.", "Diese Berechtigung gibt es nicht.")));
     }
     let name = tokens::get(&st.db, id).map(|t| t.name).unwrap_or_default();
     st.db.event("info", &trh!("Access token “{name}”: a grant was taken away", "Zugangs-Token „{name}“: eine Berechtigung entzogen"), None);
@@ -1497,17 +1501,32 @@ mod through_the_router {
     /// path allowlist, `auth::token_may`, is not touched by grants.)
     #[test]
     fn tokens_without_grants_reach_what_they_did() {
+        // what each operation needed before #54, pinned by name
+        const BEFORE: [(&str, &str); 27] = [
+            ("tiles_kinds", "any"), ("tiles_list", "any"), ("tiles_get", "any"), ("tiles_set", "any"), ("tiles_delete", "tiles"),
+            ("tiles_restore", "tiles"), ("tiles_preview", "any"), ("panels_list", "all"), ("panels_get", "all"), ("panels_configure", "all"),
+            ("panels_preview", "all"), ("frame_now", "all"), ("programme_get", "all"), ("programme_set", "all"), ("pictures_list", "all"),
+            ("pictures_update", "all"), ("pictures_delete", "all"), ("pictures_restore", "all"), ("pictures_show_next", "all"), ("log_get", "all"),
+            ("settings_get", "all"), ("settings_set", "all"), ("tokens_list", "person"), ("tokens_create", "person"), ("tokens_revoke", "person"),
+            ("picture_add", "person"), ("picture_renew", "person"),
+        ];
+        // new since then, for people only
+        const NEW: [&str; 2] = ["tokens_grant", "tokens_ungrant"];
+        assert_eq!(ALL.len(), BEFORE.len() + NEW.len(), "a new operation: add it to this table");
         let (st, dir) = state();
         for scope in [Scope::Upload, Scope::Values, Scope::Tiles, Scope::All] {
             let (t, _) = tokens::create(&st.db, scope.name(), scope, "").unwrap();
             let a = Actor::Token(tokens::get(&st.db, t.id).unwrap());
             for op in ALL {
-                // the rule each operation had before grants
-                let before = match op.needs {
-                    Needs::Any => scope != Scope::Upload,
-                    Needs::Tiles => scope >= Scope::Tiles,
-                    Needs::All | Needs::Panel => scope == Scope::All,
-                    Needs::Person => false,
+                let need = BEFORE.iter().find(|(n, _)| *n == op.name).map(|(_, n)| *n).unwrap_or_else(|| {
+                    assert!(NEW.contains(&op.name), "{} is not in the table", op.name);
+                    "person"
+                });
+                let before = match need {
+                    "any" => scope != Scope::Upload,
+                    "tiles" => scope >= Scope::Tiles,
+                    "all" => scope == Scope::All,
+                    _ => false,
                 };
                 assert_eq!(op.allowed(&a), before, "{} with {}", op.name, scope.name());
             }
@@ -1542,8 +1561,10 @@ mod through_the_router {
         let t = tokens::grant(&st.db, desk.id, tokens::PANEL_PAGES, "e1002_aaaaaa").unwrap();
 
         // with it: its own tiles on its one panel
-        let (code, v) = call(&st, "POST", "/api/op/panels_configure", &secret, board(json!(["remora.prs", "remora.later"]))).await;
+        let (code, v) = call(&st, "POST", "/api/op/panels_configure", &secret, board(json!(["remora.prs"]))).await;
         assert_eq!(code, 200, "{v}");
+        // a key nobody filled yet is not taken: it could be one the household fills later
+        assert_eq!(call(&st, "POST", "/api/op/panels_configure", &secret, board(json!(["remora.later"]))).await.0, 403);
         assert_eq!(call(&st, "POST", "/api/op/panels_preview", &secret, json!({ "id": "e1002_aaaaaa" })).await.0, 200);
         let (_, v) = call(&st, "POST", "/api/op/panels_list", &secret, json!({})).await;
         assert_eq!(v["panels"].as_array().unwrap().len(), 1);
@@ -1564,6 +1585,17 @@ mod through_the_router {
         // own pages that keep a photo page of the household's are refused as a whole
         let own = json!({ "id": "e1002_aaaaaa", "mode": "own", "pages": { "desk": { "kind": "board", "tiles": ["remora.prs"] }, "evening": { "kind": "photo" } }, "schedule": [{ "from": "08:00", "page": "desk" }] });
         assert_eq!(call(&st, "POST", "/api/op/panels_configure", &secret, own).await.0, 403);
+        // what is not shown now is checked as well: it would go live with the household's next switch
+        let hidden = json!({ "id": "e1002_aaaaaa", "mirror": { "kind": "board", "tiles": ["remora.prs"] }, "pages": { "fam": { "kind": "photo", "tiles": ["rahmen.today", "rahmen.tomorrow"] } }, "schedule": [{ "from": "08:00", "page": "fam" }] });
+        assert_eq!(call(&st, "POST", "/api/op/panels_configure", &secret, hidden).await.0, 403);
+        let hidden = json!({ "id": "e1002_aaaaaa", "mode": "own", "pages": { "desk": { "kind": "board", "tiles": ["remora.prs"] } }, "schedule": [{ "from": "08:00", "page": "desk" }], "mirror": { "kind": "photo", "tiles": ["rahmen.today"] } });
+        assert_eq!(call(&st, "POST", "/api/op/panels_configure", &secret, hidden).await.0, 403);
+        assert_eq!(pages::config(&st.db, "e1002_aaaaaa").mirror.tiles, vec!["remora.prs".to_string()], "nothing of it was stored");
+        // its own pages, with the household's default photo mirror left alone, are fine
+        let own = json!({ "id": "e1002_aaaaaa", "mode": "own", "pages": { "desk": { "kind": "board", "tiles": ["remora.prs"] } }, "schedule": [{ "from": "08:00", "page": "desk" }] });
+        assert_eq!(call(&st, "POST", "/api/op/panels_configure", &secret, own).await.0, 200);
+        let back = json!({ "id": "e1002_aaaaaa", "mode": "mirror", "mirror": { "kind": "board", "tiles": ["remora.prs"] } });
+        assert_eq!(call(&st, "POST", "/api/op/panels_configure", &secret, back).await.0, 200);
         // the household put its appointments on the panel: the token can no longer preview it
         let mut cfg = pages::config(&st.db, "e1002_aaaaaa");
         cfg.mirror.tiles.push("rahmen.today".into());
@@ -1578,8 +1610,22 @@ mod through_the_router {
         assert!(tokens::ungrant(&st.db, desk.id, t.grants[0].id));
         assert_eq!(call(&st, "POST", "/api/op/panels_get", &secret, json!({ "id": "e1002_aaaaaa" })).await.0, 403);
         assert_eq!(call(&st, "PUT", "/api/tiles/remora.prs", &secret, json!({ "lines": ["#2"] })).await.0, 200);
-        // revoking a token drops its grants
+        // a panel the household forgot takes its grants along: one announcing the same id later
+        // is not the panel that was allowed, and an unconnected panel gets no grant
         tokens::grant(&st.db, desk.id, tokens::PANEL_PAGES, "e1002_aaaaaa").unwrap();
+        use axum::extract::{Path, State};
+        crate::api::panel_action(State(st.clone()), Path(("e1002_aaaaaa".to_string(), "forget".to_string())), None).await.map_err(|_| "forget").unwrap();
+        assert!(tokens::get(&st.db, desk.id).unwrap().grants.is_empty());
+        call(&st, "POST", "/api/v1/device/discover", "", json!({ "device_id": "e1002_aaaaaa", "kind": "seeed_e1002", "fw_version": "1" })).await;
+        assert_eq!(call(&st, "POST", "/api/op/panels_get", &secret, json!({ "id": "e1002_aaaaaa" })).await.0, 403);
+        let r = tokens_grant(&st, &Actor::Person, &json!({ "id": desk.id, "grant": "panel.pages", "target": "e1002_aaaaaa" }).as_object().unwrap().clone());
+        assert!(r.is_err(), "not connected yet");
+        // even a grant left in the table opens nothing while the panel is not connected
+        tokens::grant(&st.db, desk.id, tokens::PANEL_PAGES, "e1002_aaaaaa").unwrap();
+        assert_eq!(call(&st, "POST", "/api/op/panels_get", &secret, json!({ "id": "e1002_aaaaaa" })).await.0, 403);
+        let (_, v) = call(&st, "POST", "/api/op/panels_list", &secret, json!({})).await;
+        assert!(v["panels"].as_array().unwrap().is_empty());
+        // revoking a token drops its grants
         tokens::revoke(&st.db, desk.id);
         let left: i64 = st.db.conn().query_row("SELECT COUNT(*) FROM token_grants", [], |r| r.get(0)).unwrap();
         assert_eq!(left, 0);
