@@ -305,6 +305,15 @@ pub fn draw(w: u32, h: u32, lk: &Look, title: &str, slots: &[Slot], footer: &str
     img
 }
 
+/// What `draw` makes at `w / scale` × `h / scale`, enlarged to `w` × `h` before it is
+/// quantized: sizes here are pixels of the 7.3" panel, a sharper screen gets them larger (#49).
+pub fn scaled(w: u32, h: u32, scale: u32, draw: impl FnOnce(u32, u32) -> RgbImage) -> RgbImage {
+    if scale <= 1 {
+        return draw(w, h);
+    }
+    image::imageops::resize(&draw(w / scale, h / scale), w, h, image::imageops::FilterType::Triangle)
+}
+
 /// Height of the strip `strip` lays over the bottom of a wide photo.
 pub const STRIP_H: u32 = 92;
 /// Under an upright photo every tile gets a line of its own, this high.
@@ -476,6 +485,12 @@ mod examples {
         for n in 1..=6 {
             draw(480, 800, &crate::inks::SPECTRA6.look(), "Work", &slots[..n], "Battery 80 %", 1_798_000_100, chrono_tz::Europe::Berlin).save(dir.join(format!("upright-{n}.png"))).unwrap();
         }
+        // a Kindle Paperwhite (#49): as it was, at full density, and enlarged from half size
+        let grey = &crate::inks::GREY16;
+        let kindle = |w, h| draw(w, h, &grey.look(), "Work", &slots[..4], "Battery 80 %", 1_798_000_100, chrono_tz::Europe::Berlin);
+        let shown = |img: &RgbImage| { let idx = grey.quantize(img, grey.pure, false); RgbImage::from_fn(idx.width(), idx.height(), |x, y| Rgb(grey.pure[idx.get_pixel(x, y)[0] as usize])) };
+        shown(&kindle(1072, 1448)).save(dir.join("kindle-hd-unscaled.png")).unwrap();
+        shown(&scaled(1072, 1448, 2, kindle)).save(dir.join("kindle-hd.png")).unwrap();
         let mut photo = RgbImage::from_fn(800, 480, |x, y| Rgb([(x / 4) as u8, (y / 2) as u8, 140]));
         strip(&mut photo, &crate::inks::SPECTRA6.look(), &slots[..3], 1_798_000_100);
         photo.save(dir.join("strip.png")).unwrap();

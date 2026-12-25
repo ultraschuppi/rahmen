@@ -255,7 +255,8 @@ fn render_page(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, page: &
     let all: Vec<Tile> = if page.tiles.iter().any(|k| k.starts_with(tiles::BUILT_IN)) { tiles::all(sc) } else { tiles::list(sc.db, false) };
     let slots: Vec<Slot> = page.tiles.iter().map(|k| Slot { key: k, tile: all.iter().find(|t| &t.key == k) }).collect();
     if page.kind == "board" {
-        let img = board::draw(panel.w(), panel.h(), &panel.panel.inks.look(), &page.title, &slots, &battery_line(sc.db, device_id), t, sc.tz);
+        let footer = battery_line(sc.db, device_id);
+        let img = board::scaled(panel.w(), panel.h(), panel.panel.scale, |w, h| board::draw(w, h, &panel.panel.inks.look(), &page.title, &slots, &footer, t, sc.tz));
         let bytes = panel.pack(&panel.panel.inks.quantize(&img, panel.panel.inks.pure, false));
         return Ok(Some(Frame { key: format!("b{}-{}", board::VERSION, sha(&bytes)), bytes }));
     }
@@ -268,8 +269,13 @@ fn render_page(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, page: &
     // photo above, strip below: the strip is drawn on its own and laid over the dithered photo
     let (w, h) = (panel.w(), panel.h());
     let inks = panel.panel.inks;
-    let mut band = RgbImage::from_pixel(w, h, image::Rgb(inks.pure[1]));
-    let strip_h = board::strip(&mut band, &inks.look(), &slots, t);
+    let s = panel.panel.scale.max(1);
+    let mut strip_h = 0;
+    let band = board::scaled(w, h, s, |w, h| {
+        let mut band = RgbImage::from_pixel(w, h, image::Rgb(inks.pure[1]));
+        strip_h = board::strip(&mut band, &inks.look(), &slots, t) * s;
+        band
+    });
     let band = inks.quantize(&band, inks.pure, false);
     let key = format!("{}-{}-s{}-{}", sc.render_key(&photo), panel.key(), board::VERSION, sha(band.as_raw()));
     let file = paths.renders.join(format!("{key}.bin"));
@@ -346,7 +352,7 @@ pub fn preview(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, page: O
 
 /// One tile alone on a board, to see how it will look.
 pub fn tile_preview(sc: &Sched, panel: &Hung, tile: &Tile) -> Result<Vec<u8>> {
-    let img = board::draw(panel.w(), panel.h(), &panel.panel.inks.look(), "", &[Slot { key: &tile.key, tile: Some(tile) }], "", now(), sc.tz);
+    let img = board::scaled(panel.w(), panel.h(), panel.panel.scale, |w, h| board::draw(w, h, &panel.panel.inks.look(), "", &[Slot { key: &tile.key, tile: Some(tile) }], "", now(), sc.tz));
     let bytes = panel.pack(&panel.panel.inks.quantize(&img, panel.panel.inks.pure, false));
     simulated(sc, panel, &Frame { key: String::new(), bytes })
 }
