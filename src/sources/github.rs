@@ -51,8 +51,21 @@ pub fn tidy_repo(r: &str) -> String {
     r.trim_end_matches('/').trim_end_matches(".git").to_string()
 }
 
-fn get(path: &str, token: &str, what: &str) -> Result<Value> {
-    let mut resp = super::agent()
+/// One agent for a whole fetch (one connection for all its requests). It follows no redirect:
+/// a renamed repository answers 301, and the request sent on would go without the token.
+fn agent() -> ureq::Agent {
+    ureq::config::Config::builder()
+        .timeout_global(Some(std::time::Duration::from_secs(25)))
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .max_redirects_will_error(false)
+        .user_agent(concat!("rahmen/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .new_agent()
+}
+
+fn get(agent: &ureq::Agent, path: &str, token: &str, what: &str) -> Result<Value> {
+    let mut resp = agent
         .get(&format!("{API}{path}"))
         .header("Authorization", &format!("Bearer {}", token.trim()))
         .header("Accept", "application/vnd.github+json")
@@ -65,14 +78,15 @@ fn get(path: &str, token: &str, what: &str) -> Result<Value> {
         401 => bail!(tr!("GitHub does not accept the token (expired or mistyped?)", "GitHub nimmt den Token nicht an (abgelaufen oder vertippt?)")),
         403 | 429 if limited => bail!(tr!("GitHub's request limit is used up for this hour", "GitHubs Anfragelimit für diese Stunde ist aufgebraucht")),
         // a private repository the token may not read answers like one that does not exist
-        403 | 404 | 301 => bail!(tr!("{what}: not found, or the token may not read it", "{what}: nicht gefunden, oder der Token darf es nicht lesen")),
+        301 | 302 | 307 | 308 => bail!(tr!("{what}: renamed or moved, please enter its new name", "{what}: umbenannt oder umgezogen, bitte den neuen Namen eintragen")),
+        403 | 404 => bail!(tr!("{what}: not found, or the token may not read it", "{what}: nicht gefunden, oder der Token darf es nicht lesen")),
         _ => bail!(tr!("HTTP {status} from GitHub for {what}", "HTTP {status} von GitHub für {what}")),
     }
 }
 
 /// The repositories the token's user owns, without archived ones.
-fn own_repos(token: &str) -> Result<Vec<String>> {
-    let v = get(&format!("/user/repos?affiliation=owner&sort=pushed&per_page={MAX_REPOS}"), token, "GitHub")?;
+fn own_repos(agent: &ureq::Agent, token: &str) -> Result<Vec<String>> {
+    let v = get(agent, &format!("/user/repos?affiliation=owner&sort=pushed&per_page={MAX_REPOS}"), token, "GitHub")?;
     let list = v.as_array().ok_or_else(|| anyhow!(tr!("unexpected answer from GitHub", "unerwartete Antwort von GitHub")))?;
     Ok(list.iter().filter(|r| r["archived"] != true).filter_map(|r| r["full_name"].as_str()).filter(|n| valid_repo(n)).map(str::to_string).collect())
 }
@@ -99,7 +113,8 @@ fn count(events: &[Value], since: &str, a: &mut Activity) -> bool {
 /// are left out.
 pub fn fetch(g: &Github, now: i64) -> Result<Vec<Activity>> {
     let since = chrono::DateTime::from_timestamp(now - HOURS * 3600, 0).unwrap_or_default().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-    let repos = if g.repos.is_empty() { own_repos(&g.token)? } else { g.repos.clone() };
+    let agent = agent();
+    let repos = if g.repos.is_empty() { own_repos(&agent, &g.token)? } else { g.repos.clone() };
     let mut out = vec![];
     for repo in repos {
         if !valid_repo(&repo) {
@@ -107,7 +122,7 @@ pub fn fetch(g: &Github, now: i64) -> Result<Vec<Activity>> {
         }
         let mut a = Activity { repo: repo.clone(), ..Default::default() };
         for page in 1..=PAGES {
-            let v = get(&format!("/repos/{repo}/events?per_page=100&page={page}"), &g.token, &repo)?;
+            let v = get(&agent, &format!("/repos/{repo}/events?per_page=100&page={page}"), &g.token, &repo)?;
             let events = v.as_array().map(Vec::as_slice).unwrap_or_default();
             if !count(events, &since, &mut a) || events.len() < 100 {
                 break;

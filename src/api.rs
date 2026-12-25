@@ -662,8 +662,9 @@ pub(crate) fn save_settings(st: &Shared, mut s: Settings) -> Result<(), ApiError
     s.info.unmask(&known);
     let g = &mut s.info.github;
     g.token = g.token.trim().to_string();
-    g.repos = g.repos.iter().map(|r| sources::github::tidy_repo(r)).filter(|r| !r.is_empty()).collect();
-    g.repos.dedup();
+    // each once: GitHub does not tell upper from lower case in names
+    let mut seen = std::collections::HashSet::new();
+    g.repos = g.repos.iter().map(|r| sources::github::tidy_repo(r)).filter(|r| !r.is_empty() && seen.insert(r.to_lowercase())).collect();
     if let Some(r) = g.repos.iter().find(|r| !sources::github::valid_repo(r)) {
         return Err(bad(&tr!("“{r}”: a repository is written owner/name.", "„{r}“: Ein Repository schreibt sich owner/name.")));
     }
