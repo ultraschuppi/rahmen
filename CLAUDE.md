@@ -38,6 +38,9 @@ which is not in Git.
   and year; Germany falls back to the built-in table offline. `info.school_holidays` adds a countdown.
 - Holidays: `info.trips` (name, dates, place, ski resorts, `weekend`); countdown, weather and snow
   at the destination from 14 days before (`TRIP_DETAIL_DAYS`).
+- GitHub (`src/sources/github.rs`): issues, pull requests and comments of the last 24 hours from
+  each repository's events, hourly; shown only as the tile `rahmen.github`. The token is kept like
+  a password (masked, never through `settings_get`/`settings_set`) and only sent to api.github.com.
 - Ski resorts: bergfex snow reports, found by name from the country index (cached daily). bergfex
   sits behind Cloudflare: curl gets 403, the server's ureq/rustls client gets the page.
 

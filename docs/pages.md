@@ -14,8 +14,8 @@ else. Under **Settings › Frame › Pages and schedule** you switch it to *Its 
   text. States are `ok`, `warning`, `problem` and `busy` (something running); on black and white
   they are an empty, a hatched, a full and a half-filled box.
 
-The server brings three tiles of its own from the Info tab (`rahmen.weather`, `rahmen.today`,
-`rahmen.tomorrow`). All others you fill yourself under **Info › Tiles**, or let a script or an
+The server brings tiles of its own from the Info tab (`rahmen.weather`, `rahmen.today`,
+`rahmen.tomorrow`, and `rahmen.github` once GitHub is set up there). All others you fill yourself under **Info › Tiles**, or let a script or an
 assistant fill them.
 
 ## On mains power

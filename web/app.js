@@ -1282,6 +1282,7 @@ routes.infos = async (arg) => {
   const ski = (info.ski || []).length ? info.ski.map((r) => r.name.split(' - ')[0]).join(', ') : t('None, vacations have their own', 'Keins, die Urlaube haben eigene');
   const cals = info.calendars.filter((c) => c.url);
   const kids = info.untis.kids.filter((k) => k.user);
+  const gh = info.github || { token: '', repos: [] };
   const isSki = (x) => x.key.startsWith('ski-');
   const upright = (data.frame_mount || '').startsWith('portrait');
   const preview = (when) => `/info-preview?layout=${upright ? 'strip' : 'quarter'}&when=${when}&t=${Date.now()}`;
@@ -1300,6 +1301,7 @@ routes.infos = async (arg) => {
       ${hubRow('#/infos/ski', t('Ski resorts', 'Skigebiete'), errLine(isSki, ski), state((info.ski || []).length > 0, isSki))}
       ${hubRow('#/infos/kalender', t('Calendars and waste collection', 'Kalender und Abfuhr'), errLine((x) => x.source === 'calendar', cals.length ? cals.map((c) => c.name).join(', ') : t('No calendar', 'Kein Kalender')), state(cals.length > 0, (x) => x.source === 'calendar'))}
       ${hubRow('#/infos/schule', t('School', 'Schule'), errLine((x) => x.source === 'untis', kids.length ? t(`${kids.map((k) => k.name).join(', ')} · fetched at ${info.untis.fetch_time}`, `${kids.map((k) => k.name).join(', ')} · Abruf ${info.untis.fetch_time}`) : t('No child set up', 'Kein Kind eingerichtet')), state(kids.length > 0, (x) => x.source === 'untis'))}
+      ${hubRow('#/infos/github', 'GitHub', errLine((x) => x.source === 'github', gh.token ? (gh.repos.length ? gh.repos.join(', ') : t('All your repositories', 'Alle eigenen Repositorys')) : t('Not set up', 'Nicht eingerichtet')), state(!!gh.token, (x) => x.source === 'github'))}
       ${hubRow('#/kacheln', t('Tiles', 'Kacheln'), t('Your own information for the pages of a small panel', 'Eigene Informationen für die Seiten eines kleinen Panels'), 'none')}
     </section>`;
   $$('[data-pv]').forEach((b) => b.onclick = () => { $$('[data-pv]').forEach((x) => x.classList.toggle('on', x === b)); $('#pv').src = preview(b.dataset.pv); });
@@ -1484,6 +1486,27 @@ infoPages.ski = () => {
 
 // Kalender und Abfuhr
 let wasteProvider = ''; // the collection service chosen last, kept across redraws
+// GitHub: a token and, if wanted, the repositories
+infoPages.github = () => infoPage({
+  title: 'GitHub', status: (x) => x.source === 'github',
+  intro: t('Counts what went on in your repositories in the last 24 hours: issues, pull requests and comments. Fetched hourly. The result is the tile “GitHub, 24 h” (<code>rahmen.github</code>), which you put on a page of a small panel; the large frame does not show it.', 'Zählt, was in den letzten 24 Stunden in deinen Repositorys los war: Issues, Pull Requests und Kommentare. Abruf stündlich. Das Ergebnis ist die Kachel „GitHub, 24 h“ (<code>rahmen.github</code>), die du auf eine Seite eines kleinen Panels legst; der große Rahmen zeigt sie nicht.'),
+  body: ({ s }) => {
+    const g = s.info.github || (s.info.github = { token: '', repos: [] });
+    return `
+      <section class="card stack">
+        <label class="field">${t('Access token', 'Zugriffstoken')}<input type="password" id="ghtoken" autocomplete="off" value="${esc(g.token)}" placeholder="github_pat_…"></label>
+        <p class="small muted">${t('Create it on GitHub under Settings › Developer settings › Fine-grained tokens: read-only, with “Metadata” for the repositories you want counted. It stays on this server and is only sent to GitHub. Empty the field to switch this off.', 'Auf GitHub unter Settings › Developer settings › Fine-grained tokens anlegen: nur lesend, mit „Metadata“ für die Repositorys, die gezählt werden sollen. Er bleibt auf diesem Server und geht nur an GitHub. Feld leeren schaltet das ab.')}</p>
+        <label class="field">${t('Repositories, one per line', 'Repositorys, eines pro Zeile')}<textarea id="ghrepos" rows="4" placeholder="owner/name">${esc(g.repos.join('\n'))}</textarea></label>
+        <p class="small muted">${t('Leave empty for all repositories of your own (archived ones excepted). Other people’s projects are named here; then only the ones listed count.', 'Leer lassen für alle eigenen Repositorys (außer archivierten). Fremde Projekte trägst du hier ein; dann zählen nur die genannten.')}</p>
+      </section>`;
+  },
+  wire: (ctx) => {
+    const g = ctx.s.info.github;
+    $('#ghtoken').oninput = (e) => { g.token = e.target.value.trim(); ctx.touch(); };
+    $('#ghrepos').oninput = (e) => { g.repos = e.target.value.split(/[\n,]+/).map((x) => x.trim()).filter(Boolean); ctx.touch(); };
+  },
+});
+
 infoPages.kalender = () => infoPage({
   title: t('Calendars and waste collection', 'Kalender und Abfuhr'), status: (x) => x.source === 'calendar',
   intro: t('The grown-ups’ appointments from their calendars. A waste collection calendar is recognized and appears as a line like “Tomorrow: residual waste” in the weather tile, not among the appointments.', 'Die Termine der Erwachsenen aus ihren Kalendern. Ein Abfuhrkalender wird erkannt und steht als Zeile „Morgen: Restmüll“ in der Wetterkachel, nicht unter den Terminen.'),

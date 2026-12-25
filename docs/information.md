@@ -26,6 +26,11 @@ All of it is optional and set up in the web app under **Info**.
 - **School holidays**: optionally a countdown to the next ones (Info › Vacations).
 - **Ski resorts**: search by name (snow reports from bergfex for Austria, Germany, Switzerland,
   South Tyrol, Italy and France).
+- **GitHub**: what went on in your repositories in the last 24 hours (issues, pull requests,
+  comments), as the tile `rahmen.github` for a small panel's page
+  ([Pages and tiles](pages.md)); the large frame does not show it. Enter a read-only token
+  under Info › GitHub (fine-grained, "Metadata: read"), and the repositories if not all of
+  your own.
 
 Public and school holidays come from [OpenHolidays](https://www.openholidaysapi.org) (no key,
 about 35 countries with their regions; Settings › Times). Without a connection, Germany falls
