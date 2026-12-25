@@ -30,6 +30,7 @@ mod sched;
 mod settings;
 mod sources;
 mod samsung;
+mod tailscale;
 mod tiles;
 mod tizen;
 mod tokens;
@@ -215,6 +216,7 @@ pub fn app(state: Shared) -> Router {
         )
         .route("/api/auth/code", post(auth::new_code))
         .route("/api/auth/access", get(auth::access))
+        .route("/api/auth/outside", get(auth::outside))
         .route("/api/auth/passkeys/{id}", axum::routing::delete(auth::passkey_delete))
         .route("/api/auth/password", post(auth::change_password))
         .route_layer(middleware::from_fn_with_state(state.clone(), auth::require));

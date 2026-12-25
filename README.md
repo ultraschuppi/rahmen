@@ -386,6 +386,10 @@ Without this everything works at home, just not from outside and not with Androi
 Tailscale runs **only on the Pi**, with Funnel: the web app is reachable at
 `https://<name>.<tailnet>.ts.net`; phones need no app and no account.
 
+**Settings › Access** walks you through it: it asks Tailscale on the server how far things are
+(installed, signed in, handing the frame on) and shows the one next command, then the passkey.
+It only reads; the commands you run yourself on the server:
+
 ```sh
 curl -fsSL https://tailscale.com/install.sh | sh   # once; then sign in with the link it prints
 sudo tailscale up
@@ -394,7 +398,9 @@ sudo tailscale funnel --https=443 off  # to switch it off again
 ```
 
 (On older systems such as Raspbian 9 the script gives up; take the static package from
-pkgs.tailscale.com instead.)
+pkgs.tailscale.com instead. On a NAS, install Tailscale from its package centre. If rahmen runs
+in a container next to it, it cannot ask Tailscale and the checklist stays at the first step;
+the address works all the same.)
 
 From outside, only passkeys count, the password does not; the frame's routes (`/install`,
 `/renders`, the device API) stay closed from outside.
@@ -485,7 +491,8 @@ nach der Einstellung **Einstellungen › Language / Sprache**.
    aus, bis ihr eine anlegt. Siehe [docs/picture-address.md](docs/picture-address.md), für alte Kindles
    [docs/kindle.md](docs/kindle.md) (ungetestet).
 
-5. Von unterwegs und „Teilen → rahmen“ unter Android: Tailscale Funnel auf dem Pi (siehe oben), zu
+5. Von unterwegs und „Teilen → rahmen“ unter Android: Tailscale Funnel auf dem Pi (siehe oben;
+   **Einstellungen › Zugang** zeigt Schritt für Schritt, was noch fehlt, mit dem Befehl dazu), zu
    Hause unter **Einstellungen › Zugang** einen Code holen, am Handy damit einen Passkey anlegen und
    die Web-App installieren.
    iPhone: **Einstellungen › Zugang › Vom iPhone teilen** und ein Kurzbefehl, siehe

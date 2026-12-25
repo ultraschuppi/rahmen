@@ -702,10 +702,7 @@ pub async fn passkey_login(State(st): State<Shared>, ConnectInfo(addr): ConnectI
 fn remote_host(st: &Shared) -> Option<String> {
     // Tailscale's own answer first: the saved name may belong to the machine the data came
     // from (moved from a PC to a Pi). The saved one only when Tailscale can't be asked.
-    let exes = ["tailscale", r"C:\Program Files\Tailscale\tailscale.exe"];
-    for exe in exes {
-        let Ok(out) = std::process::Command::new(exe).args(["status", "--json"]).output() else { continue };
-        let Ok(v) = serde_json::from_slice::<Value>(&out.stdout) else { continue };
+    if let crate::tailscale::Asked::Json(v) = crate::tailscale::ask(&["status", "--json"]) {
         // installed but switched off: its address would lead nowhere
         if v["BackendState"] != "Running" {
             return None;
@@ -759,6 +756,33 @@ pub async fn access(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<Soc
         .unwrap_or_default();
     let sessions: i64 = c.query_row("SELECT COUNT(*) FROM sessions WHERE via='password'", [], |r| r.get(0)).unwrap_or(0);
     Json(json!({ "lan": o.lan, "passkeys": keys, "password_sessions": sessions, "remote_host": remote })).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct OutsideQuery {
+    check: Option<String>,
+}
+
+/// How far the way from outside is built (Tailscale on this machine, read only), for the
+/// checklist under Settings › Access. With `?check` the address is opened as well.
+pub async fn outside(State(st): State<Shared>, axum::extract::Query(q): axum::extract::Query<OutsideQuery>) -> Response {
+    let check = q.check.is_some();
+    let out = tokio::task::spawn_blocking(move || {
+        let o = crate::tailscale::look(st.port);
+        let reached = o.url.as_deref().filter(|_| check).map(|u| match crate::tailscale::reaches(u) {
+            Ok(()) => json!({ "ok": true }),
+            Err(e) => json!({ "ok": false, "error": e }),
+        });
+        json!({
+            "step": o.step.key(), "host": o.host, "url": o.url, "unsure": o.unsure, "reached": reached,
+            // a name a request once came in under, when Tailscale itself cannot be asked
+            "seen": st.db.get_kv(KV_REMOTE).filter(|h| !h.is_empty()),
+            "os": std::env::consts::OS, "port": st.port,
+        })
+    })
+    .await
+    .unwrap_or(Value::Null);
+    Json(out).into_response()
 }
 
 pub async fn passkey_delete(State(st): State<Shared>, Path(id): Path<i64>) -> Response {
@@ -958,6 +982,9 @@ mod flow {
         let lan = lan.unwrap();
         assert_eq!(t.call(false, "POST", "/api/auth/setup", None, json!({ "password": "anderes123" })).await.0, 409);
         assert_eq!(t.call(false, "GET", "/api/auth/access", Some(&lan), Value::Null).await.0, 200);
+        assert_eq!(t.call(false, "GET", "/api/auth/outside", None, Value::Null).await.0, 401);
+        let (code, _, o) = t.call(false, "GET", "/api/auth/outside", Some(&lan), Value::Null).await;
+        assert!(code == 200 && o["step"].is_string() && o["port"] == 8765, "{o}");
         // wrong password, then the right one
         assert_eq!(t.call(false, "POST", "/api/auth/login", None, json!({ "password": "falsch" })).await.0, 401);
         assert_eq!(t.call(false, "POST", "/api/auth/login", None, json!({ "password": "geheim123" })).await.0, 200);

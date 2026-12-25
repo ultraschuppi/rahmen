@@ -1773,6 +1773,60 @@ routes.anmelden = async (_, params) => {
   }
 };
 
+// The way from outside, as Tailscale on the server reports it: what is done, and the one
+// next step with its command. Read only; the commands are run by a person on the server.
+async function outsideSection(el, check) {
+  const o = await api(`/api/auth/outside${check ? '?check=1' : ''}`);
+  if (!el.isConnected) return;
+  const sudo = o.os === 'linux' ? 'sudo ' : '';
+  const cmd = (c) => `<input type="text" class="cmd" readonly value="${esc(c)}">`;
+  const p = (html) => `<p class="small">${html}</p>`;
+  const link = (u) => `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(u.replace(/^https:\/\//, ''))}</a>`;
+  const order = ['missing', 'daemon', 'login', 'approval', 'stopped', 'closed', 'tailnet', 'open'];
+  const at = order.indexOf(o.step);
+  const funnel = `${sudo}tailscale funnel --bg ${o.port}`;
+  const now = {
+    missing: () => (o.os === 'linux'
+      ? p(t('Tailscale was not found on the server. Run this there (on a NAS, install Tailscale from its package centre instead):', 'Auf dem Server wurde kein Tailscale gefunden. Dort ausführen (auf einem NAS stattdessen Tailscale aus dem Paketzentrum installieren):')) + cmd('curl -fsSL https://tailscale.com/install.sh | sh')
+      : p(t(`Tailscale was not found on the server. Install it there from ${link('https://tailscale.com/download')}.`, `Auf dem Server wurde kein Tailscale gefunden. Dort von ${link('https://tailscale.com/download')} installieren.`)))
+      + (o.seen ? p(t(`The frame was opened as ${esc(o.seen)} before. If Tailscale runs elsewhere (on the NAS itself, next to a container), rahmen cannot ask it and this list stays here; the address may work all the same.`, `Der Rahmen wurde schon einmal als ${esc(o.seen)} geöffnet. Läuft Tailscale woanders (auf dem NAS selbst, neben einem Container), kann rahmen es nicht fragen und diese Liste bleibt hier stehen; die Adresse kann trotzdem gehen.`)) : ''),
+    daemon: () => (o.os === 'linux'
+      ? p(t('Tailscale is installed, but its service does not answer. Start it on the server:', 'Tailscale ist installiert, aber sein Dienst antwortet nicht. Auf dem Server starten:')) + cmd('sudo systemctl enable --now tailscaled')
+      : p(t('Tailscale is installed, but does not answer. Start the Tailscale app on the server.', 'Tailscale ist installiert, antwortet aber nicht. Die Tailscale-App auf dem Server starten.'))),
+    login: () => p(t('Nobody has signed in to Tailscale on the server yet. This prints a link; open it and sign in (the free account is enough):', 'Auf dem Server ist noch niemand bei Tailscale angemeldet. Das hier gibt einen Link aus; öffnen und anmelden (das kostenlose Konto reicht):')) + cmd(`${sudo}tailscale up`),
+    approval: () => p(t(`The server is signed in and waits for approval in your Tailscale account: ${link('https://login.tailscale.com/admin/machines')}.`, `Der Server ist angemeldet und wartet auf die Freigabe in eurem Tailscale-Konto: ${link('https://login.tailscale.com/admin/machines')}.`)),
+    stopped: () => p(t('Tailscale is switched off on the server. Switch it on:', 'Tailscale ist auf dem Server ausgeschaltet. Einschalten:')) + cmd(`${sudo}tailscale up`),
+    closed: () => p(t('Tailscale does not hand the frame on yet. Run this on the server; it stays on after restarts:', 'Tailscale reicht den Rahmen noch nicht weiter. Auf dem Server ausführen; es bleibt nach Neustarts an:')) + cmd(funnel)
+      + p(t('The first time the command prints a link instead, to allow Funnel in your Tailscale account. Follow it, then run the command again.', 'Beim ersten Mal gibt der Befehl stattdessen einen Link aus, um Funnel in eurem Tailscale-Konto zu erlauben. Dem folgen, dann den Befehl noch einmal ausführen.'))
+      + (o.unsure && o.host ? p(t(`rahmen could not ask Tailscale what it hands on. If you have done this already, try ${link('https://' + o.host)}.`, `rahmen konnte Tailscale nicht fragen, was es weiterreicht. Falls das schon erledigt ist: ${link('https://' + o.host)} ausprobieren.`)) : ''),
+  }[o.step];
+  const reached = !o.reached ? '' : o.reached.ok
+    ? `<div class="hint">${t('The address leads to this server. For the way from the internet, open it once on a phone with Wi-Fi switched off.', 'Die Adresse führt zu diesem Server. Für den Weg aus dem Internet einmal auf einem Handy mit ausgeschaltetem WLAN öffnen.')}</div>`
+    : `<div class="warn">${t('The address did not lead to this server', 'Die Adresse hat nicht zu diesem Server geführt')} (${esc(o.reached.error)}).</div>`;
+  const offPort = o.url && (new URL(o.url).port || '443');
+  const there = !o.url ? '' : (o.step === 'open'
+    ? p(t(`Open to the internet at ${link(o.url)}; phones need no Tailscale. Only a passkey gets in.`, `Offen im Internet unter ${link(o.url)}; Handys brauchen kein Tailscale. Hinein kommt nur, wer einen Passkey hat.`))
+      + p(`<span class="muted">${t('To switch it off again:', 'Wieder abschalten:')}</span>`) + cmd(`${sudo}tailscale funnel --https=${offPort} off`)
+    : p(t(`Reachable at ${link(o.url)} for devices that run Tailscale themselves and are in your tailnet. For phones without Tailscale, open it to the internet instead:`, `Erreichbar unter ${link(o.url)} für Geräte, auf denen selbst Tailscale läuft und die in eurem Tailnet sind. Für Handys ohne Tailscale stattdessen ins Internet öffnen:`)) + cmd(funnel))
+    + `<div><button class="btn" id="outcheck">${t('Test the address', 'Adresse testen')}</button></div>${reached}`;
+  // [title, done from this step on, the steps at which it is the next thing to do]
+  const steps = [
+    [t('Tailscale on the server', 'Tailscale auf dem Server'), 1, ['missing']],
+    [t('Signed in and running', 'Angemeldet und eingeschaltet'), 5, ['daemon', 'login', 'approval', 'stopped']],
+    [t('The frame handed on to the outside', 'Der Rahmen nach außen weitergereicht'), 6, ['closed']],
+  ];
+  el.innerHTML = steps.map(([title, from, mine], i) => {
+    const done = at >= from, cur = mine.includes(o.step);
+    return `<div class="step${done ? ' done' : cur ? '' : ' later'}"><span class="stepno">${done ? '✓' : i + 1}</span><div class="grow stack">
+      <b>${title}</b>${i === 1 && done && o.host ? `<span class="small muted">${esc(o.host)}</span>` : ''}${cur ? now() : ''}${i === 2 && done ? there : ''}
+      ${cur ? `<div><button class="btn" id="outagain">${t('Done, check again', 'Erledigt, neu prüfen')}</button></div>` : ''}</div></div>`;
+  }).join('');
+  $$('.cmd', el).forEach((i) => { i.onfocus = () => { i.select(); try { navigator.clipboard.writeText(i.value); toast(t('Copied.', 'Kopiert.')); } catch (_) {} }; });
+  const again = (withCheck) => async (e) => { e.target.disabled = true; try { await outsideSection(el, withCheck); } catch (err) { e.target.disabled = false; fail(err); } };
+  if ($('#outagain', el)) $('#outagain', el).onclick = again(false);
+  if ($('#outcheck', el)) $('#outcheck', el).onclick = again(true);
+}
+
 routes.zugang = async () => {
   const [a, z] = await Promise.all([api('/api/auth'), api('/api/auth/access')]);
   const keys = z.passkeys.map((k) => `<div class="spread" style="padding:8px 0;border-top:1px solid var(--line)">
@@ -1784,8 +1838,12 @@ routes.zugang = async () => {
     <p class="small muted">${t('At home on the Wi-Fi, you sign in with the shared password. That is enough for everything at home.', 'Zu Hause im WLAN meldet ihr euch mit dem gemeinsamen Passwort an. Das reicht für alles im Haus.')}</p>
     <section class="card stack"><b>${t('When away (optional)', 'Von unterwegs (freiwillig)')}</b>
       <p class="small muted">${t('Only if the frame can be reached via Tailscale: then a passkey gets you in from away too, and Android offers “Share → rahmen”. Without Tailscale everything else works just the same.', 'Nur wenn der Rahmen über Tailscale erreichbar ist: dann kommt ihr mit einem Passkey auch von unterwegs hinein, und Android bietet „Teilen → rahmen“ an. Ohne Tailscale funktioniert alles andere genauso.')}</p>
-      ${keys || `<p class="small muted">${t('None set up yet.', 'Noch keiner eingerichtet.')}</p>`}
-      ${a.lan ? `<button class="primary" id="newcode">${t('Set up a device for when away', 'Gerät für unterwegs einrichten')}</button><div id="codebox"></div>` : `<p class="small muted">${t('New passkeys are set up at home on the Wi-Fi.', 'Neue Passkeys richtet ihr zu Hause im WLAN ein.')}</p>`}
+      <div id="outside"><p class="small muted">${t('Asking Tailscale …', 'Frage Tailscale …')}</p></div>
+      <div class="step${z.passkeys.length ? ' done' : ''}"><span class="stepno">${z.passkeys.length ? '✓' : 4}</span><div class="grow stack">
+        <b>${t('A passkey on each device that should get in', 'Ein Passkey auf jedem Gerät, das hinein soll')}</b>
+        ${keys || `<p class="small muted">${t('None set up yet.', 'Noch keiner eingerichtet.')}</p>`}
+        ${a.lan ? `<button class="primary" id="newcode">${t('Set up a device for when away', 'Gerät für unterwegs einrichten')}</button><div id="codebox"></div>` : `<p class="small muted">${t('New passkeys are set up at home on the Wi-Fi.', 'Neue Passkeys richtet ihr zu Hause im WLAN ein.')}</p>`}
+      </div></div>
     </section>
     ${a.lan ? `<section class="card stack"><b>${t('Change password', 'Passwort ändern')}</b>
       <label class="field">${t('Current password', 'Bisheriges Passwort')}<input type="password" id="old" autocomplete="current-password"></label>
@@ -1795,6 +1853,7 @@ routes.zugang = async () => {
     <section class="card stack" id="tokens"></section>
     <button class="btn big" id="logout">${t('Sign out on this device', 'Auf diesem Gerät abmelden')}</button>`;
   tokenSection($('#tokens')).catch(fail);
+  outsideSection($('#outside')).catch(fail);
   $$('[data-del]').forEach((b) => b.onclick = async () => {
     if (!confirm(t('Remove this passkey? That device can then no longer get in from away.', 'Diesen Passkey entfernen? Das Gerät kommt dann von unterwegs nicht mehr hinein.'))) return;
     try { await api(`/api/auth/passkeys/${b.dataset.del}`, { method: 'DELETE' }); toast(t('Removed', 'Entfernt')); route(); } catch (e) { fail(e); }
