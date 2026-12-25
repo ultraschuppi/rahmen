@@ -936,6 +936,31 @@ pub struct PanelBody {
     mount: Option<String>,
 }
 
+/// Gets ready what the web app needs to install a new small panel over USB (`installer.rs`).
+pub async fn installer(State(st): State<Shared>) -> R {
+    let st2 = st.clone();
+    match blocking(move || crate::installer::prepare(&st2.paths)).await? {
+        Ok(ready) => Ok(Json(ready).into_response()),
+        Err(e) => Err(ApiError(StatusCode::BAD_GATEWAY, format!("{e:#}"))),
+    }
+}
+
+/// A file of ESP Web Tools. Its files carry their content in their names, so they may be kept.
+pub async fn installer_tool(State(st): State<Shared>, Path(file): Path<String>) -> R {
+    let bytes = blocking(move || crate::installer::tool(&st.paths, &file)).await?.ok_or_else(not_found)?;
+    Ok(([("content-type", "text/javascript; charset=utf-8"), ("cache-control", "private, max-age=86400")], bytes).into_response())
+}
+
+/// A board's manifest (`<kind>.json`) or its full image (`<kind>-full.bin`).
+pub async fn installer_file(State(st): State<Shared>, Path(file): Path<String>) -> R {
+    if let Some(kind) = file.strip_suffix(".json").map(str::to_owned) {
+        let manifest = blocking(move || crate::installer::manifest(&st.paths, &kind)).await?.ok_or_else(not_found)?;
+        return Ok(([("cache-control", "no-store")], Json(manifest)).into_response());
+    }
+    let bytes = blocking(move || crate::installer::image(&st.paths, &file)).await?.ok_or_else(not_found)?;
+    Ok(([("content-type", "application/octet-stream"), ("cache-control", "no-store")], bytes).into_response())
+}
+
 pub async fn panel_action(State(st): State<Shared>, Path((id, action)): Path<(String, String)>, body: Option<Json<PanelBody>>) -> R {
     let d = st.db.device(&id).ok_or_else(not_found)?;
     match action.as_str() {

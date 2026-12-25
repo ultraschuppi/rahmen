@@ -808,16 +808,23 @@ routes.rahmen = async () => {
   }
   // every connected frame says for itself how it hangs; before one is there, how the first will
   const hasFrame = st.panels.some((p) => !p.model);
+  // a browser lets a page talk to USB only over https or on localhost (Chrome, Edge); elsewhere the installer page does it
+  const canFlash = window.isSecureContext && 'serial' in navigator;
   html += `<section class="card"><h2>${hasFrame ? t('Test pattern', 'Testbild') : t('Orientation', 'Ausrichtung')}</h2>
       ${hasFrame ? '' : `<label class="field">${t('How the frame will hang', 'So wird der Rahmen hängen')}<select id="mount">${data.mounts.map((m) => `<option value="${m.id}" ${m.id === s.display.mount ? 'selected' : ''}>${m.label}</option>`).join('')}</select></label>`}
       <label class="switch"><span>${t('Send test pattern', 'Testbild senden')}<br><span class="small muted">${t('The arrow must point up on the wall.', 'Der Pfeil muss an der Wand nach oben zeigen.')}</span></span><input type="checkbox" id="test" ${s.display.test_pattern ? 'checked' : ''}></label>
       ${s.display.test_pattern ? `<div class="frame ${data.frame_mount.startsWith('portrait') ? 'portrait' : 'landscape'}"><img src="/test-pattern?t=${Date.now()}" alt="${t('Test pattern', 'Testbild')}"></div>` : ''}
     </section>
     <section class="card"><h2>${t('Add a small panel', 'Ein kleines Panel hinzufügen')}</h2>
-      <p class="small muted">${t('A small e-paper panel (so far the Seeed reTerminal E1002) gets its firmware and your Wi-Fi from a web page: plug it into a computer by USB and open the installer in Chrome or Edge. The panel then finds this server by itself and shows up here to connect. Later it updates itself from this server.', 'Ein kleines E-Paper-Panel (bisher das Seeed reTerminal E1002) bekommt seine Firmware und euer WLAN von einer Webseite: per USB an einen Computer stecken und den Installer in Chrome oder Edge öffnen. Das Panel findet diesen Server dann selbst und erscheint hier zum Verbinden. Später aktualisiert es sich von diesem Server.')}</p>
+      <p class="small muted">${canFlash
+        ? t('A small e-paper panel (so far the Seeed reTerminal E1002) gets its firmware and your Wi-Fi right from here: plug it into this computer with a USB cable that carries data and press the button. The panel then finds this server by itself and shows up on this page to connect. Later it updates itself from this server.', 'Ein kleines E-Paper-Panel (bisher das Seeed reTerminal E1002) bekommt seine Firmware und euer WLAN direkt von hier: mit einem USB-Kabel, das Daten überträgt, an diesen Computer stecken und den Knopf drücken. Das Panel findet diesen Server dann selbst und erscheint auf dieser Seite zum Verbinden. Später aktualisiert es sich von diesem Server.')
+        : t('A small e-paper panel (so far the Seeed reTerminal E1002) gets its firmware and your Wi-Fi from a web page: plug it into a computer by USB and open the installer in Chrome or Edge. The panel then finds this server by itself and shows up here to connect. Later it updates itself from this server.', 'Ein kleines E-Paper-Panel (bisher das Seeed reTerminal E1002) bekommt seine Firmware und euer WLAN von einer Webseite: per USB an einen Computer stecken und den Installer in Chrome oder Edge öffnen. Das Panel findet diesen Server dann selbst und erscheint hier zum Verbinden. Später aktualisiert es sich von diesem Server.')}</p>
+      ${canFlash ? `<div id="flashbox"><button id="flash">${t('Set up a panel from here', 'Ein Panel von hier einrichten')}</button></div>` : ''}
       ${st.panel_installer
-        ? `<a class="btn" href="${esc(st.panel_installer)}" target="_blank" rel="noopener">${t('Open the installer', 'Installer öffnen')}</a>`
-        : `<p class="small muted">${t('The installer page cannot be reached right now. A panel that already runs the firmware can be set up with a phone: its screen says how.', 'Die Installer-Seite ist gerade nicht erreichbar. Ein Panel, auf dem die Firmware schon läuft, lässt sich mit dem Handy einrichten: auf seinem Bildschirm steht, wie.')}</p>`}
+        ? (canFlash
+          ? `<p class="small muted">${t('Or use the <a href="' + esc(st.panel_installer) + '" target="_blank" rel="noopener">installer page</a>, which does the same from any computer.', 'Oder die <a href="' + esc(st.panel_installer) + '" target="_blank" rel="noopener">Installer-Seite</a> nehmen, die dasselbe von jedem Computer aus macht.')}</p>`
+          : `<a class="btn" href="${esc(st.panel_installer)}" target="_blank" rel="noopener">${t('Open the installer', 'Installer öffnen')}</a>`)
+        : (canFlash ? '' : `<p class="small muted">${t('The installer page cannot be reached right now. A panel that already runs the firmware can be set up with a phone: its screen says how.', 'Die Installer-Seite ist gerade nicht erreichbar. Ein Panel, auf dem die Firmware schon läuft, lässt sich mit dem Handy einrichten: auf seinem Bildschirm steht, wie.')}</p>`)}
     </section>
     <section class="card"><h2>${t('Add a picture address', 'Eine Bildadresse hinzufügen')}</h2>
       <p class="small muted">${t('For a display without our firmware that can show a picture from a web address: ESPHome, a Pi with an Inky panel, a photo frame firmware with “fetch from URL”. It gets an address on your home network that always returns its current picture, already in the display’s colours. Like a small panel it can show the frame’s photos or pages of its own. Nothing of this is on until you add one; “Remove” turns it off again.', 'Für ein Display ohne unsere Firmware, das ein Bild von einer Webadresse zeigen kann: ESPHome, ein Pi mit Inky-Panel, eine Bilderrahmen-Firmware mit „Bild von URL holen“. Es bekommt eine Adresse im WLAN zu Hause, die immer sein aktuelles Bild liefert, schon in den Farben des Displays. Wie ein kleines Panel zeigt es die Bilder des Rahmens oder eigene Seiten. Nichts davon ist an, bevor ihr eine anlegt; „Entfernen“ schaltet es wieder ab.')}</p>
@@ -843,6 +850,22 @@ routes.rahmen = async () => {
   if ($('#save')) $('#save').onclick = async () => { try { await api('/api/settings', { method: 'PUT', json: s }); toast(t('Saved. The pictures are being redrawn.', 'Gespeichert. Die Bilder werden neu berechnet.')); routes.rahmen(); } catch (e) { fail(e); } };
   $('#test').onchange = async (e) => { s.display.test_pattern = e.target.checked; try { await api('/api/settings', { method: 'PUT', json: s }); } catch (err) { fail(err); } routes.rahmen(); };
   $$('[data-approve]').forEach((b) => b.onclick = async () => { await api(`/api/panels/${b.dataset.approve}/approve`, { method: 'POST' }); toast(t('Connected', 'Verbunden')); routes.rahmen(); });
+  if ($('#flash')) $('#flash').onclick = async (e) => {
+    const b = e.target, label = b.textContent;
+    b.disabled = true; b.textContent = t('Fetching the firmware …', 'Hole die Firmware …');
+    try {
+      // the server fetches ESP Web Tools and the firmware when first asked (installer.rs)
+      const r = await api('/api/installer', { method: 'POST' });
+      await import(r.tools);
+      $('#flashbox').innerHTML = `<div class="stack">${r.boards.map((x) => `<esp-web-install-button manifest="${esc(x.manifest)}">
+          <button slot="activate">${t('Install on', 'Installieren auf')} ${esc(x.name)}</button>
+          <span slot="unsupported" class="warn">${t('This browser cannot talk to devices over USB. Use Chrome or Edge on a computer.', 'Dieser Browser kann nicht per USB mit Geräten sprechen. Bitte Chrome oder Edge an einem Computer nehmen.')}</span>
+          <span slot="not-allowed" class="warn">${t('This page must be opened with https:// for the installation to work.', 'Diese Seite muss mit https:// geöffnet werden, damit die Installation geht.')}</span>
+        </esp-web-install-button>
+        <div class="small muted">${t('Firmware', 'Firmware')} ${esc(x.build)}</div>`).join('')}
+        <div class="small muted">${t('Choose the serial port that appears (often “USB Serial” or “CH340”). After the installation you are asked for your Wi-Fi (2.4 GHz); the password goes over the cable to the panel and nowhere else. Then reload this page: the panel is waiting above to be connected.', 'Den seriellen Anschluss wählen, der erscheint (oft „USB Serial“ oder „CH340“). Nach der Installation werdet ihr nach eurem WLAN gefragt (2,4 GHz); das Passwort geht über das Kabel ans Panel und nirgendwohin sonst. Danach diese Seite neu laden: das Panel wartet oben aufs Verbinden.')}</div></div>`;
+    } catch (err) { fail(err); b.disabled = false; b.textContent = label; }
+  };
   // a picture address's secret is shown once, right after it is made
   const showAddress = (box, r) => {
     // the server's home address; from outside (Tailscale) this page's own address would not work

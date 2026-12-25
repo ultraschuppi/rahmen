@@ -197,7 +197,8 @@ is no certificate and no app to sign.
 
 1. Open the [installer](https://ultraschuppi.github.io/rahmen/) in Chrome or Edge on a
    computer (the web app links to it under **Settings › Frame**), plug the panel in by USB and
-   press **Install**.
+   press **Install**. Where you reach the web app over https, **Settings › Frame** installs
+   by itself, without the detour.
 2. The page then asks for your Wi-Fi. The panel joins it and finds the server on your network
    by itself.
 3. The web app shows “A frame is calling in” → **Connect**. The panel shows a code that leads

@@ -103,6 +103,10 @@ To try the web installer with a local build: copy `installer/index.html`, `out/<
 the pinned version) and serve the folder on `localhost` (browsers allow USB access only there
 or with https).
 
+A rahmen server installs from its own web app as well (**Settings › Frame**), where the browser
+allows it: on `localhost` or over https. A self-built server takes `out/…-full.bin` from its
+data folder as `firmware/<board>-full.bin`.
+
 ## Adding a board
 
 Nobody should flash a driver that never painted a real panel, so a board is added by someone

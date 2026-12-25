@@ -16,6 +16,7 @@ mod db;
 mod device;
 mod discover;
 mod firmware;
+mod installer;
 mod holidays;
 mod library;
 mod net;
@@ -180,6 +181,9 @@ pub fn app(state: Shared) -> Router {
             axum::routing::put(|s, p, b| api::occasion_save(s, Some(p), b)).delete(api::occasion_delete),
         )
         .route("/api/panels/{id}/{action}", post(api::panel_action))
+        .route("/api/installer", post(api::installer))
+        .route("/installer/tools/{file}", get(api::installer_tool))
+        .route("/installer/{file}", get(api::installer_file))
         .route("/api/pairing-code", post(api::pairing_code))
         .route("/api/package", post(api::package_upload))
         .route("/api/frame-app", get(api::frame_app))

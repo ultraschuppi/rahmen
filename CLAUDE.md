@@ -79,7 +79,10 @@ README; protocol changes touch both sides). The panel finds the server by UDP br
 (`src/discover.rs` ↔ `firmware/src/find.rs`; a connected panel only follows a server that
 proves it knows the panel's token, which is why a small panel gets its token only once per
 connecting) and is set up over USB by the web installer
-(`firmware/installer/`, published as GitHub Pages by the release) or over its own Wi-Fi. The
+(`firmware/installer/`, published as GitHub Pages by the release) or over its own Wi-Fi.
+Where the browser allows USB (https or localhost) the web app flashes by itself
+(`src/installer.rs`: ESP Web Tools in the version pinned in `firmware/installer/tools.sh`,
+and `<data>/firmware/<kind>-full.bin`, both fetched when first asked for). The
 server offers `<data>/firmware/<kind>.bin` to panels with an older build (`src/firmware.rs`;
 release servers fetch it from their release). It pairs like
 the frame but uses only `discover` and `frame`: the frame request carries its telemetry as query
