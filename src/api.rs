@@ -172,6 +172,8 @@ pub async fn state(State(st): State<Shared>) -> R {
         let trips = sources::trip_views_in(&st2.db, &sc.s, sc.date_of(t), crate::i18n::lang());
         json!({
             "now": t,
+            // which web app this server has: a page loaded before an update notices and reloads
+            "web": web_build(),
             "current": cur, "next": next,
             "panel": panel, "panels": panels, "pending": pending,
             "panel_installer": crate::firmware::installer_published().then(crate::firmware::installer_url),
@@ -934,6 +936,14 @@ pub async fn occasion_delete(State(st): State<Shared>, Path(id): Path<i64>) -> R
 pub struct PanelBody {
     name: Option<String>,
     mount: Option<String>,
+}
+
+/// A short name for the web app as built into this program (it changes with every change to it).
+fn web_build() -> &'static str {
+    use sha2::{Digest, Sha256};
+    static BUILD: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| Sha256::digest(include_str!("../web/app.js")).iter().take(6).map(|b| format!("{b:02x}")).collect());
+    &BUILD
 }
 
 /// Gets ready what the web app needs to install a new small panel over USB (`installer.rs`).

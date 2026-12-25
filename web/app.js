@@ -38,12 +38,15 @@ function wifiPasswordSwitch(show, hide) {
 }
 // the page that waits for a panel being installed from here (Settings › Frame); a new one replaces it
 let flashWatch = null;
+let webBuild = null, webStale = false;
 async function api(path, opts = {}) {
   const o = { ...opts, headers: { 'x-lang': LANG, ...(opts.headers || {}) } };
   if (o.json !== undefined) { o.body = JSON.stringify(o.json); o.headers['content-type'] = 'application/json'; delete o.json; }
   const r = await fetch(path, o);
   const ct = r.headers.get('content-type') || '';
   const data = ct.includes('json') ? await r.json() : null;
+  // the server was updated while this page stayed open: it is reloaded at the next step (route)
+  if (data && data.web) { if (!webBuild) webBuild = data.web; else if (data.web !== webBuild) webStale = true; }
   if (r.status === 401 && !path.startsWith('/api/auth')) { needLogin(); throw new Error(t('Please sign in.', 'Bitte anmelden.')); }
   if (!r.ok) throw new Error((data && data.error) || t(`Error ${r.status}`, `Fehler ${r.status}`));
   return data;
@@ -171,6 +174,7 @@ document.addEventListener('click', async (e) => {
 });
 
 async function route() {
+  if (webStale) return location.reload();
   const hash = location.hash.replace(/^#\/?/, '') || 'jetzt';
   const [pathPart, query] = hash.split('?');
   const [name, arg] = pathPart.split('/');
@@ -869,6 +873,8 @@ routes.rahmen = async () => {
   $$('[data-approve]').forEach((b) => b.onclick = async () => { await api(`/api/panels/${b.dataset.approve}/approve`, { method: 'POST' }); toast(t('Connected', 'Verbunden')); routes.rahmen(); });
   if ($('#flash')) $('#flash').onclick = async (e) => {
     const b = e.target, label = b.textContent;
+    // not with a page from before an update: its steps may no longer be the server's
+    if (webStale) return location.reload();
     b.disabled = true; b.textContent = t('Fetching the firmware …', 'Hole die Firmware …');
     try {
       // the server fetches ESP Web Tools and the firmware when first asked (installer.rs)
