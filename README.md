@@ -52,6 +52,10 @@ rahmen runs on a Raspberry Pi (or a NAS, or any Linux box) in your home network 
 - lets a small panel show pages of its own: boards of tiles (a number, a list, a status, a
   text) that you, a script or an AI assistant fill. See [Pages and tiles](docs/pages.md).
 
+<img src="docs/img/now.png" width="250" alt="The web app on a phone: what is on the frame now"> <img src="docs/img/schedule.png" width="250" alt="The web app: the pictures of the next days"> <img src="docs/img/pictures.png" width="250" alt="The web app: the picture library">
+
+*The web app, with drawn example pictures.*
+
 Everything is one program file without dependencies. The web app and the picture are in English
 and German: the web app follows your browser, the picture follows the household setting
 (**Settings › Language**).

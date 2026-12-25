@@ -26,6 +26,8 @@ address from outside is not needed.
    Samsung only accepts this sign-in on the computer you start it from, which is why this small
    helper is needed; it ends by itself.
 
+   <img src="img/frame-app.png" width="300" alt="Settings › Frame app: the address for the frame, and the two steps to the certificate">
+
    A certificate you already have from Tizen Studio (author.p12, distributor.p12) can be uploaded
    on the same page instead.
 4. On the frame, in the e-paper app, choose **Custom** as the content source and enter the
@@ -35,8 +37,13 @@ address from outside is not needed.
    instead.
 5. The frame restarts, installs the app and reports. The web app shows “A frame is calling in” →
    **Connect**.
+
+   <img src="img/frame-calling-in.png" width="300" alt="The card “A frame is calling in” with the Connect button">
+
 6. Under **Settings › Frame**, switch on the **test pattern** and check that the arrow on the wall
    points up. If not, change how the frame hangs.
+
+   <img src="img/test-pattern.png" width="300" alt="The test pattern: an arrow that must point up, and the six ink colours">
 
 ## Good to know
 
