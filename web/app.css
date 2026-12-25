@@ -160,4 +160,9 @@ body.locked .tabs { display: none; }
 details.card summary { cursor: pointer; font-weight: 600; }
 details.card[open] summary { margin-bottom: 8px; }
 .cmd { width: 100%; font-family: ui-monospace, monospace; font-size: 12px; }
+.step { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0 2px; border-top: 1px solid var(--line); }
+.step p { margin: 0; }
+.stepno { flex: none; width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--line); display: grid; place-items: center; font-size: 12px; font-weight: 600; }
+.step.done .stepno { background: var(--green); border-color: var(--green); color: #fff; }
+.step.later > div { opacity: .5; }
 h3.small { margin: 12px 0 4px; }
