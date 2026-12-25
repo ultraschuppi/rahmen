@@ -13,8 +13,8 @@ which is not in Git.
 - Two languages, English by default and German: every user-facing text as a pair, `tr!(en, de)` in
   Rust (request language: `x-lang` from the web app, else Accept-Language), `trh!(…)` for picture and
   log (household language `settings.language`, preset by the first browser), `t(en, de)` in
-  `web/app.js`. See `src/i18n.rs`. Never base logic on display texts. README in English with a
-  German quick guide.
+  `web/app.js`. See `src/i18n.rs`. Never base logic on display texts. README and guides in
+  English only; the README stays short, how-tos go into `docs/`.
 - Contributions: forks welcome, pull requests when finished and tested; the maintainer picks freely (`CONTRIBUTING.md`).
 - Untis passwords and calendar secret links are entered only in the web app, never in code or chat.
 

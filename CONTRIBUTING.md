@@ -21,7 +21,7 @@ explanation. That says nothing about your work; your fork keeps it alive either 
 
 - It does one thing, and it already runs on a real frame (or says what was tested and how).
 - It is complete: tests pass (`cargo test --release`, CI runs it), new texts exist in English and
-  German, the README says how to use it if users need to know.
+  German, and the guides in `docs/` say how to use it if users need to know.
 - It stays focused: mass reformatting and drive-by refactorings will be closed.
 - It keeps what works: local use without any cloud account, sign-in rules, no personal data.
 
@@ -52,10 +52,22 @@ cargo test --release
 cargo zigbuild --release --target armv7-unknown-linux-musleabihf   # static build for a Pi
 ```
 
+`tests/panel_compat.js` runs the frame app's real logic against a running server (connect, fetch
+a picture, 304 on the next wake, sleep time):
+
+```sh
+TESSERAE_APP=/path/to/tesserae.em32dx/app node tests/panel_compat.js http://localhost:8765
+```
+
 Example pictures of the info column: `cargo test --release preview_placeholder -- --ignored --nocapture`
 (`RAHMEN_PREVIEW_PHOTO=photo.jpg` for a real photo instead of the gradient; the README pictures are made that way).
 Without a frame: `GET /info-preview?layout=quarter|strip|photo&when=morning|afternoon|evening` renders the
 info picture with the server's real data.
+
+Screenshots in the guides: `python3 tools/screenshots.py` (`py` on Windows; after `cargo build --release`) starts a
+server on an empty data folder, fills it with invented data and writes `docs/img/*.png` with a
+headless Chrome or Edge. Run it again when a page it shows has changed; never put a screenshot of
+a real household into the repository.
 
 ## Conventions
 
@@ -64,6 +76,8 @@ info picture with the server's real data.
   `tr!("Saved", "Gespeichert")` in Rust (language of the request), `trh!(…)` for the picture and the
   log (household language), `t('Save', 'Speichern')` in `web/app.js`. See `src/i18n.rs`. Never base
   logic on display texts.
+- The README and the guides in `docs/` are in English only. The README stays short (what rahmen is,
+  the frames, getting started); how to set up and use something goes into a guide.
 - Bump `info::VERSION` when the drawing of the info picture changes (render cache).
 - New data routes go behind sign-in (the `ui` router in `src/main.rs`); routes for the frame stay
   LAN-only (`auth::lan_only`).

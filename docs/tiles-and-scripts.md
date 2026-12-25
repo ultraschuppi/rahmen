@@ -1,7 +1,7 @@
 # Tiles from scripts and assistants
 
 A small panel with pages of its own shows **tiles**: a number with its course, a list, a status,
-a text (README, “Pages of its own and tiles”). You fill them by hand under **Info › Tiles**, or
+a text ([Pages and tiles](pages.md)). You fill them by hand under **Info › Tiles**, or
 something else pushes them to the server: a cron job on the work laptop, a home automation, an
 AI assistant. This page is for that something else.
 
@@ -17,10 +17,25 @@ a calendar link or a school login, or can change them; none installs or updates 
 pairs a device or manages access. Below `all` a token sees only the
 tiles it made itself, so not your appointments. A prefix such as `work.` keeps it to one area. Tokens also work from outside the house, so a work laptop can report in.
 A token below `all` can also be allowed to **arrange one panel** (Settings › Access, under the
-token): it may then set that panel's pages, schedule and mode, how it hangs and its mains-power
-setting, and it may replace pages you made. Its pages can only be boards of tiles it filled
-itself, so no photos and none of your appointments, and it reaches no other panel. You take
-that away on its own, without revoking the token.
+token): it may then add pages of its own and the times that show them, and set how the panel
+hangs and its mains-power setting. Switching the mode (its own pages, or following the frame)
+stays with you while your own pages are scheduled: a token switches only when nothing of yours
+would show then, otherwise its pages wait until you switch in the web app. Your pages and times stay as they are: it can't change,
+rename, reorder or schedule them, and where one of its times meets one of yours, its page shows.
+Its pages can only be boards of tiles it filled itself, so no photos and none of your
+appointments, and it reaches no other panel. Each of its times holds until the next time in the
+schedule, yours included. Its pages and times count towards the panel's limits of 12 pages and
+24 times, which it shares with yours. If you change one of its pages (what it shows) or one of
+its times in the web app, it becomes yours. In the web app its pages say which token made
+them; you can change or remove them like your own. You take the permission away on its own,
+without revoking the token; the pages it made stay until you remove them.
+
+With `panels_configure`, such a token's `pages` are only its own: sending them replaces the pages
+it made before, and sending none removes them along with its times. A page of its own that one of
+your times names stays until you remove that time. Its `schedule` likewise replaces only the times
+it made, each of which must name one of its pages. `mode` is refused when the switch would show
+a page it didn't make: to its own pages while one of your times is scheduled, or back to following
+the frame unless that shows a board of its own tiles.
 
 ## Pushing a tile
 
@@ -80,7 +95,7 @@ An assistant that speaks **MCP** connects in one of two ways: with a token in th
 then opens its sign-in in your browser and asks how far the assistant may reach (OAuth 2.1 with
 PKCE; dynamic client registration and client metadata documents). What it gets is listed under
 Settings › Access like any token and can be revoked there. Most applications insist on HTTPS for
-this, so use the Tailscale address (README, “From outside”); with a pasted token plain HTTP at home is enough.
+this, so use the Tailscale address ([From outside](from-outside.md)); with a pasted token plain HTTP at home is enough.
 
 ```sh
 claude mcp add --transport http rahmen https://<your-pi>.<tailnet>.ts.net/mcp

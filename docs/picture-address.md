@@ -5,7 +5,11 @@ that can load an image from a web address works: ESPHome, a Raspberry Pi with an
 a photo frame firmware with "fetch from URL", your own script.
 
 It is off until you add one. In the web app go to **Settings › Frame › Add a picture address**,
-choose the display and a name. You get an address like
+choose the display and a name.
+
+<img src="img/add-picture-address.png" width="300" alt="Settings › Frame › Add a picture address: choose the display and a name">
+
+You get an address like
 
     http://raspberrypi.fritz.box:8765/picture/Xy3…32 characters….png
 
@@ -17,7 +21,7 @@ stops working at once. **Remove** turns the address off for good.
 - A PNG in the display's size and native orientation, already dithered to its inks (six colours
   or black and white). A client that maps each colour to its nearest ink paints it exactly.
 - Like a small panel it shows the frame's photos (without the information column), or pages of
-  its own: **Pages and schedule** on its card. **How it hangs** turns the picture for a display
+  its own: **Pages and schedule** on its card ([Pages and tiles](pages.md)). **How it hangs** turns the picture for a display
   that stands upright.
 - `ETag`: send it back as `If-None-Match` and you get `304 Not Modified` while nothing changed.
   That spares the display a refresh.
