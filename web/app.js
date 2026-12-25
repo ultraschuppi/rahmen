@@ -21,6 +21,21 @@ $('nav.tabs').setAttribute('aria-label', t('Sections', 'Bereiche'));
   $$('.tabs a').forEach((a) => { const l = $('.label', a); if (l && tabNames[a.dataset.tab]) l.textContent = tabNames[a.dataset.tab]; });
 }
 
+// ESP Web Tools asks for the Wi-Fi password in a field that hides what is typed and has no
+// way to show it. Its dialog is added to the page when it opens: give the field a switch.
+function wifiPasswordSwitch(show, hide) {
+  if (wifiPasswordSwitch.on) return;
+  wifiPasswordSwitch.on = setInterval(() => {
+    const dialog = document.querySelector('ewt-install-dialog');
+    const field = dialog && dialog.shadowRoot && dialog.shadowRoot.querySelector('ew-filled-text-field[name=password]');
+    if (!field || field.querySelector('[slot=trailing-icon]')) return;
+    const b = document.createElement('button');
+    b.slot = 'trailing-icon'; b.type = 'button'; b.textContent = show;
+    b.style.cssText = 'font:inherit;font-size:13px;background:none;border:0;color:inherit;cursor:pointer;padding:0 12px';
+    b.onclick = () => { const hidden = field.type === 'password'; field.type = hidden ? 'text' : 'password'; b.textContent = hidden ? hide : show; };
+    field.append(b);
+  }, 400);
+}
 // the page that waits for a panel being installed from here (Settings › Frame); a new one replaces it
 let flashWatch = null;
 async function api(path, opts = {}) {
@@ -859,13 +874,14 @@ routes.rahmen = async () => {
       // the server fetches ESP Web Tools and the firmware when first asked (installer.rs)
       const r = await api('/api/installer', { method: 'POST' });
       await import(r.tools);
+      wifiPasswordSwitch(t('Show', 'Zeigen'), t('Hide', 'Verbergen'));
       $('#flashbox').innerHTML = `<div class="stack">${r.boards.map((x) => `<esp-web-install-button manifest="${esc(x.manifest)}">
           <button slot="activate">${t('Install on', 'Installieren auf')} ${esc(x.name)}</button>
           <span slot="unsupported" class="warn">${t('This browser cannot talk to devices over USB. Use Chrome or Edge on a computer, or Chrome on an Android phone.', 'Dieser Browser kann nicht per USB mit Geräten sprechen. Bitte Chrome oder Edge an einem Computer nehmen, oder Chrome auf einem Android-Handy.')}</span>
           <span slot="not-allowed" class="warn">${t('This page must be opened with https:// for the installation to work.', 'Diese Seite muss mit https:// geöffnet werden, damit die Installation geht.')}</span>
         </esp-web-install-button>
         <div class="small muted">${t('Firmware', 'Firmware')} ${esc(x.build)}</div>`).join('')}
-        <div class="small muted">${t('Choose the serial port that appears (often “USB Serial” or “CH340”). After the installation you are asked for your Wi-Fi (2.4 GHz); the password goes over the cable to the panel and nowhere else. The panel then finds this server and is connected by itself; it shows up on this page a moment later. A panel that was connected before asks to be connected again instead. You can close the installer as soon as the Wi-Fi is set.', 'Den seriellen Anschluss wählen, der erscheint (oft „USB Serial“ oder „CH340“). Nach der Installation werdet ihr nach eurem WLAN gefragt (2,4 GHz); das Passwort geht über das Kabel ans Panel und nirgendwohin sonst. Das Panel findet dann diesen Server und wird von selbst verbunden; kurz darauf erscheint es auf dieser Seite. Ein Panel, das schon einmal verbunden war, fragt stattdessen, ob es neu verbunden werden darf. Den Installer könnt ihr schließen, sobald das WLAN eingetragen ist.')}</div></div>`;
+        <div class="small muted">${t('Choose the serial port that appears (often “USB Serial” or “CH340”). After the installation you are asked for your Wi-Fi (2.4 GHz); the password goes over the cable to the panel and nowhere else. The panel then finds this server and is connected by itself; this page then takes you on to it. A panel that was connected before asks to be connected again instead.', 'Den seriellen Anschluss wählen, der erscheint (oft „USB Serial“ oder „CH340“). Nach der Installation werdet ihr nach eurem WLAN gefragt (2,4 GHz); das Passwort geht über das Kabel ans Panel und nirgendwohin sonst. Das Panel findet dann diesen Server und wird von selbst verbunden; diese Seite bringt euch dann zu ihm. Ein Panel, das schon einmal verbunden war, fragt stattdessen, ob es neu verbunden werden darf.')}</div></div>`;
       // Pressing "Install" tells the server that a panel is coming: it connects that one by
       // itself. This page follows along and shows it once it is there.
       $$('#flashbox [slot=activate]').forEach((x) => x.addEventListener('click', async () => {
@@ -875,11 +891,21 @@ routes.rahmen = async () => {
         const asking = (x) => x.pending.map((d) => `${d.device_id} ${d.asks_again || ''}`).join();
         const waiting = asking(st);
         while (flashWatch === mine && Date.now() < until && location.hash === '#/rahmen') {
-          await new Promise((r) => setTimeout(r, 4000));
+          await new Promise((r) => setTimeout(r, 2500));
           let now; try { now = await api('/api/state'); } catch (_) { continue; }
           if (flashWatch !== mine) return;
           if (location.hash !== '#/rahmen') break;
-          if (now.panels.some((p) => !known.has(p.device.device_id))) { toast(t('The panel is connected.', 'Das Panel ist verbunden.'), 6000); return routes.rahmen(); }
+          const fresh = now.panels.find((p) => !known.has(p.device.device_id));
+          if (fresh) {
+            // The installer's own page (visit device, logs, erase) is no next step here: close
+            // it, which also lets go of the USB port, and go on to the new panel's page.
+            const dialog = document.querySelector('ewt-install-dialog'), inner = dialog && dialog.shadowRoot && dialog.shadowRoot.querySelector('ew-dialog');
+            try { if (inner) inner.close(); } catch (_) {}
+            toast(t('The panel is connected. Here you choose what it shows.', 'Das Panel ist verbunden. Hier legst du fest, was es zeigt.'), 6000);
+            flashWatch = null;
+            location.hash = `#/panel/${fresh.device.device_id}`;
+            return;
+          }
           if (asking(now) !== waiting) { toast(t('The panel is waiting to be connected.', 'Das Panel wartet aufs Verbinden.'), 6000); return routes.rahmen(); }
         }
         // left the page: nothing is expected any more

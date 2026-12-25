@@ -73,6 +73,22 @@
   const set = (de) => { html.classList.toggle('de', de); html.lang = de ? 'de' : 'en'; link.textContent = de ? 'English' : 'Deutsch'; };
   set((navigator.language || '').toLowerCase().startsWith('de'));
   link.onclick = (e) => { e.preventDefault(); set(!html.classList.contains('de')); };
+  // ESP Web Tools asks for the Wi-Fi password in a field that hides what is typed and has no
+  // way to show it. Its dialog is added to the page when it opens: give the field a switch.
+  function wifiPasswordSwitch(show, hide) {
+    if (wifiPasswordSwitch.on) return;
+    wifiPasswordSwitch.on = setInterval(() => {
+      const dialog = document.querySelector('ewt-install-dialog');
+      const field = dialog && dialog.shadowRoot && dialog.shadowRoot.querySelector('ew-filled-text-field[name=password]');
+      if (!field || field.querySelector('[slot=trailing-icon]')) return;
+      const b = document.createElement('button');
+      b.slot = 'trailing-icon'; b.type = 'button'; b.textContent = show;
+      b.style.cssText = 'font:inherit;font-size:13px;background:none;border:0;color:inherit;cursor:pointer;padding:0 12px';
+      b.onclick = () => { const hidden = field.type === 'password'; field.type = hidden ? 'text' : 'password'; b.textContent = hidden ? hide : show; };
+      field.append(b);
+    }, 400);
+  }
+  wifiPasswordSwitch(...(html.classList.contains('de') ? ['Zeigen', 'Verbergen'] : ['Show', 'Hide']));
   document.getElementById('board').onchange = (e) => document.getElementById('install').setAttribute('manifest', e.target.value + '.json');
 </script>
 </html>
