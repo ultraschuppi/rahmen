@@ -945,6 +945,12 @@ pub async fn installer(State(st): State<Shared>) -> R {
     }
 }
 
+/// The person pressed "Install": the panel that reports next is connected by itself.
+pub async fn installer_expect(State(st): State<Shared>) -> R {
+    crate::installer::expect(&st.db)?;
+    Ok(Json(json!({ "seconds": crate::installer::EXPECT_S })).into_response())
+}
+
 /// A file of ESP Web Tools. The version is part of the address, so a browser may keep it.
 pub async fn installer_tool(State(st): State<Shared>, Path((version, file)): Path<(String, String)>) -> R {
     let bytes = blocking(move || crate::installer::tool(&st.paths, &version, &file)).await?.ok_or_else(not_found)?;

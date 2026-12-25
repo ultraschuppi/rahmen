@@ -21,6 +21,8 @@ $('nav.tabs').setAttribute('aria-label', t('Sections', 'Bereiche'));
   $$('.tabs a').forEach((a) => { const l = $('.label', a); if (l && tabNames[a.dataset.tab]) l.textContent = tabNames[a.dataset.tab]; });
 }
 
+// the page that waits for a panel being installed from here (Settings › Frame); a new one replaces it
+let flashWatch = null;
 async function api(path, opts = {}) {
   const o = { ...opts, headers: { 'x-lang': LANG, ...(opts.headers || {}) } };
   if (o.json !== undefined) { o.body = JSON.stringify(o.json); o.headers['content-type'] = 'application/json'; delete o.json; }
@@ -817,7 +819,7 @@ routes.rahmen = async () => {
     </section>
     <section class="card"><h2>${t('Add a small panel', 'Ein kleines Panel hinzufügen')}</h2>
       <p class="small muted">${canFlash
-        ? t('A small e-paper panel (so far the Seeed reTerminal E1002) gets its firmware and your Wi-Fi right from here: plug it into this computer with a USB cable that carries data and press the button. The panel then finds this server by itself and shows up on this page to connect. Later it updates itself from this server.', 'Ein kleines E-Paper-Panel (bisher das Seeed reTerminal E1002) bekommt seine Firmware und euer WLAN direkt von hier: mit einem USB-Kabel, das Daten überträgt, an diesen Computer stecken und den Knopf drücken. Das Panel findet diesen Server dann selbst und erscheint auf dieser Seite zum Verbinden. Später aktualisiert es sich von diesem Server.')
+        ? t('A small e-paper panel (so far the Seeed reTerminal E1002) gets its firmware and your Wi-Fi right from here: plug it into this computer or Android phone with a USB cable that carries data and press the button. The panel then finds this server by itself and shows up on this page to connect. Later it updates itself from this server.', 'Ein kleines E-Paper-Panel (bisher das Seeed reTerminal E1002) bekommt seine Firmware und euer WLAN direkt von hier: mit einem USB-Kabel, das Daten überträgt, an diesen Computer oder dieses Android-Handy stecken und den Knopf drücken. Das Panel findet diesen Server dann selbst und erscheint auf dieser Seite zum Verbinden. Später aktualisiert es sich von diesem Server.')
         : t('A small e-paper panel (so far the Seeed reTerminal E1002) gets its firmware and your Wi-Fi from a web page: plug it into a computer by USB and open the installer in Chrome or Edge. The panel then finds this server by itself and shows up here to connect. Later it updates itself from this server.', 'Ein kleines E-Paper-Panel (bisher das Seeed reTerminal E1002) bekommt seine Firmware und euer WLAN von einer Webseite: per USB an einen Computer stecken und den Installer in Chrome oder Edge öffnen. Das Panel findet diesen Server dann selbst und erscheint hier zum Verbinden. Später aktualisiert es sich von diesem Server.')}</p>
       ${canFlash ? `<div id="flashbox"><button id="flash">${t('Set up a panel from here', 'Ein Panel von hier einrichten')}</button></div>` : ''}
       ${st.panel_installer
@@ -863,7 +865,19 @@ routes.rahmen = async () => {
           <span slot="not-allowed" class="warn">${t('This page must be opened with https:// for the installation to work.', 'Diese Seite muss mit https:// geöffnet werden, damit die Installation geht.')}</span>
         </esp-web-install-button>
         <div class="small muted">${t('Firmware', 'Firmware')} ${esc(x.build)}</div>`).join('')}
-        <div class="small muted">${t('Choose the serial port that appears (often “USB Serial” or “CH340”). After the installation you are asked for your Wi-Fi (2.4 GHz); the password goes over the cable to the panel and nowhere else. Then reload this page: the panel is waiting above to be connected.', 'Den seriellen Anschluss wählen, der erscheint (oft „USB Serial“ oder „CH340“). Nach der Installation werdet ihr nach eurem WLAN gefragt (2,4 GHz); das Passwort geht über das Kabel ans Panel und nirgendwohin sonst. Danach diese Seite neu laden: das Panel wartet oben aufs Verbinden.')}</div></div>`;
+        <div class="small muted">${t('Choose the serial port that appears (often “USB Serial” or “CH340”). After the installation you are asked for your Wi-Fi (2.4 GHz); the password goes over the cable to the panel and nowhere else. The panel then finds this server and is connected by itself; it shows up on this page a moment later. You can close the installer as soon as the Wi-Fi is set.', 'Den seriellen Anschluss wählen, der erscheint (oft „USB Serial“ oder „CH340“). Nach der Installation werdet ihr nach eurem WLAN gefragt (2,4 GHz); das Passwort geht über das Kabel ans Panel und nirgendwohin sonst. Das Panel findet dann diesen Server und wird von selbst verbunden; kurz darauf erscheint es auf dieser Seite. Den Installer könnt ihr schließen, sobald das WLAN eingetragen ist.')}</div></div>`;
+      // Pressing "Install" tells the server that a panel is coming: it connects that one by
+      // itself. This page follows along and shows it once it is there.
+      $$('#flashbox [slot=activate]').forEach((x) => x.addEventListener('click', async () => {
+        try { await api('/api/installer/expect', { method: 'POST' }); } catch (_) { return; }
+        const known = new Set(st.panels.map((p) => p.device.device_id)), mine = flashWatch = {}, until = Date.now() + 15 * 60 * 1000;
+        while (flashWatch === mine && Date.now() < until && location.hash === '#/rahmen') {
+          await new Promise((r) => setTimeout(r, 4000));
+          let now; try { now = await api('/api/state'); } catch (_) { continue; }
+          if (flashWatch !== mine || location.hash !== '#/rahmen') return;
+          if (now.panels.some((p) => !known.has(p.device.device_id))) { toast(t('The panel is connected.', 'Das Panel ist verbunden.'), 6000); return routes.rahmen(); }
+        }
+      }));
     } catch (err) { fail(err); b.disabled = false; b.textContent = label; }
   };
   // a picture address's secret is shown once, right after it is made

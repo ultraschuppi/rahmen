@@ -37,6 +37,23 @@ const MAX_FULL: u64 = 8 * 1024 * 1024;
 /// The file of ESP Web Tools a page loads; it loads the others itself.
 const ENTRY: &str = "install-button.js";
 
+/// kv: until when (Unix time) the panel somebody is installing from the web app is expected.
+const KV_EXPECTS: &str = "installer.expects";
+/// Flashing takes two minutes, typing the Wi-Fi password as long as it takes.
+pub const EXPECT_S: i64 = 15 * 60;
+
+/// Somebody signed in pressed "Install" in the web app: the next new panel that reports within
+/// `EXPECT_S` is theirs and is connected without asking again.
+pub fn expect(db: &crate::db::Db) -> Result<()> {
+    db.set_kv(KV_EXPECTS, &(crate::db::now() + EXPECT_S).to_string())
+}
+
+/// Whether a panel is expected right now. Asking uses it up: one press connects one panel.
+pub fn expected(db: &crate::db::Db) -> bool {
+    let used = db.conn().execute("DELETE FROM settings WHERE key=? AND CAST(value AS INTEGER) > ?", rusqlite::params![KV_EXPECTS, crate::db::now()]);
+    used == Ok(1)
+}
+
 /// Version and checksum (sha512, base64) of ESP Web Tools, as `tools.sh` has them.
 fn pin() -> Option<(&'static str, &'static str)> {
     let line = |key: &str| PIN.lines().find_map(|l| l.strip_prefix(key)).map(str::trim).filter(|v| !v.is_empty());
