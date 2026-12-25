@@ -8,7 +8,7 @@
 
 use anyhow::Result;
 use chrono::{Duration, NaiveDate, TimeZone};
-use rusqlite::{params, OptionalExtension, Row};
+use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -32,7 +32,12 @@ CREATE TABLE IF NOT EXISTS tiles (
 /// Values a number tile keeps for its little chart.
 const HISTORY: usize = 40;
 /// What a list shows at most, and how long any text may be.
-pub const MAX_LINES: usize = 8;
+pub const MAX_LINES: usize = 16;
+/// Cells a line of a list may carry, and how long a cell's value may be.
+pub const MAX_CELLS: usize = 3;
+pub const MAX_VALUE: usize = 8;
+/// How long a summary may be: a tile's one line in the strip under a photo.
+pub const MAX_SUMMARY: usize = 60;
 pub const MAX_TEXT: usize = 160;
 /// Deleted tiles stay in the trash this long.
 const TRASH_DAYS: i64 = 30;
@@ -54,6 +59,91 @@ pub enum State {
     Ok,
     Warning,
     Problem,
+    /// Something is running (a build, an agent at work): neither good nor bad yet.
+    Busy,
+}
+
+/// A state as a sender writes it: one of the states, or `none` for no mark.
+#[derive(Clone, Copy, PartialEq, Debug, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Mark {
+    Ok,
+    Warning,
+    Problem,
+    Busy,
+    None,
+}
+
+impl Mark {
+    pub fn state(self) -> Option<State> {
+        match self {
+            Mark::Ok => Some(State::Ok),
+            Mark::Warning => Some(State::Warning),
+            Mark::Problem => Some(State::Problem),
+            Mark::Busy => Some(State::Busy),
+            Mark::None => None,
+        }
+    }
+}
+
+/// One line of a list: plain text, or a record with cells, indent or as a heading (#51).
+/// A record that has none of these is stored as plain text, so old lists stay as they were.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Line {
+    Plain(String),
+    Row(Row),
+}
+
+#[derive(Clone, Default, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Row {
+    #[serde(default)]
+    pub text: String,
+    /// Up to three, set as columns on the right; the same position is the same column.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cells: Vec<Cell>,
+    /// 0 to 2 steps in, e.g. a pull request stacked on another.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub indent: u8,
+    /// A sub-heading: bold, without cells.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub head: bool,
+}
+
+#[derive(Clone, Default, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Cell {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<State>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub value: String,
+}
+
+fn is_zero(n: &u8) -> bool {
+    *n == 0
+}
+
+impl Line {
+    pub fn text(&self) -> &str {
+        match self {
+            Line::Plain(t) => t,
+            Line::Row(r) => &r.text,
+        }
+    }
+    pub fn head(&self) -> bool {
+        matches!(self, Line::Row(r) if r.head)
+    }
+}
+
+impl From<String> for Line {
+    fn from(s: String) -> Line {
+        Line::Plain(s)
+    }
+}
+
+impl From<&str> for Line {
+    fn from(s: &str) -> Line {
+        Line::Plain(s.to_string())
+    }
 }
 
 /// What a tile shows, by kind.
@@ -69,9 +159,12 @@ pub enum Body {
         /// Oldest first, ending with `value`.
         #[serde(default)]
         history: Vec<f64>,
+        /// A mark by the value, e.g. a count of things waiting that is a problem (#51).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state: Option<State>,
     },
     List {
-        lines: Vec<String>,
+        lines: Vec<Line>,
     },
     Status {
         state: State,
@@ -100,6 +193,9 @@ pub struct Tile {
     pub label: String,
     #[serde(flatten)]
     pub body: Body,
+    /// What the tile says in one line, in a strip under a photo; empty = rahmen decides.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub summary: String,
     /// Unix time of the last delivery, and of the last one that changed what the tile shows.
     pub updated: i64,
     pub changed: i64,
@@ -121,12 +217,14 @@ impl Tile {
         self.key.starts_with(BUILT_IN)
     }
 
-    fn from_row(r: &Row) -> rusqlite::Result<Tile> {
+    fn from_row(r: &rusqlite::Row) -> rusqlite::Result<Tile> {
         let body: String = r.get("body")?;
+        let stored = serde_json::from_str(&body).unwrap_or(Stored { body: Body::Text { text: String::new() }, summary: String::new() });
         Ok(Tile {
             key: r.get("key")?,
             label: r.get("label")?,
-            body: serde_json::from_str(&body).unwrap_or(Body::Text { text: String::new() }),
+            body: stored.body,
+            summary: stored.summary,
             updated: r.get("updated")?,
             changed: r.get("changed")?,
             valid_minutes: r.get("valid_minutes")?,
@@ -135,6 +233,16 @@ impl Tile {
             day: r.get("day")?,
         })
     }
+}
+
+/// The `body` column: the content and, when a sender gave one, its summary. Without a summary
+/// it is exactly the body as it was stored before #51.
+#[derive(Serialize, Deserialize)]
+struct Stored {
+    #[serde(flatten)]
+    body: Body,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    summary: String,
 }
 
 /// What a sender gives for a tile. Flat on purpose: one small JSON object for every kind.
@@ -149,10 +257,12 @@ pub struct Input {
     pub unit: Option<String>,
     pub good: Option<Good>,
     pub history: Option<Vec<f64>>,
-    // list
-    pub lines: Option<Vec<String>>,
-    // status
-    pub state: Option<State>,
+    // list: strings, or records {text, state, value, cells, indent, head}
+    pub lines: Option<Vec<Value>>,
+    // status, and optional on a number
+    pub state: Option<Mark>,
+    /// One line for a strip under a photo; sticks, "" clears it.
+    pub summary: Option<String>,
     // status and text
     pub text: Option<String>,
     /// After this many minutes without a new delivery the tile shows its age. 0 = never.
@@ -166,6 +276,7 @@ pub fn kinds() -> Value {
         "common": {
             "kind": "needed when the tile is new",
             "label": "the tile's title; sticks once given",
+            "summary": format!("optional, up to {MAX_SUMMARY} characters: what the tile says in one line in a strip under a photo; sticks, \"\" clears it"),
             "valid_minutes": "after this long without a delivery the tile shows its age; 0 = never",
         },
         "kinds": {
@@ -174,9 +285,17 @@ pub fn kinds() -> Value {
                 "unit": "short, e.g. 'h' or '%'; sticks",
                 "good": "up | down | none: which direction is good news; colours the change; sticks",
                 "history": "recent values, oldest first, ending with the current one; without it the server keeps one value per day itself",
+                "state": "optional: ok | warning | problem | busy, a mark by the value; sticks, none clears it",
             },
-            "list": { "lines": format!("up to {MAX_LINES} short lines") },
-            "status": { "state": "ok | warning | problem", "text": "one line saying what is the matter" },
+            "list": {
+                "lines": format!("up to {MAX_LINES} short lines, shown as far as they fit; each a text, or an object {{text, state, value}} or {{text, cells, indent, head}}"),
+                "line.state": "ok | warning | problem | busy | none: a mark at the right",
+                "line.value": format!("up to {MAX_VALUE} characters at the right, e.g. '3/5' or '12 min'"),
+                "line.cells": format!("up to {MAX_CELLS} of {{state, value}}, set as columns; cells that do not fit go from the right. Either cells or state/value"),
+                "line.indent": "0 to 2 steps in",
+                "line.head": "true: a sub-heading, bold, without cells",
+            },
+            "status": { "state": "ok | warning | problem | busy", "text": "one line saying what is the matter" },
             "text": { "text": format!("up to {MAX_TEXT} characters") },
         },
         "notes": [
@@ -201,9 +320,9 @@ fn merge(old: Option<&Tile>, i: &Input, today: &str) -> Result<Body, String> {
     let old = old.map(|t| (&t.body, t.day.as_str())).filter(|(b, _)| b.kind() == kind);
     match kind {
         "number" => {
-            let (o_unit, o_good, o_hist, o_day) = match old {
-                Some((Body::Number { unit, good, history, .. }, day)) => (unit.clone(), *good, history.clone(), day),
-                _ => (String::new(), Good::None, vec![], ""),
+            let (o_unit, o_good, o_hist, o_day, o_state) = match old {
+                Some((Body::Number { unit, good, history, state, .. }, day)) => (unit.clone(), *good, history.clone(), day, *state),
+                _ => (String::new(), Good::None, vec![], "", None),
             };
             let value = i.value.or_else(|| i.history.as_ref().and_then(|h| h.last().copied())).ok_or_else(|| tr!("A number needs a value.", "Eine Zahl braucht einen Wert."))?;
             if !value.is_finite() || i.history.iter().flatten().any(|v| !v.is_finite()) {
@@ -228,23 +347,88 @@ fn merge(old: Option<&Tile>, i: &Input, today: &str) -> Result<Body, String> {
                 }
             };
             history.drain(..history.len().saturating_sub(HISTORY));
-            Ok(Body::Number { value, unit: i.unit.as_deref().map(|u| short(u, 8)).unwrap_or(o_unit), good: i.good.unwrap_or(o_good), history })
+            // like unit and good the state sticks; "none" takes it away
+            let state = i.state.map_or(o_state, Mark::state);
+            Ok(Body::Number { value, unit: i.unit.as_deref().map(|u| short(u, 8)).unwrap_or(o_unit), good: i.good.unwrap_or(o_good), history, state })
         }
         "list" => {
             let lines = i.lines.as_ref().ok_or_else(|| tr!("A list needs lines.", "Eine Liste braucht Zeilen."))?;
-            Ok(Body::List { lines: lines.iter().map(|l| short(l, MAX_TEXT)).filter(|l| !l.is_empty()).take(MAX_LINES).collect() })
+            let mut out = Vec::new();
+            for (n, l) in lines.iter().enumerate() {
+                if let Some(line) = line(l, n + 1)? {
+                    out.push(line);
+                }
+            }
+            out.truncate(MAX_LINES);
+            Ok(Body::List { lines: out })
         }
         "status" => {
             let o_text = match old {
                 Some((Body::Status { text, .. }, _)) => text.clone(),
                 _ => String::new(),
             };
-            let state = i.state.ok_or_else(|| tr!("A status needs its state: ok, warning or problem.", "Ein Status braucht seinen Zustand: ok, warning oder problem."))?;
+            let state = i.state.and_then(Mark::state).ok_or_else(|| tr!("A status needs its state: ok, warning, problem or busy.", "Ein Status braucht seinen Zustand: ok, warning, problem oder busy."))?;
             Ok(Body::Status { state, text: i.text.as_deref().map(|t| short(t, MAX_TEXT)).unwrap_or(o_text) })
         }
         "text" => Ok(Body::Text { text: short(i.text.as_deref().ok_or_else(|| tr!("A text tile needs its text.", "Eine Textkachel braucht ihren Text."))?, MAX_TEXT) }),
         other => Err(tr!("Unknown kind “{other}”: number, list, status or text.", "Unbekannte Art „{other}“: number, list, status oder text.")),
     }
+}
+
+/// What a sender writes for one line of a list.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RowIn {
+    #[serde(default)]
+    text: String,
+    state: Option<Mark>,
+    value: Option<String>,
+    cells: Option<Vec<CellIn>>,
+    #[serde(default)]
+    indent: u8,
+    #[serde(default)]
+    head: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CellIn {
+    state: Option<Mark>,
+    value: Option<String>,
+}
+
+/// One delivered line of a list; `None` when it says nothing (an empty line is left out).
+fn line(v: &Value, n: usize) -> Result<Option<Line>, String> {
+    let r: RowIn = match v {
+        Value::String(s) => {
+            let text = short(s, MAX_TEXT);
+            return Ok((!text.is_empty()).then_some(Line::Plain(text)));
+        }
+        Value::Object(_) => serde_json::from_value(v.clone()).map_err(|e| tr!("Line {n}: {e}", "Zeile {n}: {e}"))?,
+        _ => return Err(tr!("Line {n}: a text or an object with text, state, value, cells, indent, head.", "Zeile {n}: ein Text oder ein Objekt mit text, state, value, cells, indent, head.")),
+    };
+    let cell = |state: Option<Mark>, value: Option<&str>| Cell { state: state.and_then(Mark::state), value: value.map(|v| short(v, MAX_VALUE)).unwrap_or_default() };
+    let cells: Vec<Cell> = match (&r.cells, r.state.is_some() || r.value.is_some()) {
+        (Some(_), true) => return Err(tr!("Line {n}: either state and value, or cells, not both.", "Zeile {n}: entweder state und value oder cells, nicht beides.")),
+        (Some(c), false) if c.len() > MAX_CELLS => return Err(tr!("Line {n}: at most {MAX_CELLS} cells.", "Zeile {n}: höchstens {MAX_CELLS} Zellen.")),
+        (Some(c), false) => c.iter().map(|c| cell(c.state, c.value.as_deref())).collect(),
+        (None, true) => vec![cell(r.state, r.value.as_deref())],
+        (None, false) => vec![],
+    };
+    // a cell without state and value only keeps its column; at the end of a line it is nothing
+    let mut cells = cells;
+    while cells.last().is_some_and(|c| c.state.is_none() && c.value.is_empty()) {
+        cells.pop();
+    }
+    if r.head && !cells.is_empty() {
+        return Err(tr!("Line {n}: a heading has no cells.", "Zeile {n}: Eine Überschrift hat keine Zellen."));
+    }
+    let text = short(&r.text, MAX_TEXT);
+    if text.is_empty() && cells.is_empty() {
+        return Ok(None);
+    }
+    let row = Row { text, cells, indent: r.indent.min(2), head: r.head };
+    Ok(Some(if row.cells.is_empty() && row.indent == 0 && !row.head { Line::Plain(row.text) } else { Line::Row(row) }))
 }
 
 /// A tile as a delivery would make it, without storing it: for previews.
@@ -253,7 +437,9 @@ pub fn draft(old: Option<&Tile>, key: &str, input: &Input, tz: chrono_tz::Tz) ->
     let today = tz.timestamp_opt(t, 0).single().map(|d| d.date_naive().to_string()).unwrap_or_default();
     let body = merge(old, input, &today)?;
     let label = input.label.as_deref().map(|l| short(l, 60)).filter(|l| !l.is_empty()).or(old.map(|o| o.label.clone())).unwrap_or_else(|| key.to_string());
-    Ok(own(key, label, body, t))
+    let mut tile = own(key, label, body, t);
+    tile.summary = summary(old, input);
+    Ok(tile)
 }
 
 pub fn get(db: &Db, key: &str) -> Option<Tile> {
@@ -292,10 +478,11 @@ pub fn set(db: &Db, key: &str, input: &Input, owner: Option<&str>, tz: chrono_tz
         Some(m) => Some(m.min(60 * 24 * 365)),
         None => old.as_ref().and_then(|o| o.valid_minutes),
     };
-    let same = old.as_ref().is_some_and(|o| o.body == body && o.label == label);
+    let summary = summary(old.as_ref(), input);
+    let same = old.as_ref().is_some_and(|o| o.body == body && o.label == label && o.summary == summary);
     let changed = old.as_ref().filter(|_| same).map_or(t, |o| o.changed);
     let owner = old.as_ref().map(|o| o.owner.clone()).unwrap_or(owner.map(str::to_string));
-    let text = serde_json::to_string(&body).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string(&Stored { body, summary }).map_err(|e| e.to_string())?;
     db.conn()
         .execute(
             "INSERT INTO tiles(key, label, body, day, updated, changed, valid_minutes, owner, deleted_at) VALUES(?,?,?,?,?,?,?,?,NULL) \
@@ -305,6 +492,14 @@ pub fn set(db: &Db, key: &str, input: &Input, owner: Option<&str>, tz: chrono_tz
         )
         .map_err(|e| e.to_string())?;
     get(db, key).ok_or_else(|| "tile was not stored".to_string())
+}
+
+/// A summary sticks like the label; an empty one takes it away.
+fn summary(old: Option<&Tile>, input: &Input) -> String {
+    match &input.summary {
+        Some(s) => short(s, MAX_SUMMARY),
+        None => old.map(|o| o.summary.clone()).unwrap_or_default(),
+    }
 }
 
 /// Moves a tile to the trash, or back.
@@ -321,7 +516,7 @@ pub fn purge_trash(db: &Db) {
 // -- the server's own tiles ------------------------------------------------------------
 
 fn own(key: &str, label: String, body: Body, changed: i64) -> Tile {
-    Tile { key: key.into(), label, body, updated: changed, changed, valid_minutes: None, owner: None, deleted_at: None, day: String::new() }
+    Tile { key: key.into(), label, body, summary: String::new(), updated: changed, changed, valid_minutes: None, owner: None, deleted_at: None, day: String::new() }
 }
 
 /// Tiles made from the household's sources, as far as these are set up: the weather and the
@@ -336,8 +531,8 @@ pub fn built_in(sc: &Sched, date: NaiveDate) -> Vec<Tile> {
         let text = if w.line.is_empty() { format!("{}°", w.temp) } else { format!("{}° · {}", w.temp, w.line) };
         out.push(own("rahmen.weather", trh!("Weather", "Wetter"), Body::Text { text }, midnight));
     }
-    let events = |day: &crate::info::DayData| -> Vec<String> {
-        day.events.iter().map(|e| if e.time.is_empty() { e.text.clone() } else { format!("{} {}", e.time, e.text) }).take(MAX_LINES).collect()
+    let events = |day: &crate::info::DayData| -> Vec<Line> {
+        day.events.iter().map(|e| Line::Plain(if e.time.is_empty() { e.text.clone() } else { format!("{} {}", e.time, e.text) })).take(MAX_LINES).collect()
     };
     out.push(own("rahmen.today", trh!("Today", "Heute"), Body::List { lines: events(&d) }, midnight));
     if let Some(next) = d.tomorrow.as_deref() {
@@ -374,7 +569,7 @@ mod tests {
         set(&db, "work.open", &input(json!({"kind": "number", "value": 12, "label": "Open", "unit": "h", "good": "down"})), Some("laptop"), TZ).unwrap();
         let t = set(&db, "work.open", &input(json!({"value": 15})), None, TZ).unwrap();
         assert_eq!((t.label.as_str(), t.owner.as_deref()), ("Open", Some("laptop")));
-        assert_eq!(t.body, Body::Number { value: 15.0, unit: "h".into(), good: Good::Down, history: vec![15.0] });
+        assert_eq!(t.body, Body::Number { value: 15.0, unit: "h".into(), good: Good::Down, history: vec![15.0], state: None });
         // yesterday's value stays when a new day begins
         db.conn().execute("UPDATE tiles SET day='2000-01-01'", []).unwrap();
         let t = set(&db, "work.open", &input(json!({"value": 9})), None, TZ).unwrap();
@@ -411,6 +606,95 @@ mod tests {
         assert_eq!(t.body.kind(), "number");
     }
 
+    /// Tiles stored before #51 read and write back byte for byte, and say nothing new.
+    #[test]
+    fn old_tiles_stay_as_they_were() {
+        for old in [
+            r#"{"kind":"number","value":12.0,"unit":"h","good":"down","history":[3.0,12.0]}"#,
+            r#"{"kind":"list","lines":["one","two"]}"#,
+            r#"{"kind":"status","state":"warning","text":"slow"}"#,
+            r#"{"kind":"text","text":"hello"}"#,
+        ] {
+            let s: Stored = serde_json::from_str(old).unwrap();
+            assert!(s.summary.is_empty());
+            assert_eq!(serde_json::to_string(&s).unwrap(), old);
+            assert_eq!(serde_json::to_string(&s.body).unwrap(), old);
+        }
+        // what the old forms store now is what they stored before
+        let db = db();
+        set(&db, "a", &input(json!({"kind": "list", "lines": ["one", {"text": "two"}]})), None, TZ).unwrap();
+        let body: String = db.conn().query_row("SELECT body FROM tiles WHERE key='a'", [], |r| r.get(0)).unwrap();
+        assert_eq!(body, r#"{"kind":"list","lines":["one","two"]}"#);
+        set(&db, "n", &input(json!({"kind": "number", "value": 4})), None, TZ).unwrap();
+        let body: String = db.conn().query_row("SELECT body FROM tiles WHERE key='n'", [], |r| r.get(0)).unwrap();
+        assert_eq!(body, r#"{"kind":"number","value":4.0,"unit":"","good":"none","history":[4.0]}"#);
+        let shown = serde_json::to_value(get(&db, "n").unwrap()).unwrap();
+        assert!(shown.get("summary").is_none() && shown.get("state").is_none());
+        // the description senders read keeps every key it had
+        let k = kinds();
+        for (kind, field) in [("number", "value"), ("number", "unit"), ("number", "good"), ("number", "history"), ("list", "lines"), ("status", "state"), ("status", "text"), ("text", "text")] {
+            assert!(k["kinds"][kind][field].is_string(), "{kind}.{field}");
+        }
+        assert!(k["common"]["kind"].is_string() && k["common"]["label"].is_string() && k["common"]["valid_minutes"].is_string());
+    }
+
+    /// Lines as records (#51): shorthand and cells, what is tidied, and what is refused.
+    #[test]
+    fn lines_with_cells() {
+        let db = db();
+        let lines = |v: Value| set(&db, "l", &input(json!({"kind": "list", "lines": v})), None, TZ).map(|t| match t.body {
+            Body::List { lines } => lines,
+            _ => unreachable!(),
+        });
+        let got = lines(json!([
+            {"text": "rahmen", "head": true},
+            {"text": "tiles", "state": "busy", "value": "3 of 5 checks"},
+            {"text": "kindle", "cells": [{"state": "problem"}, {"value": "7"}, {}], "indent": 5},
+            {"text": "", "cells": []},
+            "plain"
+        ]))
+        .unwrap();
+        assert_eq!(got.len(), 4, "an empty record is left out");
+        assert_eq!(got[0], Line::Row(Row { text: "rahmen".into(), cells: vec![], indent: 0, head: true }));
+        assert_eq!(got[1], Line::Row(Row { text: "tiles".into(), cells: vec![Cell { state: Some(State::Busy), value: "3 of 5 c".into() }], indent: 0, head: false }));
+        // the empty last cell goes, the indent is at most 2
+        assert_eq!(got[2], Line::Row(Row { text: "kindle".into(), cells: vec![Cell { state: Some(State::Problem), value: String::new() }, Cell { state: None, value: "7".into() }], indent: 2, head: false }));
+        assert_eq!(got[3], Line::Plain("plain".into()));
+        // "none" is no mark
+        assert_eq!(lines(json!([{"text": "x", "state": "none", "value": "1"}])).unwrap()[0], Line::Row(Row { text: "x".into(), cells: vec![Cell { state: None, value: "1".into() }], indent: 0, head: false }));
+        for bad in [
+            json!([{"text": "x", "state": "ok", "cells": [{"state": "ok"}]}]),
+            json!([{"text": "x", "cells": [{}, {}, {}, {}]}]),
+            json!([{"text": "x", "head": true, "value": "1"}]),
+            json!([{"text": "x", "colour": "red"}]),
+            json!([{"text": "x", "cells": [{"state": "purple"}]}]),
+            json!([12]),
+        ] {
+            assert!(lines(bad.clone()).is_err(), "{bad}");
+        }
+        let many: Vec<String> = (0..30).map(|i| format!("line {i}")).collect();
+        assert_eq!(lines(json!(many)).unwrap().len(), MAX_LINES);
+    }
+
+    /// A number may carry a state, which sticks; a status may be busy; a summary sticks too.
+    #[test]
+    fn states_and_summaries() {
+        let db = db();
+        let t = set(&db, "n", &input(json!({"kind": "number", "value": 3, "state": "problem", "summary": "3 waiting"})), None, TZ).unwrap();
+        assert!(matches!(t.body, Body::Number { state: Some(State::Problem), .. }) && t.summary == "3 waiting");
+        let t = set(&db, "n", &input(json!({"value": 2})), None, TZ).unwrap();
+        assert!(matches!(t.body, Body::Number { state: Some(State::Problem), .. }) && t.summary == "3 waiting");
+        db.conn().execute("UPDATE tiles SET changed=5", []).unwrap();
+        let t = set(&db, "n", &input(json!({"value": 2, "state": "none", "summary": ""})), None, TZ).unwrap();
+        assert!(matches!(t.body, Body::Number { state: None, .. }) && t.summary.is_empty() && t.changed > 5);
+        db.conn().execute("UPDATE tiles SET changed=5", []).unwrap();
+        let t = set(&db, "n", &input(json!({"summary": "quiet", "value": 2})), None, TZ).unwrap();
+        assert!(t.changed > 5, "a new summary is a change");
+        let t = set(&db, "s", &input(json!({"kind": "status", "state": "busy"})), None, TZ).unwrap();
+        assert_eq!(t.body, Body::Status { state: State::Busy, text: String::new() });
+        assert!(set(&db, "s", &input(json!({"state": "none"})), None, TZ).is_err(), "a status needs a state");
+    }
+
     #[test]
     fn trash_and_age() {
         let db = db();
@@ -429,6 +713,7 @@ pub fn test_tile(v: Value, body: Body) -> Tile {
         key: v["key"].as_str().unwrap_or("k").into(),
         label: v["label"].as_str().unwrap_or("Label").into(),
         body,
+        summary: v["summary"].as_str().unwrap_or("").into(),
         updated: v["updated"].as_i64().unwrap_or(0),
         changed: v["changed"].as_i64().unwrap_or(0),
         valid_minutes: v["valid_minutes"].as_i64(),

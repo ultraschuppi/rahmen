@@ -130,8 +130,9 @@ pub const ALL: &[Op] = &[
 "unit": {"type": "string", "description": "number: short unit after the value, e.g. h or %"},
 "good": {"type": "string", "enum": ["up", "down", "none"], "description": "number: which direction is good news (colours the change)"},
 "history": {"type": "array", "items": {"type": "number"}, "description": "number: replaces the stored course, oldest first, ending with today"},
-"lines": {"type": "array", "items": {"type": "string"}, "description": "list: up to 8 lines"},
-"state": {"type": "string", "enum": ["ok", "warning", "problem"], "description": "status: the state"},
+"lines": {"type": "array", "items": {"anyOf": [{"type": "string"}, {"type": "object", "properties": {"text": {"type": "string"}, "state": {"type": "string", "enum": ["ok", "warning", "problem", "busy", "none"]}, "value": {"type": "string", "description": "up to 8 characters at the right"}, "cells": {"type": "array", "maxItems": 3, "items": {"type": "object", "properties": {"state": {"type": "string", "enum": ["ok", "warning", "problem", "busy", "none"]}, "value": {"type": "string"}}, "additionalProperties": false}, "description": "columns at the right; either cells or state/value"}, "indent": {"type": "integer", "minimum": 0, "maximum": 2}, "head": {"type": "boolean", "description": "a sub-heading, without cells"}}, "additionalProperties": false}]}, "description": "list: up to 16 lines, shown as far as they fit; a text or a record"},
+"state": {"type": "string", "enum": ["ok", "warning", "problem", "busy", "none"], "description": "status: the state; number: an optional mark by the value (none clears it)"},
+"summary": {"type": "string", "description": "What the tile says in one line under a photo (up to 60 characters). Kept when left out, \"\" clears it"},
 "text": {"type": "string", "description": "status: a short explanation; text: the text (up to 160 characters)"},
 "valid_minutes": {"type": "integer", "description": "After this long without an update the tile is shown as old. 0 = never"}
 "#, r#"}, "required": ["key"], "additionalProperties": false}"#),
@@ -194,7 +195,7 @@ pub const ALL: &[Op] = &[
         needs: Needs::All,
         reads: false,
         args: schema!(
-            r#""id": {"type": "string"}, "mode": {"type": "string", "enum": ["mirror", "own"]}, "mirror": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["photo", "board"]}, "title": {"type": "string"}, "tiles": {"type": "array", "items": {"type": "string"}}}, "required": ["kind"]}, "mount": {"type": "string", "enum": ["landscape", "landscape_flipped", "portrait_ccw", "portrait_cw"]}, "pages": {"type": "object", "additionalProperties": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["photo", "board"]}, "title": {"type": "string"}, "tiles": {"type": "array", "items": {"type": "string"}}}, "required": ["kind"]}}, "schedule": {"type": "array", "items": {"type": "object", "properties": {"days": {"type": "array", "items": {"type": "string"}}, "from": {"type": "string"}, "until": {"type": "string"}, "every_minutes": {"type": "integer"}, "page": {"type": "string"}}, "required": ["from", "page"]}}"#,
+            r#""id": {"type": "string"}, "mode": {"type": "string", "enum": ["mirror", "own"]}, "mirror": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["photo", "board"]}, "title": {"type": "string"}, "tiles": {"type": "array", "items": {"type": "string"}}, "lead": {"type": "boolean", "description": "board: the first tile takes a full-height column, at most 5 tiles"}}, "required": ["kind"]}, "mount": {"type": "string", "enum": ["landscape", "landscape_flipped", "portrait_ccw", "portrait_cw"]}, "pages": {"type": "object", "additionalProperties": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["photo", "board"]}, "title": {"type": "string"}, "tiles": {"type": "array", "items": {"type": "string"}}, "lead": {"type": "boolean", "description": "board: the first tile takes a full-height column, at most 5 tiles"}}, "required": ["kind"]}}, "schedule": {"type": "array", "items": {"type": "object", "properties": {"days": {"type": "array", "items": {"type": "string"}}, "from": {"type": "string"}, "until": {"type": "string"}, "every_minutes": {"type": "integer"}, "page": {"type": "string"}}, "required": ["from", "page"]}}"#,
             r#"["id"]"#
         ),
         run: panels_configure,
@@ -205,7 +206,7 @@ pub const ALL: &[Op] = &[
         needs: Needs::All,
         reads: true,
         args: schema!(
-            r#""id": {"type": "string"}, "page": {"type": "string"}, "draft": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["photo", "board"]}, "title": {"type": "string"}, "tiles": {"type": "array", "items": {"type": "string"}}}, "required": ["kind"]}"#,
+            r#""id": {"type": "string"}, "page": {"type": "string"}, "draft": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["photo", "board"]}, "title": {"type": "string"}, "tiles": {"type": "array", "items": {"type": "string"}}, "lead": {"type": "boolean", "description": "board: the first tile takes a full-height column, at most 5 tiles"}}, "required": ["kind"]}"#,
             r#"["id"]"#
         ),
         run: panels_preview,
@@ -477,7 +478,7 @@ fn panel_json(st: &Shared, d: &crate::db::Device, detail: bool) -> Value {
         v["schedule"] = json!(cfg.schedule);
         v["now"] = json!(current.map(|(since, page)| json!({ "page": page, "since": since })));
         v["next_change"] = json!(next);
-        v["limits"] = json!({ "tiles_on_a_board": crate::board::MAX_BOARD, "tiles_under_a_photo": crate::board::MAX_STRIP });
+        v["limits"] = json!({ "tiles_on_a_board": crate::board::MAX_BOARD, "tiles_under_a_photo": crate::board::MAX_STRIP, "tiles_with_a_lead": crate::board::MAX_LEAD });
     }
     v
 }
