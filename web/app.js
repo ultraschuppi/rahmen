@@ -861,22 +861,29 @@ routes.rahmen = async () => {
       await import(r.tools);
       $('#flashbox').innerHTML = `<div class="stack">${r.boards.map((x) => `<esp-web-install-button manifest="${esc(x.manifest)}">
           <button slot="activate">${t('Install on', 'Installieren auf')} ${esc(x.name)}</button>
-          <span slot="unsupported" class="warn">${t('This browser cannot talk to devices over USB. Use Chrome or Edge on a computer.', 'Dieser Browser kann nicht per USB mit Geräten sprechen. Bitte Chrome oder Edge an einem Computer nehmen.')}</span>
+          <span slot="unsupported" class="warn">${t('This browser cannot talk to devices over USB. Use Chrome or Edge on a computer, or Chrome on an Android phone.', 'Dieser Browser kann nicht per USB mit Geräten sprechen. Bitte Chrome oder Edge an einem Computer nehmen, oder Chrome auf einem Android-Handy.')}</span>
           <span slot="not-allowed" class="warn">${t('This page must be opened with https:// for the installation to work.', 'Diese Seite muss mit https:// geöffnet werden, damit die Installation geht.')}</span>
         </esp-web-install-button>
         <div class="small muted">${t('Firmware', 'Firmware')} ${esc(x.build)}</div>`).join('')}
-        <div class="small muted">${t('Choose the serial port that appears (often “USB Serial” or “CH340”). After the installation you are asked for your Wi-Fi (2.4 GHz); the password goes over the cable to the panel and nowhere else. The panel then finds this server and is connected by itself; it shows up on this page a moment later. You can close the installer as soon as the Wi-Fi is set.', 'Den seriellen Anschluss wählen, der erscheint (oft „USB Serial“ oder „CH340“). Nach der Installation werdet ihr nach eurem WLAN gefragt (2,4 GHz); das Passwort geht über das Kabel ans Panel und nirgendwohin sonst. Das Panel findet dann diesen Server und wird von selbst verbunden; kurz darauf erscheint es auf dieser Seite. Den Installer könnt ihr schließen, sobald das WLAN eingetragen ist.')}</div></div>`;
+        <div class="small muted">${t('Choose the serial port that appears (often “USB Serial” or “CH340”). After the installation you are asked for your Wi-Fi (2.4 GHz); the password goes over the cable to the panel and nowhere else. The panel then finds this server and is connected by itself; it shows up on this page a moment later. A panel that was connected before asks to be connected again instead. You can close the installer as soon as the Wi-Fi is set.', 'Den seriellen Anschluss wählen, der erscheint (oft „USB Serial“ oder „CH340“). Nach der Installation werdet ihr nach eurem WLAN gefragt (2,4 GHz); das Passwort geht über das Kabel ans Panel und nirgendwohin sonst. Das Panel findet dann diesen Server und wird von selbst verbunden; kurz darauf erscheint es auf dieser Seite. Ein Panel, das schon einmal verbunden war, fragt stattdessen, ob es neu verbunden werden darf. Den Installer könnt ihr schließen, sobald das WLAN eingetragen ist.')}</div></div>`;
       // Pressing "Install" tells the server that a panel is coming: it connects that one by
       // itself. This page follows along and shows it once it is there.
       $$('#flashbox [slot=activate]').forEach((x) => x.addEventListener('click', async () => {
         try { await api('/api/installer/expect', { method: 'POST' }); } catch (_) { return; }
         const known = new Set(st.panels.map((p) => p.device.device_id)), mine = flashWatch = {}, until = Date.now() + 15 * 60 * 1000;
+        // a panel that was connected before keeps its name and has to be let in again by hand
+        const asking = (x) => x.pending.map((d) => `${d.device_id} ${d.asks_again || ''}`).join();
+        const waiting = asking(st);
         while (flashWatch === mine && Date.now() < until && location.hash === '#/rahmen') {
           await new Promise((r) => setTimeout(r, 4000));
           let now; try { now = await api('/api/state'); } catch (_) { continue; }
-          if (flashWatch !== mine || location.hash !== '#/rahmen') return;
+          if (flashWatch !== mine) return;
+          if (location.hash !== '#/rahmen') break;
           if (now.panels.some((p) => !known.has(p.device.device_id))) { toast(t('The panel is connected.', 'Das Panel ist verbunden.'), 6000); return routes.rahmen(); }
+          if (asking(now) !== waiting) { toast(t('The panel is waiting to be connected.', 'Das Panel wartet aufs Verbinden.'), 6000); return routes.rahmen(); }
         }
+        // left the page: nothing is expected any more
+        if (flashWatch === mine) { flashWatch = null; api('/api/installer/expect', { method: 'DELETE' }).catch(() => {}); }
       }));
     } catch (err) { fail(err); b.disabled = false; b.textContent = label; }
   };

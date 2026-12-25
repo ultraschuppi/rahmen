@@ -143,7 +143,7 @@ pub async fn discover(State(st): State<Shared>, ConnectInfo(addr): ConnectInfo<S
     }
     // A panel somebody is installing from the web app right now is theirs: pressing "Install"
     // there, signed in, was the consent that "Connect" asks for otherwise. One press, one panel.
-    if panels::small(d.kind.as_deref()).is_some_and(|p| p.firmware) && crate::installer::expected(&st.db) {
+    if panels::small(d.kind.as_deref()).is_some_and(|p| p.firmware) && crate::installer::expected(&st.db, d.first_seen) {
         let id = &d.device_id;
         let _ = st.db.conn().execute("UPDATE devices SET approved=1, token=NULL, token_given=0, asks_again=NULL WHERE device_id=?", [id]);
         st.db.event("info", &trh!("Panel {id} connected: it was just installed from the web app", "Panel {id} verbunden: es wurde gerade aus der Web-App installiert"), Some(id));
@@ -507,15 +507,22 @@ mod small_panel {
         };
         // nobody pressed "Install": it waits
         assert_eq!(announce("e1002_000001", "seeed_e1002").await, None);
-        // a Samsung frame is never meant, and does not use the press up
+        st.db.conn().execute("UPDATE devices SET first_seen=first_seen-60, last_seen=last_seen-60", []).unwrap();
+        // a Samsung frame is never meant, and neither is the panel that was waiting before the
+        // press: it would report sooner than the new one is flashed. Neither uses the press up.
         crate::installer::expect(&st.db).unwrap();
         assert_eq!(announce("em32dx_000001", "samsung_em32dx").await, None);
-        // the panel gets its token, and its picture with it
-        let token = announce("e1002_000001", "seeed_e1002").await.expect("connected by itself");
+        assert_eq!(announce("e1002_000001", "seeed_e1002").await, None);
+        // the new panel gets its token, and its picture with it
+        let token = announce("e1002_000004", "seeed_e1002").await.expect("connected by itself");
         let bearer = format!("Bearer {token}");
-        assert_ne!(call(&st, "GET", "/api/v1/device/e1002_000001/frame", &[("authorization", bearer.as_str())], Value::Null).await.0, 401);
+        assert_ne!(call(&st, "GET", "/api/v1/device/e1002_000004/frame", &[("authorization", bearer.as_str())], Value::Null).await.0, 401);
         // one press, one panel
         assert_eq!(announce("e1002_000002", "seeed_e1002").await, None);
+        // a press taken back connects nobody
+        crate::installer::expect(&st.db).unwrap();
+        crate::installer::expect_no_more(&st.db).unwrap();
+        assert_eq!(announce("e1002_000005", "seeed_e1002").await, None);
         // and a press of long ago counts no more
         st.db.set_kv("installer.expects", &(crate::db::now() - 1).to_string()).unwrap();
         assert_eq!(announce("e1002_000003", "seeed_e1002").await, None);

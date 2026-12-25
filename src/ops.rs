@@ -1097,7 +1097,7 @@ mod through_the_router {
         let (_, laptop) = tokens::create(&st.db, "laptop", Scope::Tiles, "work.").unwrap();
         let (_, agent) = tokens::create(&st.db, "agent", Scope::All, "").unwrap();
         // installing a panel is done signed in to the web app: not without, and not by a token
-        for (method, path) in [("POST", "/api/installer"), ("POST", "/api/installer/expect"), ("GET", "/installer/seeed_e1002.json"), ("GET", "/installer/seeed_e1002-full.bin"), ("GET", "/installer/tools/1.0.0/install-button.js")] {
+        for (method, path) in [("POST", "/api/installer"), ("POST", "/api/installer/expect"), ("DELETE", "/api/installer/expect"), ("GET", "/installer/seeed_e1002.json"), ("GET", "/installer/seeed_e1002-full.bin"), ("GET", "/installer/tools/1.0.0/install-button.js")] {
             assert_eq!(send(&st, method, path, &[], String::new()).await.0, 401, "{path}");
             assert_eq!(call(&st, method, path, &agent, Value::Null).await.0, 403, "{path}");
         }

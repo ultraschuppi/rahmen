@@ -48,9 +48,21 @@ pub fn expect(db: &crate::db::Db) -> Result<()> {
     db.set_kv(KV_EXPECTS, &(crate::db::now() + EXPECT_S).to_string())
 }
 
-/// Whether a panel is expected right now. Asking uses it up: one press connects one panel.
-pub fn expected(db: &crate::db::Db) -> bool {
-    let used = db.conn().execute("DELETE FROM settings WHERE key=? AND CAST(value AS INTEGER) > ?", rusqlite::params![KV_EXPECTS, crate::db::now()]);
+/// The person left the page or gave up: nothing is expected any more.
+pub fn expect_no_more(db: &crate::db::Db) -> Result<()> {
+    db.conn().execute("DELETE FROM settings WHERE key=?", [KV_EXPECTS])?;
+    Ok(())
+}
+
+/// Whether a panel first seen at this time is the one expected. Only a panel that turned up
+/// after the press is: one that was waiting before would report sooner than the new one is
+/// flashed and take its place. Asking uses the press up: it connects one panel.
+pub fn expected(db: &crate::db::Db, first_seen: Option<i64>) -> bool {
+    let Some(first_seen) = first_seen else { return false };
+    let used = db.conn().execute(
+        "DELETE FROM settings WHERE key=? AND CAST(value AS INTEGER) > ? AND CAST(value AS INTEGER) - ? <= ?",
+        rusqlite::params![KV_EXPECTS, crate::db::now(), EXPECT_S, first_seen],
+    );
     used == Ok(1)
 }
 

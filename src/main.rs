@@ -182,7 +182,7 @@ pub fn app(state: Shared) -> Router {
         )
         .route("/api/panels/{id}/{action}", post(api::panel_action))
         .route("/api/installer", post(api::installer))
-        .route("/api/installer/expect", post(api::installer_expect))
+        .route("/api/installer/expect", post(api::installer_expect).delete(api::installer_expect_no_more))
         .route("/installer/tools/{version}/{file}", get(api::installer_tool))
         .route("/installer/{file}", get(api::installer_file))
         .route("/api/pairing-code", post(api::pairing_code))
