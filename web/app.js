@@ -896,24 +896,42 @@ routes.rahmen = async () => {
         // a panel that was connected before keeps its name and has to be let in again by hand
         const asking = (x) => x.pending.map((d) => `${d.device_id} ${d.asks_again || ''}`).join();
         const waiting = asking(st);
+        // The installer's own pages after the Wi-Fi is set (visit device, logs, erase) are no
+        // next step here: once the panel has joined, its dialog is closed, which also lets go
+        // of the USB port, and this page says what happens until the panel is there.
+        const joined = () => { const d = document.querySelector('ewt-install-dialog'); return !!(d && d.shadowRoot && d.shadowRoot.querySelector('ewt-page-message[label^="Device connected"]')); };
+        const closeInstaller = () => { const d = document.querySelector('ewt-install-dialog'), inner = d && d.shadowRoot && d.shadowRoot.querySelector('ew-dialog'); try { if (inner) inner.close(); } catch (_) {} };
+        const closeGuide = () => { if ($('#flashwait')) closeSheet(); };
+        let guided = 0, tick = 0;
         while (flashWatch === mine && Date.now() < until && location.hash === '#/rahmen') {
-          await new Promise((r) => setTimeout(r, 2500));
+          await new Promise((r) => setTimeout(r, 1000));
+          if (flashWatch !== mine) return;
+          if (location.hash !== '#/rahmen') break;
+          if (!guided && joined()) {
+            guided = Date.now();
+            closeInstaller();
+            sheet(`<h2 id="flashwait">${t('The panel is on your Wi-Fi', 'Das Panel ist in eurem WLAN')}</h2>
+              <div class="row"><span class="spinner"></span><span>${t('It is looking for this server now and is connected by itself. That usually takes less than a minute; this page then takes you on to it.', 'Es sucht jetzt diesen Server und wird von selbst verbunden. Das dauert meist weniger als eine Minute; diese Seite bringt euch dann zu ihm.')}</span></div>
+              <p class="small muted">${t('You can unplug the cable.', 'Das Kabel könnt ihr abziehen.')}</p>
+              <p class="small muted" id="flashlate" hidden>${t('It is taking longer than usual. The panel’s screen says what it is doing. It has to be on the same home network as this server; if it shows a code to scan, follow it.', 'Es dauert länger als üblich. Auf dem Bildschirm des Panels steht, was es gerade tut. Es muss im selben Heimnetz sein wie dieser Server; zeigt es einen Code zum Scannen, folgt dem.')}</p>
+              <button id="flashstop">${t('Close', 'Schließen')}</button>`, (card) => { $('#flashstop', card).onclick = closeSheet; });
+          }
+          if (guided && Date.now() - guided > 60000 && $('#flashlate')) $('#flashlate').hidden = false;
+          if (++tick % 2) continue;
           let now; try { now = await api('/api/state'); } catch (_) { continue; }
           if (flashWatch !== mine) return;
           if (location.hash !== '#/rahmen') break;
           const fresh = now.panels.find((p) => !known.has(p.device.device_id));
           if (fresh) {
-            // The installer's own page (visit device, logs, erase) is no next step here: close
-            // it, which also lets go of the USB port, and go on to the new panel's page.
-            const dialog = document.querySelector('ewt-install-dialog'), inner = dialog && dialog.shadowRoot && dialog.shadowRoot.querySelector('ew-dialog');
-            try { if (inner) inner.close(); } catch (_) {}
+            closeInstaller(); closeGuide();
             toast(t('The panel is connected. Here you choose what it shows.', 'Das Panel ist verbunden. Hier legst du fest, was es zeigt.'), 6000);
             flashWatch = null;
             location.hash = `#/panel/${fresh.device.device_id}`;
             return;
           }
-          if (asking(now) !== waiting) { toast(t('The panel is waiting to be connected.', 'Das Panel wartet aufs Verbinden.'), 6000); return routes.rahmen(); }
+          if (asking(now) !== waiting) { closeGuide(); toast(t('The panel is waiting to be connected.', 'Das Panel wartet aufs Verbinden.'), 6000); return routes.rahmen(); }
         }
+        closeGuide();
         // left the page: nothing is expected any more
         if (flashWatch === mine) { flashWatch = null; api('/api/installer/expect', { method: 'DELETE' }).catch(() => {}); }
       }));
