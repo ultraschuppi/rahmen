@@ -2,7 +2,7 @@
 """Takes the screenshots of the web app that the guides in docs/ show.
 
     cargo build --release
-    python tools/screenshots.py            # writes docs/img/*.png
+    python3 tools/screenshots.py           # writes docs/img/*.png (py on Windows)
 
 It starts a server of its own on an empty data folder, fills it with invented data (drawn
 pictures, a frame that does not exist), opens the web app in a headless Chrome or Edge at phone
@@ -91,17 +91,45 @@ class Server:
     """The instance the shots are taken from, and a signed-in client for filling it."""
 
     def __init__(self, binary, data):
+        # Whatever answers on the port before we start is somebody's own rahmen. This script
+        # sets a password, uploads pictures and connects a frame: never on a server it did
+        # not start itself.
+        busy = f"port {PORT} is in use (a rahmen of your own?); stop it first, this script only works on a server it starts itself"
+        try:
+            socket.create_connection(("127.0.0.1", PORT), 0.5).close()
+            sys.exit(busy)
+        except OSError:
+            pass
+        try:
+            with socket.socket() as s:
+                s.bind(("127.0.0.1", PORT))
+        except OSError:
+            sys.exit(busy)
         env = dict(os.environ, RAHMEN_DATA=data, RAHMEN_LISTEN=f"127.0.0.1:{PORT}", COMPUTERNAME="raspberrypi", HOSTNAME="raspberrypi")
-        self.proc = subprocess.Popen([binary], env=env, cwd=data, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.cookie = None
+        self.proc = subprocess.Popen([binary], env=env, cwd=data, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            self._wait_until_up()
+        except BaseException:
+            self.stop()
+            raise
+
+    def _wait_until_up(self):
         for _ in range(100):
+            if self.proc.poll() is not None:
+                sys.exit(f"the server ended at once; is port {PORT} in use?")
             try:
                 socket.create_connection(("127.0.0.1", PORT), 0.2).close()
-                return
             except OSError:
-                if self.proc.poll() is not None:
-                    sys.exit(f"the server ended at once; is port {PORT} in use?")
                 time.sleep(0.1)
+                continue
+            # ours is still running and it is a fresh one: nobody has set a password
+            time.sleep(0.2)
+            if self.proc.poll() is not None:
+                sys.exit(f"the server ended at once; is port {PORT} in use?")
+            if not self.call("GET", "/api/auth").get("setup"):
+                sys.exit("the server on the port is not the fresh one this script started")
+            return
         sys.exit("the server did not start")
 
     def call(self, method, path, body=None, ctype="application/json"):
@@ -170,6 +198,14 @@ class Browser:
             "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--hide-scrollbars",
             "--remote-allow-origins=*", "about:blank",
         ], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.sock = None
+        try:
+            self._connect(port)
+        except BaseException:
+            self.stop()
+            raise
+
+    def _connect(self, port):
         target = None
         for _ in range(100):
             try:
@@ -286,11 +322,22 @@ class Browser:
             f.write(base64.b64decode(data))
 
     def stop(self):
-        self.proc.terminate()
-        try:
-            self.proc.wait(10)
-        except subprocess.TimeoutExpired:
-            self.proc.kill()
+        # ask it to close itself first: terminate() ends only the main process on Windows,
+        # and the others would keep the profile folder
+        if self.sock:
+            try:
+                self._send(json.dumps({"id": 0, "method": "Browser.close"}).encode())
+                self.proc.wait(10)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            self.sock.close()
+            self.sock = None
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(10)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
 
 
 # ---------------------------------------------------------------- nothing of this computer
@@ -341,8 +388,12 @@ def scrub(browser, marks):
     found = [m for m in marks if m.lower() in left.lower()]
     if user and re.search(r"(?<![A-Za-z0-9])" + re.escape(user) + r"(?![A-Za-z0-9])", left):
         found.append(user)
+    # And whatever else looks like an address must be one of the invented ones: on Linux the
+    # server reads its name and the network's domain from files this script cannot override.
+    found += [ip for ip in re.findall(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}(?![\d.])", left) if ip not in ("192.168.1.30", "127.0.0.1")]
+    found += [h for h in re.findall(r"([A-Za-z0-9.-]+):%d" % PORT, left) if h not in ("192.168.1.30", "raspberrypi", "raspberrypi.local", HOST)]
     if found:
-        sys.exit("this computer still shows on the page; no picture taken")
+        sys.exit("something of this computer or its network still shows on the page; no picture taken")
 
 
 # ---------------------------------------------------------------- the shots
@@ -357,6 +408,7 @@ def main():
     if not os.path.exists(args.server):
         sys.exit(f"{args.server} not found; run cargo build --release, or pass --server")
     os.makedirs(args.out, exist_ok=True)
+    sys.dont_write_bytecode = True
     marks = own_marks()
     tmp = tempfile.mkdtemp(prefix="rahmen-shots-")
     data, profile = os.path.join(tmp, "data"), os.path.join(tmp, "browser")
@@ -386,7 +438,7 @@ def main():
         for name, spec in PICTURES:
             server.upload(name, landscape(1600, 1000, *spec))
         frame = "em32dx_a1b2c3"
-        server.call("POST", "/api/v1/device/discover", {"device_id": frame, "mac": "a4:30:7a:a1:b2:c3", "name": "EM32DX", "kind": "samsung_em32dx", "fw_version": "0.1.7"})
+        server.call("POST", "/api/v1/device/discover", {"device_id": frame, "mac": "02:00:00:a1:b2:c3", "name": "EM32DX", "kind": "samsung_em32dx", "fw_version": "0.1.7"})
 
         # 3. a frame is calling in
         browser.open("#/jetzt")

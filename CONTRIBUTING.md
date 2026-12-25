@@ -64,7 +64,7 @@ Example pictures of the info column: `cargo test --release preview_placeholder -
 Without a frame: `GET /info-preview?layout=quarter|strip|photo&when=morning|afternoon|evening` renders the
 info picture with the server's real data.
 
-Screenshots in the guides: `python tools/screenshots.py` (after `cargo build --release`) starts a
+Screenshots in the guides: `python3 tools/screenshots.py` (`py` on Windows; after `cargo build --release`) starts a
 server on an empty data folder, fills it with invented data and writes `docs/img/*.png` with a
 headless Chrome or Edge. Run it again when a page it shows has changed; never put a screenshot of
 a real household into the repository.
