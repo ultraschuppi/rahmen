@@ -846,6 +846,7 @@ routes.rahmen = async () => {
           ? `<p class="small muted">${t('Or use the <a href="' + esc(st.panel_installer) + '" target="_blank" rel="noopener">installer page</a>, which does the same from any computer.', 'Oder die <a href="' + esc(st.panel_installer) + '" target="_blank" rel="noopener">Installer-Seite</a> nehmen, die dasselbe von jedem Computer aus macht.')}</p>`
           : `<a class="btn" href="${esc(st.panel_installer)}" target="_blank" rel="noopener">${t('Open the installer', 'Installer öffnen')}</a>`)
         : (canFlash ? '' : `<p class="small muted">${t('The installer page cannot be reached right now. A panel that already runs the firmware can be set up with a phone: its screen says how.', 'Die Installer-Seite ist gerade nicht erreichbar. Ein Panel, auf dem die Firmware schon läuft, lässt sich mit dem Handy einrichten: auf seinem Bildschirm steht, wie.')}</p>`)}
+      ${window.isSecureContext ? '' : '<div id="flashhint"></div>'}
     </section>
     <section class="card"><h2>${t('Add a picture address', 'Eine Bildadresse hinzufügen')}</h2>
       <p class="small muted">${t('For a display without our firmware that can show a picture from a web address: ESPHome, a Pi with an Inky panel, a photo frame firmware with “fetch from URL”. It gets an address on your home network that always returns its current picture, already in the display’s colours. Like a small panel it can show the frame’s photos or pages of its own. Nothing of this is on until you add one; “Remove” turns it off again.', 'Für ein Display ohne unsere Firmware, das ein Bild von einer Webadresse zeigen kann: ESPHome, ein Pi mit Inky-Panel, eine Bilderrahmen-Firmware mit „Bild von URL holen“. Es bekommt eine Adresse im WLAN zu Hause, die immer sein aktuelles Bild liefert, schon in den Farben des Displays. Wie ein kleines Panel zeigt es die Bilder des Rahmens oder eigene Seiten. Nichts davon ist an, bevor ihr eine anlegt; „Entfernen“ schaltet es wieder ab.')}</p>
@@ -871,6 +872,14 @@ routes.rahmen = async () => {
   if ($('#save')) $('#save').onclick = async () => { try { await api('/api/settings', { method: 'PUT', json: s }); toast(t('Saved. The pictures are being redrawn.', 'Gespeichert. Die Bilder werden neu berechnet.')); routes.rahmen(); } catch (e) { fail(e); } };
   $('#test').onchange = async (e) => { s.display.test_pattern = e.target.checked; try { await api('/api/settings', { method: 'PUT', json: s }); } catch (err) { fail(err); } routes.rahmen(); };
   $$('[data-approve]').forEach((b) => b.onclick = async () => { await api(`/api/panels/${b.dataset.approve}/approve`, { method: 'POST' }); toast(t('Connected', 'Verbunden')); routes.rahmen(); });
+  // opened over the address from outside (https), this page could set the panel up itself:
+  // say so when there is such an address
+  if ($('#flashhint')) api('/api/auth/outside').then((o) => {
+    const el = $('#flashhint');
+    if (!el || !o.url) return;
+    const a = `<a href="${esc(o.url)}/#/rahmen">${esc(o.url.replace(/^https:\/\//, ''))}</a>`;
+    el.innerHTML = `<p class="small muted">${t(`Opened at ${a}, this page sets the panel up itself, in Chrome or Edge on a computer or in Chrome on an Android phone with a USB cable. You sign in there with a passkey (<a href="#/zugang">Settings › Access</a>).`, `Unter ${a} geöffnet, richtet diese Seite das Panel selbst ein, in Chrome oder Edge am Computer oder in Chrome auf einem Android-Handy mit USB-Kabel. Dort meldet ihr euch mit einem Passkey an (<a href="#/zugang">Einstellungen › Zugang</a>).`)}</p>`;
+  }).catch(() => {});
   if ($('#flash')) $('#flash').onclick = async (e) => {
     const b = e.target, label = b.textContent;
     // not with a page from before an update: its steps may no longer be the server's
@@ -1809,6 +1818,7 @@ async function outsideSection(el, check) {
       + p(`<span class="muted">${t('To switch it off again:', 'Wieder abschalten:')}</span>`) + cmd(`${sudo}tailscale funnel --https=${offPort} off`)
     : p(t(`Reachable at ${link(o.url)} for devices that run Tailscale themselves and are in your tailnet. For phones without Tailscale, open it to the internet instead:`, `Erreichbar unter ${link(o.url)} für Geräte, auf denen selbst Tailscale läuft und die in eurem Tailnet sind. Für Handys ohne Tailscale stattdessen ins Internet öffnen:`)) + cmd(funnel)
       + `<div><button class="btn" id="outagain">${t('Done, check again', 'Erledigt, neu prüfen')}</button></div>`)
+    + p(`<span class="muted">${t('Opened at this address, Android also offers “Share → rahmen”, and <a href="#/rahmen">Settings › Frame</a> can set up a small panel by USB from a phone.', 'Unter dieser Adresse geöffnet bietet Android auch „Teilen → rahmen“ an, und <a href="#/rahmen">Einstellungen › Rahmen</a> kann ein kleines Panel per USB vom Handy aus einrichten.')}</span>`)
     + `<div><button class="btn" id="outcheck">${t('Test the address', 'Adresse testen')}</button></div>${reached}`;
   // [title, done from this step on, the steps at which it is the next thing to do]
   const steps = [
