@@ -21,6 +21,8 @@ pub const MAX_BOARD: usize = 6;
 pub const MAX_STRIP: usize = 3;
 /// With a lead tile (#51): the lead and up to four beside or below it.
 pub const MAX_LEAD: usize = 5;
+/// The height of a number, a status or a text stacked beside a lead.
+const SMALL: i32 = 104;
 
 /// One place on a page: the tile, or only its key while nobody has filled it yet.
 #[derive(Clone, Copy)]
@@ -108,7 +110,8 @@ struct Fit {
 }
 
 fn fit(w: i32, h: i32) -> Fit {
-    if w < 300 {
+    // narrow, or a short tile stacked beside a lead (#51)
+    if w < 300 || h < 170 {
         Fit { label: 20.0, big: 50.0, body: 20.0 }
     } else if h > 250 {
         Fit { label: 28.0, big: 96.0, body: 28.0 }
@@ -256,8 +259,9 @@ fn draw_tile(pen: &mut Pen, lk: &Look, slot: &Slot, (x, y, w, h): (i32, i32, i32
             // what fits; when not all do, the last place says how many more there are, and a
             // heading never stands alone at the end
             let total = lines.len();
-            let mut show = if total <= lines_fit { total } else { lines_fit - 1 };
-            while show > 0 && show < total && lines[show - 1].head() {
+            // with room for one line only, that line and no count
+            let mut show = if total <= lines_fit { total } else { (lines_fit - 1).max(1) };
+            while show > 1 && show < total && lines[show - 1].head() {
                 show -= 1;
             }
             // cells as columns at the right; when the text would get too little room the
@@ -301,7 +305,7 @@ fn draw_tile(pen: &mut Pen, lk: &Look, slot: &Slot, (x, y, w, h): (i32, i32, i32
                     }
                 }
             }
-            if show < total {
+            if show < total && show < lines_fit {
                 let rest = total - show;
                 let text = match i18n::household() {
                     Lang::De => format!("+ {rest} weitere"),
@@ -385,20 +389,28 @@ pub fn draw_page(w: u32, h: u32, lk: &Look, title: &str, slots: &[Slot], footer:
     // each place: its rectangle, and whether a line separates it from the place above / left
     let mut places: Vec<Place> = vec![];
     if lead {
-        let others = shown.len() as i32 - 1;
-        if w < h {
-            let (cw, unit) = (wi - 2 * M, (bottom - top) / (others + 2));
-            places.push(((M, top, cw, 2 * unit), false, false));
-            for r in 0..others {
-                places.push(((M, top + (2 + r) * unit, cw, unit), true, false));
-            }
+        // beside a lead a number, a status or a text gets what it needs, the lists share the rest
+        let list = |s: &Slot| matches!(s.tile.map(|t| &t.body), Some(Body::List { .. }));
+        let others = &shown[1..];
+        let avail = bottom - top;
+        let (x0, cw, mut y) = if w < h {
+            let lead_h = avail * 2 / 5;
+            places.push(((M, top, wi - 2 * M, lead_h), false, false));
+            (M, wi - 2 * M, top + lead_h)
         } else {
             let cw = (wi - 2 * M - 2 * GAP) / 2;
-            let ch = (bottom - top) / others;
-            places.push(((M, top, cw, bottom - top), false, false));
-            for r in 0..others {
-                places.push(((M + cw + 2 * GAP, top + r * ch, cw, ch), r > 0, true));
-            }
+            places.push(((M, top, cw, avail), false, false));
+            (M + cw + 2 * GAP, cw, top)
+        };
+        let room = bottom - y;
+        let lists = others.iter().filter(|s| list(s)).count() as i32;
+        let n = others.len() as i32;
+        let small = if lists == 0 { room / n } else { SMALL.min(room / n) };
+        let long = if lists == 0 { small } else { (room - small * (n - lists)) / lists };
+        for (r, s) in others.iter().enumerate() {
+            let ch = if list(s) { long } else { small };
+            places.push(((x0, y, cw, ch), r > 0 || w < h, w >= h));
+            y += ch;
         }
     } else {
         // upright: one tile per row while they stay readable, then two columns
@@ -829,3 +841,4 @@ mod black_and_white {
         }
     }
 }
+
