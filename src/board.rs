@@ -110,8 +110,11 @@ struct Fit {
 }
 
 fn fit(w: i32, h: i32) -> Fit {
-    // narrow, or a short tile stacked beside a lead (#51)
-    if w < 300 || h < 170 {
+    // very short: four tiles stacked beside a lead under a title and a footer (#51)
+    if h < 120 {
+        Fit { label: 18.0, big: 40.0, body: 18.0 }
+    } else if w < 300 || h < 170 {
+        // narrow, or a short tile stacked beside a lead
         Fit { label: 20.0, big: 50.0, body: 20.0 }
     } else if h > 250 {
         Fit { label: 28.0, big: 96.0, body: 28.0 }
@@ -233,8 +236,11 @@ fn draw_tile(pen: &mut Pen, lk: &Look, slot: &Slot, (x, y, w, h): (i32, i32, i32
                     };
                     let a = (f.body * 0.85) as i32;
                     let cy = (value_y + f.body + 14.0).min(foot_y);
-                    arrow(pen, x, cy as i32 - a + 2, a, up, color);
-                    pen.text(true, f.body, left + a as f32 + 8.0, cy, color, &text);
+                    // only where it does not run into the value
+                    if cy - f.body >= value_y + 2.0 {
+                        arrow(pen, x, cy as i32 - a + 2, a, up, color);
+                        pen.text(true, f.body, left + a as f32 + 8.0, cy, color, &text);
+                    }
                 }
             }
             // course: bars on the right, the newest one black
@@ -269,7 +275,9 @@ fn draw_tile(pen: &mut Pen, lk: &Look, slot: &Slot, (x, y, w, h): (i32, i32, i32
             let mark_s = (f.body * 0.8) as i32;
             let mut cols = columns(pen, f.body, mark_s, &lines[..show]);
             const GAP: f32 = 12.0;
-            let min_text = pen.width(false, f.body, "abcdefghij");
+            // the text keeps room for about ten letters, after the deepest indent shown
+            let indent = lines[..show].iter().map(|l| if let Line::Row(r) = l { r.indent } else { 0 }).max().unwrap_or(0);
+            let min_text = pen.width(false, f.body, "abcdefghij") + indent as f32 * f.body * 1.1;
             while !cols.is_empty() && w as f32 - cols.iter().map(|c| c + GAP).sum::<f32>() < min_text {
                 cols.pop();
             }
@@ -290,7 +298,9 @@ fn draw_tile(pen: &mut Pen, lk: &Look, slot: &Slot, (x, y, w, h): (i32, i32, i32
                         let ind = r.indent as f32 * f.body * 1.1;
                         let cells = r.cells.len().min(cols.len());
                         let end = if cells > 0 { col_x[0] - GAP } else { left + w as f32 };
-                        let text = clip(pen, r.head, f.body, &r.text, end - left - ind);
+                        // a row of cells only, whose cells had to go: their values as its text
+                        let own = if r.text.is_empty() && cells == 0 { r.cells.iter().map(|c| c.value.as_str()).filter(|v| !v.is_empty()).collect::<Vec<_>>().join(" ") } else { r.text.clone() };
+                        let text = clip(pen, r.head, f.body, &own, end - left - ind);
                         pen.text(r.head, f.body, left + ind, ly, lk.black, &text);
                         for (c, cell) in r.cells[..cells].iter().enumerate() {
                             let mut cx = col_x[c];
@@ -486,7 +496,7 @@ pub fn strip(img: &mut RgbImage, lk: &Look, slots: &[Slot], now: i64) -> u32 {
                 let value = match &t.body {
                     _ if !t.summary.is_empty() => t.summary.clone(),
                     Body::Number { value, unit, .. } => with_unit(*value, unit),
-                    Body::List { lines } => lines.iter().find(|l| !l.head()).map(|l| l.text().to_string()).unwrap_or_else(|| "–".into()),
+                    Body::List { lines } => lines.iter().find(|l| !l.head() && !l.text().is_empty()).map(|l| l.text().to_string()).unwrap_or_else(|| "–".into()),
                     Body::Status { state: State::Ok, text } if text.is_empty() => "OK".into(),
                     Body::Status { text, .. } => text.clone(),
                     Body::Text { text } => text.clone(),
@@ -602,6 +612,43 @@ mod tests {
         assert_eq!(MAX_LEAD, 5);
     }
 
+    /// Five tiles with a lead under a title and above a footer: every tile stays inside its
+    /// place, and a list shows at least one line, not only how many more there are.
+    #[test]
+    fn five_with_a_lead_stay_inside() {
+        let lines: Vec<Line> = (1..=12).map(|i| format!("Session {i}").into()).collect();
+        let list = tile("l", Body::List { lines: lines.clone() });
+        let n = tile("n", Body::Number { value: 3.0, unit: String::new(), good: Good::Down, history: vec![1.0, 5.0, 3.0], state: Some(State::Problem) });
+        let s = tile("s", Body::Status { state: State::Busy, text: "Deploy of the shop, step 3 of 5".into() });
+        let t = tile("t", Body::Text { text: "Sam until Thursday".into() });
+        let l2 = tile("m", Body::List { lines });
+        let lk = crate::inks::SPECTRA6.look();
+        for (w, h) in [(800, 480), (480, 800)] {
+            for others in [[&n, &s, &t, &l2], [&l2, &l2, &l2, &l2], [&n, &s, &t, &n]] {
+                let mut all = vec![Slot { key: "l", tile: Some(&list) }];
+                all.extend(others.iter().map(|o| Slot { key: &o.key, tile: Some(*o) }));
+                assert!(pure(&draw_page(w, h, &lk, "Desk", &all, "Battery 80 %", 2_000, TZ, true)));
+            }
+        }
+        // inside: draw each kind into a short place and look for ink outside it
+        for ch in [88, 93, 104, 120, 150] {
+            for cw in [356, 432] {
+                for t in [&n, &s, &t, &list] {
+                    let mut img = RgbImage::from_pixel(800, 480, Rgb(lk.white));
+                    let mut pen = Pen::new(&mut img);
+                    draw_tile(&mut pen, &lk, &Slot { key: &t.key, tile: Some(t) }, (100, 100, cw, ch), 2_000, TZ);
+                    let outside = img.enumerate_pixels().filter(|(x, y, p)| p.0 != lk.white && !((100..100 + cw as u32).contains(x) && (100..100 + ch as u32).contains(y))).count();
+                    assert_eq!(outside, 0, "{} at {cw}×{ch}", t.key);
+                    // a list shows a line of its own above any count
+                    if t.key == "l" {
+                        let inked = |y0: u32, y1: u32| (y0..y1).any(|y| (100..300).any(|x| img.get_pixel(x, y).0 == lk.black));
+                        assert!(inked(100 + 36, 100 + ch as u32), "list at {cw}×{ch} shows no line");
+                    }
+                }
+            }
+        }
+    }
+
     /// Lines with cells (#51): marks and values in columns, in pure inks at every grid; a plain
     /// line inside them draws as it always did.
     #[test]
@@ -708,6 +755,10 @@ mod examples {
             draw(800, 480, &s6, "Desk", &slots, "", 1_798_000_100, tz).save(dir.join("remora-2x2.png")).unwrap();
             draw_page(800, 480, &s6, "Desk", &slots[..3], "", 1_798_000_100, tz, true).save(dir.join("remora-lead.png")).unwrap();
             draw_page(800, 480, &s6, "Desk", &slots, "", 1_798_000_100, tz, true).save(dir.join("remora-lead-4.png")).unwrap();
+            // five, the most a lead takes, under a title and above a footer
+            let five = [slots[0], slots[1], slots[2], slots[3], slots[1]];
+            draw_page(800, 480, &s6, "Desk", &five, "Battery 80 %", 1_798_000_100, tz, true).save(dir.join("remora-lead-5.png")).unwrap();
+            draw_page(480, 800, &s6, "Desk", &five, "Battery 80 %", 1_798_000_100, tz, true).save(dir.join("remora-upright-lead-5.png")).unwrap();
             draw_page(480, 800, &s6, "Desk", &slots[..3], "", 1_798_000_100, tz, true).save(dir.join("remora-upright-lead.png")).unwrap();
             draw(800, 480, &s6, "Desk", &[slots[0], slots[1], slots[2], slots[3], slots[0], slots[2]], "", 1_798_000_100, tz).save(dir.join("remora-3x2.png")).unwrap();
             draw_page(800, 480, &crate::inks::BW.look(), "Desk", &slots[..3], "", 1_798_000_100, tz, true).save(dir.join("remora-bw-lead.png")).unwrap();
