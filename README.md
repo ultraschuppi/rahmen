@@ -197,7 +197,9 @@ is no certificate and no app to sign.
 
 1. Open the [installer](https://ultraschuppi.github.io/rahmen/) in Chrome or Edge on a
    computer (the web app links to it under **Settings › Frame**), plug the panel in by USB and
-   press **Install**.
+   press **Install**. Where you reach the web app over https, **Settings › Frame** installs
+   by itself, without the detour, and connects the panel when it reports. No computer at
+   hand? Chrome on an Android phone does it as well, with the panel on the phone's USB-C port.
 2. The page then asks for your Wi-Fi. The panel joins it and finds the server on your network
    by itself.
 3. The web app shows “A frame is calling in” → **Connect**. The panel shows a code that leads
@@ -467,7 +469,8 @@ nach der Einstellung **Einstellungen › Language / Sprache**.
    jedes kleine Panel hat dort seine eigene: quer oder hochkant).
 
    Auch ein Seeed reTerminal E1002 (800×480) geht als kleines Panel, neben dem Rahmen oder allein:
-   den [Installer](https://ultraschuppi.github.io/rahmen/) in Chrome oder Edge öffnen, das Panel per
+   den [Installer](https://ultraschuppi.github.io/rahmen/) in Chrome oder Edge öffnen (auch Chrome auf
+   einem Android-Handy, das Panel dann am USB-C-Anschluss des Handys), das Panel per
    USB anstecken, **Installieren** drücken und das WLAN eingeben. Das Panel findet den Server selbst;
    in der Web-App **Verbinden** tippen. Es zeigt dieselben Bilder im selben Takt, ohne die Info-Spalte.
    Unter **Einstellungen › Rahmen › Seiten und Zeitplan** bekommt es eigene Seiten: Kacheln (Zahl,

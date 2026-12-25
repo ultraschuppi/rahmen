@@ -21,12 +21,32 @@ $('nav.tabs').setAttribute('aria-label', t('Sections', 'Bereiche'));
   $$('.tabs a').forEach((a) => { const l = $('.label', a); if (l && tabNames[a.dataset.tab]) l.textContent = tabNames[a.dataset.tab]; });
 }
 
+// ESP Web Tools asks for the Wi-Fi password in a field that hides what is typed and has no
+// way to show it. Its dialog is added to the page when it opens: give the field a switch.
+function wifiPasswordSwitch(show, hide) {
+  if (wifiPasswordSwitch.on) return;
+  wifiPasswordSwitch.on = setInterval(() => {
+    const dialog = document.querySelector('ewt-install-dialog');
+    const field = dialog && dialog.shadowRoot && dialog.shadowRoot.querySelector('ew-filled-text-field[name=password]');
+    if (!field || field.querySelector('[slot=trailing-icon]')) return;
+    const b = document.createElement('button');
+    b.slot = 'trailing-icon'; b.type = 'button'; b.textContent = show;
+    b.style.cssText = 'font:inherit;font-size:13px;background:none;border:0;color:inherit;cursor:pointer;padding:0 12px';
+    b.onclick = () => { const hidden = field.type === 'password'; field.type = hidden ? 'text' : 'password'; b.textContent = hidden ? hide : show; };
+    field.append(b);
+  }, 400);
+}
+// the page that waits for a panel being installed from here (Settings › Frame); a new one replaces it
+let flashWatch = null;
+let webBuild = null, webStale = false;
 async function api(path, opts = {}) {
   const o = { ...opts, headers: { 'x-lang': LANG, ...(opts.headers || {}) } };
   if (o.json !== undefined) { o.body = JSON.stringify(o.json); o.headers['content-type'] = 'application/json'; delete o.json; }
   const r = await fetch(path, o);
   const ct = r.headers.get('content-type') || '';
   const data = ct.includes('json') ? await r.json() : null;
+  // the server was updated while this page stayed open: it is reloaded at the next step (route)
+  if (data && data.web) { if (!webBuild) webBuild = data.web; else if (data.web !== webBuild) webStale = true; }
   if (r.status === 401 && !path.startsWith('/api/auth')) { needLogin(); throw new Error(t('Please sign in.', 'Bitte anmelden.')); }
   if (!r.ok) throw new Error((data && data.error) || t(`Error ${r.status}`, `Fehler ${r.status}`));
   return data;
@@ -154,6 +174,7 @@ document.addEventListener('click', async (e) => {
 });
 
 async function route() {
+  if (webStale) return location.reload();
   const hash = location.hash.replace(/^#\/?/, '') || 'jetzt';
   const [pathPart, query] = hash.split('?');
   const [name, arg] = pathPart.split('/');
@@ -808,16 +829,23 @@ routes.rahmen = async () => {
   }
   // every connected frame says for itself how it hangs; before one is there, how the first will
   const hasFrame = st.panels.some((p) => !p.model);
+  // a browser lets a page talk to USB only over https or on localhost (Chrome, Edge); elsewhere the installer page does it
+  const canFlash = window.isSecureContext && 'serial' in navigator;
   html += `<section class="card"><h2>${hasFrame ? t('Test pattern', 'Testbild') : t('Orientation', 'Ausrichtung')}</h2>
       ${hasFrame ? '' : `<label class="field">${t('How the frame will hang', 'So wird der Rahmen hängen')}<select id="mount">${data.mounts.map((m) => `<option value="${m.id}" ${m.id === s.display.mount ? 'selected' : ''}>${m.label}</option>`).join('')}</select></label>`}
       <label class="switch"><span>${t('Send test pattern', 'Testbild senden')}<br><span class="small muted">${t('The arrow must point up on the wall.', 'Der Pfeil muss an der Wand nach oben zeigen.')}</span></span><input type="checkbox" id="test" ${s.display.test_pattern ? 'checked' : ''}></label>
       ${s.display.test_pattern ? `<div class="frame ${data.frame_mount.startsWith('portrait') ? 'portrait' : 'landscape'}"><img src="/test-pattern?t=${Date.now()}" alt="${t('Test pattern', 'Testbild')}"></div>` : ''}
     </section>
     <section class="card"><h2>${t('Add a small panel', 'Ein kleines Panel hinzufügen')}</h2>
-      <p class="small muted">${t('A small e-paper panel (so far the Seeed reTerminal E1002) gets its firmware and your Wi-Fi from a web page: plug it into a computer by USB and open the installer in Chrome or Edge. The panel then finds this server by itself and shows up here to connect. Later it updates itself from this server.', 'Ein kleines E-Paper-Panel (bisher das Seeed reTerminal E1002) bekommt seine Firmware und euer WLAN von einer Webseite: per USB an einen Computer stecken und den Installer in Chrome oder Edge öffnen. Das Panel findet diesen Server dann selbst und erscheint hier zum Verbinden. Später aktualisiert es sich von diesem Server.')}</p>
+      <p class="small muted">${canFlash
+        ? t('A small e-paper panel (so far the Seeed reTerminal E1002) gets its firmware and your Wi-Fi right from here: plug it into this computer or Android phone with a USB cable that carries data and press the button. The panel then finds this server by itself and shows up on this page to connect. Later it updates itself from this server.', 'Ein kleines E-Paper-Panel (bisher das Seeed reTerminal E1002) bekommt seine Firmware und euer WLAN direkt von hier: mit einem USB-Kabel, das Daten überträgt, an diesen Computer oder dieses Android-Handy stecken und den Knopf drücken. Das Panel findet diesen Server dann selbst und erscheint auf dieser Seite zum Verbinden. Später aktualisiert es sich von diesem Server.')
+        : t('A small e-paper panel (so far the Seeed reTerminal E1002) gets its firmware and your Wi-Fi from a web page: plug it into a computer by USB and open the installer in Chrome or Edge. The panel then finds this server by itself and shows up here to connect. Later it updates itself from this server.', 'Ein kleines E-Paper-Panel (bisher das Seeed reTerminal E1002) bekommt seine Firmware und euer WLAN von einer Webseite: per USB an einen Computer stecken und den Installer in Chrome oder Edge öffnen. Das Panel findet diesen Server dann selbst und erscheint hier zum Verbinden. Später aktualisiert es sich von diesem Server.')}</p>
+      ${canFlash ? `<div id="flashbox"><button id="flash">${t('Set up a panel from here', 'Ein Panel von hier einrichten')}</button></div>` : ''}
       ${st.panel_installer
-        ? `<a class="btn" href="${esc(st.panel_installer)}" target="_blank" rel="noopener">${t('Open the installer', 'Installer öffnen')}</a>`
-        : `<p class="small muted">${t('The installer page cannot be reached right now. A panel that already runs the firmware can be set up with a phone: its screen says how.', 'Die Installer-Seite ist gerade nicht erreichbar. Ein Panel, auf dem die Firmware schon läuft, lässt sich mit dem Handy einrichten: auf seinem Bildschirm steht, wie.')}</p>`}
+        ? (canFlash
+          ? `<p class="small muted">${t('Or use the <a href="' + esc(st.panel_installer) + '" target="_blank" rel="noopener">installer page</a>, which does the same from any computer.', 'Oder die <a href="' + esc(st.panel_installer) + '" target="_blank" rel="noopener">Installer-Seite</a> nehmen, die dasselbe von jedem Computer aus macht.')}</p>`
+          : `<a class="btn" href="${esc(st.panel_installer)}" target="_blank" rel="noopener">${t('Open the installer', 'Installer öffnen')}</a>`)
+        : (canFlash ? '' : `<p class="small muted">${t('The installer page cannot be reached right now. A panel that already runs the firmware can be set up with a phone: its screen says how.', 'Die Installer-Seite ist gerade nicht erreichbar. Ein Panel, auf dem die Firmware schon läuft, lässt sich mit dem Handy einrichten: auf seinem Bildschirm steht, wie.')}</p>`)}
     </section>
     <section class="card"><h2>${t('Add a picture address', 'Eine Bildadresse hinzufügen')}</h2>
       <p class="small muted">${t('For a display without our firmware that can show a picture from a web address: ESPHome, a Pi with an Inky panel, a photo frame firmware with “fetch from URL”. It gets an address on your home network that always returns its current picture, already in the display’s colours. Like a small panel it can show the frame’s photos or pages of its own. Nothing of this is on until you add one; “Remove” turns it off again.', 'Für ein Display ohne unsere Firmware, das ein Bild von einer Webadresse zeigen kann: ESPHome, ein Pi mit Inky-Panel, eine Bilderrahmen-Firmware mit „Bild von URL holen“. Es bekommt eine Adresse im WLAN zu Hause, die immer sein aktuelles Bild liefert, schon in den Farben des Displays. Wie ein kleines Panel zeigt es die Bilder des Rahmens oder eigene Seiten. Nichts davon ist an, bevor ihr eine anlegt; „Entfernen“ schaltet es wieder ab.')}</p>
@@ -843,6 +871,72 @@ routes.rahmen = async () => {
   if ($('#save')) $('#save').onclick = async () => { try { await api('/api/settings', { method: 'PUT', json: s }); toast(t('Saved. The pictures are being redrawn.', 'Gespeichert. Die Bilder werden neu berechnet.')); routes.rahmen(); } catch (e) { fail(e); } };
   $('#test').onchange = async (e) => { s.display.test_pattern = e.target.checked; try { await api('/api/settings', { method: 'PUT', json: s }); } catch (err) { fail(err); } routes.rahmen(); };
   $$('[data-approve]').forEach((b) => b.onclick = async () => { await api(`/api/panels/${b.dataset.approve}/approve`, { method: 'POST' }); toast(t('Connected', 'Verbunden')); routes.rahmen(); });
+  if ($('#flash')) $('#flash').onclick = async (e) => {
+    const b = e.target, label = b.textContent;
+    // not with a page from before an update: its steps may no longer be the server's
+    if (webStale) return location.reload();
+    b.disabled = true; b.textContent = t('Fetching the firmware …', 'Hole die Firmware …');
+    try {
+      // the server fetches ESP Web Tools and the firmware when first asked (installer.rs)
+      const r = await api('/api/installer', { method: 'POST' });
+      await import(r.tools);
+      wifiPasswordSwitch(t('Show', 'Zeigen'), t('Hide', 'Verbergen'));
+      $('#flashbox').innerHTML = `<div class="stack">${r.boards.map((x) => `<esp-web-install-button manifest="${esc(x.manifest)}">
+          <button slot="activate">${t('Install on', 'Installieren auf')} ${esc(x.name)}</button>
+          <span slot="unsupported" class="warn">${t('This browser cannot talk to devices over USB. Use Chrome or Edge on a computer, or Chrome on an Android phone.', 'Dieser Browser kann nicht per USB mit Geräten sprechen. Bitte Chrome oder Edge an einem Computer nehmen, oder Chrome auf einem Android-Handy.')}</span>
+          <span slot="not-allowed" class="warn">${t('This page must be opened with https:// for the installation to work.', 'Diese Seite muss mit https:// geöffnet werden, damit die Installation geht.')}</span>
+        </esp-web-install-button>
+        <div class="small muted">${t('Firmware', 'Firmware')} ${esc(x.build)}</div>`).join('')}
+        <div class="small muted">${t('Choose the serial port that appears (often “USB Serial” or “CH340”). After the installation you are asked for your Wi-Fi (2.4 GHz); the password goes over the cable to the panel and nowhere else. The panel then finds this server and is connected by itself; this page then takes you on to it. A panel that was connected before asks to be connected again instead.', 'Den seriellen Anschluss wählen, der erscheint (oft „USB Serial“ oder „CH340“). Nach der Installation werdet ihr nach eurem WLAN gefragt (2,4 GHz); das Passwort geht über das Kabel ans Panel und nirgendwohin sonst. Das Panel findet dann diesen Server und wird von selbst verbunden; diese Seite bringt euch dann zu ihm. Ein Panel, das schon einmal verbunden war, fragt stattdessen, ob es neu verbunden werden darf.')}</div></div>`;
+      // Pressing "Install" tells the server that a panel is coming: it connects that one by
+      // itself. This page follows along and shows it once it is there.
+      $$('#flashbox [slot=activate]').forEach((x) => x.addEventListener('click', async () => {
+        try { await api('/api/installer/expect', { method: 'POST' }); } catch (_) { return; }
+        const known = new Set(st.panels.map((p) => p.device.device_id)), mine = flashWatch = {}, until = Date.now() + 15 * 60 * 1000;
+        // a panel that was connected before keeps its name and has to be let in again by hand
+        const asking = (x) => x.pending.map((d) => `${d.device_id} ${d.asks_again || ''}`).join();
+        const waiting = asking(st);
+        // The installer's own pages after the Wi-Fi is set (visit device, logs, erase) are no
+        // next step here: once the panel has joined, its dialog is closed, which also lets go
+        // of the USB port, and this page says what happens until the panel is there.
+        const joined = () => { const d = document.querySelector('ewt-install-dialog'); return !!(d && d.shadowRoot && d.shadowRoot.querySelector('ewt-page-message[label^="Device connected"]')); };
+        const closeInstaller = () => { const d = document.querySelector('ewt-install-dialog'), inner = d && d.shadowRoot && d.shadowRoot.querySelector('ew-dialog'); try { if (inner) inner.close(); } catch (_) {} };
+        const closeGuide = () => { if ($('#flashwait')) closeSheet(); };
+        let guided = 0, tick = 0;
+        while (flashWatch === mine && Date.now() < until && location.hash === '#/rahmen') {
+          await new Promise((r) => setTimeout(r, 1000));
+          if (flashWatch !== mine) return;
+          if (location.hash !== '#/rahmen') break;
+          if (!guided && joined()) {
+            guided = Date.now();
+            closeInstaller();
+            sheet(`<h2 id="flashwait">${t('The panel is on your Wi-Fi', 'Das Panel ist in eurem WLAN')}</h2>
+              <div class="row"><span class="spinner"></span><span>${t('It is looking for this server now and is connected by itself. That usually takes less than a minute; this page then takes you on to it.', 'Es sucht jetzt diesen Server und wird von selbst verbunden. Das dauert meist weniger als eine Minute; diese Seite bringt euch dann zu ihm.')}</span></div>
+              <p class="small muted">${t('You can unplug the cable.', 'Das Kabel könnt ihr abziehen.')}</p>
+              <p class="small muted" id="flashlate" hidden>${t('It is taking longer than usual. The panel’s screen says what it is doing. It has to be on the same home network as this server; if it shows a code to scan, follow it.', 'Es dauert länger als üblich. Auf dem Bildschirm des Panels steht, was es gerade tut. Es muss im selben Heimnetz sein wie dieser Server; zeigt es einen Code zum Scannen, folgt dem.')}</p>
+              <button id="flashstop">${t('Close', 'Schließen')}</button>`, (card) => { $('#flashstop', card).onclick = closeSheet; });
+          }
+          if (guided && Date.now() - guided > 60000 && $('#flashlate')) $('#flashlate').hidden = false;
+          if (++tick % 2) continue;
+          let now; try { now = await api('/api/state'); } catch (_) { continue; }
+          if (flashWatch !== mine) return;
+          if (location.hash !== '#/rahmen') break;
+          const fresh = now.panels.find((p) => !known.has(p.device.device_id));
+          if (fresh) {
+            closeInstaller(); closeGuide();
+            toast(t('The panel is connected. Here you choose what it shows.', 'Das Panel ist verbunden. Hier legst du fest, was es zeigt.'), 6000);
+            flashWatch = null;
+            location.hash = `#/panel/${fresh.device.device_id}`;
+            return;
+          }
+          if (asking(now) !== waiting) { closeGuide(); toast(t('The panel is waiting to be connected.', 'Das Panel wartet aufs Verbinden.'), 6000); return routes.rahmen(); }
+        }
+        closeGuide();
+        // left the page: nothing is expected any more
+        if (flashWatch === mine) { flashWatch = null; api('/api/installer/expect', { method: 'DELETE' }).catch(() => {}); }
+      }));
+    } catch (err) { fail(err); b.disabled = false; b.textContent = label; }
+  };
   // a picture address's secret is shown once, right after it is made
   const showAddress = (box, r) => {
     // the server's home address; from outside (Tailscale) this page's own address would not work

@@ -81,6 +81,12 @@ pub fn image(paths: &Paths, kind: &str) -> Option<Image> {
     image
 }
 
+/// The build's name, if these bytes are a full image for a first install (`-full.bin`):
+/// bootloader first, the application with its name further in.
+pub(crate) fn full_image(bytes: &[u8]) -> Option<String> {
+    build_name(bytes).filter(|_| bytes.first() == Some(&IMAGE_MAGIC) && application(bytes).is_none())
+}
+
 fn build_name(image: &[u8]) -> Option<String> {
     let start = image.windows(MARKER.len()).position(|w| w == MARKER)? + MARKER.len();
     let len = image[start..].iter().position(|b| *b == 0)?;
@@ -138,7 +144,7 @@ pub fn keep_current(st: &crate::Shared, kinds: Vec<&'static str>) {
     });
 }
 
-enum Fetch {
+pub(crate) enum Fetch {
     NotInRelease,
     Failed(anyhow::Error),
 }
@@ -149,7 +155,8 @@ impl<E: Into<anyhow::Error>> From<E> for Fetch {
     }
 }
 
-fn fetch(paths: &Paths, missing: &[&str]) -> Result<(), Fetch> {
+/// A file of this version's release, checked against the release's `SHA256SUMS-firmware`.
+pub(crate) fn from_release(asset: &str, limit: u64) -> Result<Vec<u8>, Fetch> {
     let version = update::CURRENT;
     let base = format!("https://github.com/{}/releases/download/v{version}", update::REPO);
     let sums = match update::download(&format!("{base}/SHA256SUMS-firmware"), 64 * 1024) {
@@ -157,21 +164,26 @@ fn fetch(paths: &Paths, missing: &[&str]) -> Result<(), Fetch> {
         Err(e) if not_found(&e) => return Err(Fetch::NotInRelease),
         Err(e) => return Err(e.into()),
     };
+    let want = sums
+        .lines()
+        .find_map(|l| {
+            let mut p = l.split_whitespace();
+            let (h, n) = (p.next()?, p.next()?);
+            (n.trim_start_matches('*') == asset).then(|| h.to_lowercase())
+        })
+        .ok_or(Fetch::NotInRelease)?;
+    let bytes = update::download(&format!("{base}/{asset}"), limit)?;
+    let got = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect::<String>();
+    if got != want {
+        return Err(anyhow!("{asset}: checksum does not match").into());
+    }
+    Ok(bytes)
+}
+
+fn fetch(paths: &Paths, missing: &[&str]) -> Result<(), Fetch> {
     for &kind in missing {
         let asset = format!("rahmen-firmware-{kind}.bin");
-        let want = sums
-            .lines()
-            .find_map(|l| {
-                let mut p = l.split_whitespace();
-                let (h, n) = (p.next()?, p.next()?);
-                (n.trim_start_matches('*') == asset).then(|| h.to_lowercase())
-            })
-            .ok_or(Fetch::NotInRelease)?;
-        let bytes = update::download(&format!("{base}/{asset}"), MAX_IMAGE)?;
-        let got = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect::<String>();
-        if got != want {
-            return Err(anyhow!("{asset}: checksum does not match").into());
-        }
+        let bytes = from_release(&asset, MAX_IMAGE)?;
         let Some(build) = application(&bytes) else {
             return Err(anyhow!("{asset} is not a firmware image").into());
         };
@@ -187,7 +199,7 @@ fn fetch(paths: &Paths, missing: &[&str]) -> Result<(), Fetch> {
 
 /// Whether a download failed because the file is not there (and not the network).
 fn not_found(e: &anyhow::Error) -> bool {
-    matches!(e.downcast_ref::<ureq::Error>(), Some(ureq::Error::StatusCode(404)))
+    e.downcast_ref::<update::NotThere>().is_some()
 }
 
 /// Whether the installer page is published (GitHub Pages has to be switched on for the

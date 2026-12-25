@@ -172,6 +172,8 @@ pub async fn state(State(st): State<Shared>) -> R {
         let trips = sources::trip_views_in(&st2.db, &sc.s, sc.date_of(t), crate::i18n::lang());
         json!({
             "now": t,
+            // which web app this server has: a page loaded before an update notices and reloads
+            "web": web_build(),
             "current": cur, "next": next,
             "panel": panel, "panels": panels, "pending": pending,
             "panel_installer": crate::firmware::installer_published().then(crate::firmware::installer_url),
@@ -934,6 +936,51 @@ pub async fn occasion_delete(State(st): State<Shared>, Path(id): Path<i64>) -> R
 pub struct PanelBody {
     name: Option<String>,
     mount: Option<String>,
+}
+
+/// A short name for the web app as built into this program (it changes with every change to it).
+fn web_build() -> &'static str {
+    use sha2::{Digest, Sha256};
+    static BUILD: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| Sha256::digest(include_str!("../web/app.js")).iter().take(6).map(|b| format!("{b:02x}")).collect());
+    &BUILD
+}
+
+/// Gets ready what the web app needs to install a new small panel over USB (`installer.rs`).
+pub async fn installer(State(st): State<Shared>) -> R {
+    let st2 = st.clone();
+    match blocking(move || crate::installer::prepare(&st2.paths)).await? {
+        Ok(ready) => Ok(Json(ready).into_response()),
+        Err(e) => Err(ApiError(StatusCode::BAD_GATEWAY, format!("{e:#}"))),
+    }
+}
+
+/// The person pressed "Install": the panel that reports next is connected by itself.
+pub async fn installer_expect(State(st): State<Shared>) -> R {
+    crate::installer::expect(&st.db)?;
+    Ok(Json(json!({ "seconds": crate::installer::EXPECT_S })).into_response())
+}
+
+/// The person left the page before a panel came.
+pub async fn installer_expect_no_more(State(st): State<Shared>) -> R {
+    crate::installer::expect_no_more(&st.db)?;
+    Ok(Json(json!({ "ok": true })).into_response())
+}
+
+/// A file of ESP Web Tools. The version is part of the address, so a browser may keep it.
+pub async fn installer_tool(State(st): State<Shared>, Path((version, file)): Path<(String, String)>) -> R {
+    let bytes = blocking(move || crate::installer::tool(&st.paths, &version, &file)).await?.ok_or_else(not_found)?;
+    Ok(([("content-type", "text/javascript; charset=utf-8"), ("cache-control", "private, max-age=86400")], bytes).into_response())
+}
+
+/// A board's manifest (`<kind>.json`) or its full image (`<kind>-full.bin`).
+pub async fn installer_file(State(st): State<Shared>, Path(file): Path<String>) -> R {
+    if let Some(kind) = file.strip_suffix(".json").map(str::to_owned) {
+        let manifest = blocking(move || crate::installer::manifest(&st.paths, &kind)).await?.ok_or_else(not_found)?;
+        return Ok(([("cache-control", "no-store")], Json(manifest)).into_response());
+    }
+    let bytes = blocking(move || crate::installer::image(&st.paths, &file)).await?.ok_or_else(not_found)?;
+    Ok(([("content-type", "application/octet-stream"), ("cache-control", "no-store")], bytes).into_response())
 }
 
 pub async fn panel_action(State(st): State<Shared>, Path((id, action)): Path<(String, String)>, body: Option<Json<PanelBody>>) -> R {

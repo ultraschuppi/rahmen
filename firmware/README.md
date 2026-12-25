@@ -11,7 +11,8 @@ released firmware on a panel, and a rahmen server keeps its panels up to date ov
 
 ## How a panel gets going
 
-1. **Firmware.** The web installer flashes it over USB (Chrome or Edge on a computer).
+1. **Firmware.** The web installer flashes it over USB (Chrome or Edge on a computer, or Chrome on
+   an Android phone with the panel on its USB-C port).
 2. **Wi-Fi.** Right after flashing, the installer page asks for the Wi-Fi and sends it over the
    cable ([Improv](https://www.improv-wifi.com/serial/), `src/improv.rs`). Without a computer:
    a panel that has no Wi-Fi to join opens its own, `rahmen-setup`, and shows its password and a
@@ -102,6 +103,10 @@ To try the web installer with a local build: copy `installer/index.html`, `out/<
 `out/…-full.bin` into one folder, run `installer/tools.sh <folder>` (it adds ESP Web Tools in
 the pinned version) and serve the folder on `localhost` (browsers allow USB access only there
 or with https).
+
+A rahmen server installs from its own web app as well (**Settings › Frame**), where the browser
+allows it: on `localhost` or over https. A self-built server takes `out/…-full.bin` from its
+data folder as `firmware/<board>-full.bin`.
 
 ## Adding a board
 
