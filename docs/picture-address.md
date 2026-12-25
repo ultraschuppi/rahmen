@@ -17,7 +17,7 @@ stops working at once. **Remove** turns the address off for good.
 - A PNG in the display's size and native orientation, already dithered to its inks (six colours
   or black and white). A client that maps each colour to its nearest ink paints it exactly.
 - Like a small panel it shows the frame's photos (without the information column), or pages of
-  its own: **Pages and schedule** on its card. **How it hangs** turns the picture for a display
+  its own: **Pages and schedule** on its card ([Pages and tiles](pages.md)). **How it hangs** turns the picture for a display
   that stands upright.
 - `ETag`: send it back as `If-None-Match` and you get `304 Not Modified` while nothing changed.
   That spares the display a refresh.
