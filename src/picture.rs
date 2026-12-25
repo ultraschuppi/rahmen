@@ -323,13 +323,32 @@ mod tests {
                 let (frame, _) = hung.render(&photo, None, "crop", &d, &t).unwrap();
                 h.update(&frame);
                 h.update(png(p, &frame).unwrap());
-                let board = crate::board::draw(hung.w(), hung.h(), &p.inks.look(), "Pinned", &[crate::board::Slot { key: "x", tile: None }], "Battery 80 %", 1_798_000_100, chrono_tz::Europe::Berlin);
+                let board = crate::board::scaled(hung.w(), hung.h(), p.scale, |w, h| crate::board::draw(w, h, &p.inks.look(), "Pinned", &[crate::board::Slot { key: "x", tile: None }], "Battery 80 %", 1_798_000_100, chrono_tz::Europe::Berlin));
                 h.update(hung.pack(&crate::render::quantize(&board, p.inks.pure, false)));
             }
         }
         let got: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
         // made on main before #46; must not change
         assert_eq!(got, "4f2b7e5dddf02c0dbedec1ba61cba46d90380b5610c50fc27ea05c39ce337d63");
+    }
+
+    /// Tiles on a sharp screen are drawn at the 7.3" panel's density and enlarged (#49): on a
+    /// Kindle Paperwhite they cover about four times the pixels, and every preset's scale fits.
+    #[test]
+    fn tiles_keep_their_size_on_sharp_screens() {
+        for p in panels::ALL {
+            assert!(p.scale >= 1 && p.w % p.scale == 0 && p.h % p.scale == 0, "{}", p.kind);
+        }
+        let p = &panels::PIC_KINDLE_HD;
+        assert_eq!(p.scale, 2);
+        let hung = Hung::flat(p);
+        let slots = [crate::board::Slot { key: "x", tile: None }];
+        let draw = |w, h| crate::board::draw(w, h, &p.inks.look(), "Pinned", &slots, "Battery 80 %", 1_798_000_100, chrono_tz::Europe::Berlin);
+        let dark = |img: &image::RgbImage| img.pixels().filter(|px| px[0] < 128).count() as f64;
+        let (big, plain) = (crate::board::scaled(hung.w(), hung.h(), p.scale, draw), draw(hung.w(), hung.h()));
+        assert_eq!((big.width(), big.height()), (hung.w(), hung.h()));
+        let ratio = dark(&big) / dark(&plain);
+        assert!(ratio > 2.5, "ink grew only {ratio:.2}×");
     }
 
     /// A Kindle (#46): an 8-bit grey PNG without alpha in its own portrait buffer, sixteen levels

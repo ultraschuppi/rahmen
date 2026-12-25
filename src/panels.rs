@@ -43,6 +43,10 @@ pub struct Small {
     pub firmware: bool,
     /// Its own buffer stands in portrait (a Kindle): `w` < `h`, and it hangs upright unless set otherwise.
     pub upright: bool,
+    /// Tile pages are drawn at `w / scale` × `h / scale` and enlarged, so text on a sharp screen
+    /// comes out about as large on the wall as on the 7.3" panel (~128 dpi) they are laid out
+    /// for (#49). 1 near that density; must divide `w` and `h`. Photos keep the full size.
+    pub scale: u32,
     /// Battery voltage in mV → percent.
     battery: &'static [(f64, f64)],
 }
@@ -57,20 +61,21 @@ pub const E1002: Small = Small {
     inks: &SPECTRA6,
     firmware: true,
     upright: false,
+    scale: 1,
     battery: &[(3270.0, 0.0), (3410.0, 10.0), (3750.0, 50.0), (3960.0, 90.0), (4150.0, 100.0)],
 };
 
 /// Picture addresses (#42): a panel of this size and these inks, driven by whatever fetches the
 /// picture (ESPHome, a script on a Pi, another firmware). More only for devices someone has.
-pub const PIC_S6: Small = Small { kind: "picture_spectra6_800x480", id_prefix: "pic_", key: "pic6", name: "Spectra 6 · 800×480", w: 800, h: 480, inks: &SPECTRA6, firmware: false, upright: false, battery: &[] };
-pub const PIC_BW: Small = Small { kind: "picture_bw_800x480", id_prefix: "pic_", key: "picbw", name: "1-bit · 800×480", w: 800, h: 480, inks: &BW, firmware: false, upright: false, battery: &[] };
-pub const PIC_S6_LARGE: Small = Small { kind: "picture_spectra6_1600x1200", id_prefix: "pic_", key: "pic6l", name: "Spectra 6 · 1600×1200", w: 1600, h: 1200, inks: &SPECTRA6, firmware: false, upright: false, battery: &[] };
+pub const PIC_S6: Small = Small { kind: "picture_spectra6_800x480", id_prefix: "pic_", key: "pic6", name: "Spectra 6 · 800×480", w: 800, h: 480, inks: &SPECTRA6, firmware: false, upright: false, scale: 1, battery: &[] };
+pub const PIC_BW: Small = Small { kind: "picture_bw_800x480", id_prefix: "pic_", key: "picbw", name: "1-bit · 800×480", w: 800, h: 480, inks: &BW, firmware: false, upright: false, scale: 1, battery: &[] };
+pub const PIC_S6_LARGE: Small = Small { kind: "picture_spectra6_1600x1200", id_prefix: "pic_", key: "pic6l", name: "Spectra 6 · 1600×1200", w: 1600, h: 1200, inks: &SPECTRA6, firmware: false, upright: false, scale: 1, battery: &[] };
 
 /// Old Kindles behind a picture address (#46): sixteen greys, their buffer in portrait. Untested on
 /// hardware. 600×800: Kindle 3/Keyboard, 4, Touch, Basic 7th, 8th and 10th generation.
 /// 1072×1448: Paperwhite 3 and 4, Voyage, Oasis 1, Basic 2022 and 2024.
-pub const PIC_KINDLE: Small = Small { kind: "picture_kindle_600x800", id_prefix: "pic_", key: "kin", name: "Kindle · 600×800", w: 600, h: 800, inks: &GREY16, firmware: false, upright: true, battery: &[] };
-pub const PIC_KINDLE_HD: Small = Small { kind: "picture_kindle_1072x1448", id_prefix: "pic_", key: "kinhd", name: "Kindle · 1072×1448", w: 1072, h: 1448, inks: &GREY16, firmware: false, upright: true, battery: &[] };
+pub const PIC_KINDLE: Small = Small { kind: "picture_kindle_600x800", id_prefix: "pic_", key: "kin", name: "Kindle · 600×800", w: 600, h: 800, inks: &GREY16, firmware: false, upright: true, scale: 1, battery: &[] };
+pub const PIC_KINDLE_HD: Small = Small { kind: "picture_kindle_1072x1448", id_prefix: "pic_", key: "kinhd", name: "Kindle · 1072×1448", w: 1072, h: 1448, inks: &GREY16, firmware: false, upright: true, scale: 2, battery: &[] };
 
 pub const ALL: [&Small; 6] = [&E1002, &PIC_S6, &PIC_BW, &PIC_S6_LARGE, &PIC_KINDLE, &PIC_KINDLE_HD];
 
