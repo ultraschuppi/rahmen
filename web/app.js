@@ -1990,7 +1990,7 @@ function tileSheet(x) {
 
 // Pages and schedule of one small panel
 routes.panel = async (id) => {
-  const [p, { tiles }] = await Promise.all([op('panels_get', { id }), op('tiles_list')]);
+  const [p, { tiles }, { tokens }] = await Promise.all([op('panels_get', { id }), op('tiles_list'), op('tokens_list').catch(() => ({ tokens: null }))]);
   if (!p.pages_of_its_own) { view.innerHTML = `<div class="spread"><a class="btn" href="#/rahmen">${t('‹ Frame', '‹ Rahmen')}</a></div><div class="hint">${t('The large frame is set up under Schedule, Info and Settings.', 'Der große Rahmen wird unter Programm, Infos und Einstellungen eingerichtet.')}</div>`; return; }
   const cfg = { mode: p.mode, mirror: { kind: 'photo', title: '', tiles: [], ...p.mirror }, pages: Object.entries(p.pages).map(([name, pg]) => ({ name, ...pg })), schedule: p.schedule.map((e) => ({ ...e })), powered: !!p.powered, redraw: p.redraw_minutes };
   // on mains power (#52): only panels with our firmware say how often they may redraw
@@ -2000,10 +2000,13 @@ routes.panel = async (id) => {
   const label = (key) => { const x = tiles.find((y) => y.key === key); return x ? x.label : key; };
   const max = (pg) => pg.kind === 'board' ? (pg.lead ? p.limits.tiles_with_a_lead : p.limits.tiles_on_a_board) : p.limits.tiles_under_a_photo;
   // what a page sends: a lead only on a board
-  const pageOut = (pg) => ({ kind: pg.kind, title: pg.kind === 'board' ? pg.title || '' : '', tiles: pg.tiles || [], ...(pg.kind === 'board' && pg.lead ? { lead: true } : {}) });
+  const pageOut = (pg) => ({ kind: pg.kind, title: pg.kind === 'board' ? pg.title || '' : '', tiles: pg.tiles || [], ...(pg.kind === 'board' && pg.lead ? { lead: true } : {}), ...(pg.owner ? { owner: pg.owner } : {}) });
+  // a page a token made (#62): it changes only those; the household can change or remove them too
+  const gone = (o) => tokens && !tokens.some((k) => k.name === o);
+  const ownerNote = (pg) => pg.owner ? `<div class="small muted">${gone(pg.owner) ? t(`Made by “${esc(pg.owner)}”, which no longer has access.`, `Angelegt von „${esc(pg.owner)}“, das keinen Zugang mehr hat.`) : t(`Made by “${esc(pg.owner)}”. It changes this page and its times; you can too.`, `Angelegt von „${esc(pg.owner)}“. Es ändert diese Seite und ihre Zeiten; ihr könnt das auch.`)}</div>` : '';
   let dirty = false;
   // i === 'mirror': the one page a panel shows that follows the frame's times
-  const pageCard = (pg, i) => `<section class="card stack" data-page="${i}">
+  const pageCard = (pg, i) => `<section class="card stack" data-page="${i}">${i === 'mirror' ? '' : ownerNote(pg)}
       <div class="row">${i === 'mirror' ? '' : `<label class="field grow">${t('Name of the page', 'Name der Seite')}<input type="text" data-f="name" maxlength="64" autocapitalize="off" value="${esc(pg.name)}"></label>`}
       <label class="field grow">${t('Shows', 'Zeigt')}<select data-f="kind"><option value="board" ${pg.kind === 'board' ? 'selected' : ''}>${t('Tiles', 'Kacheln')}</option><option value="photo" ${pg.kind === 'photo' ? 'selected' : ''}>${i === 'mirror' ? t('The frame’s photo', 'Das Foto des Rahmens') : t('A photo', 'Ein Foto')}</option></select></label></div>
       ${pg.kind === 'board' ? `<label class="field">${t('Heading (optional)', 'Überschrift (optional)')}<input type="text" data-f="title" maxlength="40" value="${esc(pg.title || '')}"></label>
@@ -2013,7 +2016,7 @@ routes.panel = async (id) => {
         ${(pg.tiles || []).length < max(pg) ? `<select data-addtile><option value="">${t('Add a tile …', 'Kachel hinzufügen …')}</option>${tiles.filter((x) => !(pg.tiles || []).includes(x.key)).map((x) => `<option value="${esc(x.key)}">${esc(x.label)} (${esc(x.key)})</option>`).join('')}</select>` : ''}</div>
       <div data-prev></div>
       <div class="row"><button data-preview>${t('Preview', 'Vorschau')}</button>${i === 'mirror' ? '' : `<button class="danger" data-delpage>${t('Remove page', 'Seite entfernen')}</button>`}</div></section>`;
-  const entryCard = (e, i) => `<section class="card stack" data-entry="${i}">
+  const entryCard = (e, i) => `<section class="card stack" data-entry="${i}">${e.owner ? `<div class="small muted">${t(`Set by “${esc(e.owner)}”.`, `Eingetragen von „${esc(e.owner)}“.`)}</div>` : ''}
       <div class="row"><label class="field grow">${t('Page', 'Seite')}<select data-f="page">${cfg.pages.map((pg) => `<option ${pg.name === e.page ? 'selected' : ''}>${esc(pg.name)}</option>`).join('')}</select></label>
       <label class="field">${e.every_minutes ? t('From', 'Von') : t('At', 'Um')}<input type="time" data-f="from" value="${esc(e.from)}"></label></div>
       <div class="chips">${days.map(([k, l]) => `<button class="chip ${!(e.days || []).length || e.days.includes(k) ? 'on' : ''}" data-day="${k}">${l}</button>`).join('')}</div>
@@ -2044,30 +2047,34 @@ routes.panel = async (id) => {
       $$('[data-f]', el).forEach((inp) => inp.onchange = () => {
         const f = inp.dataset.f, old = pg.name;
         pg[f] = f === 'name' ? inp.value.trim().toLowerCase() : inp.value;
+        // what it shows changed by you: the page is yours now (#62)
+        if (f === 'kind') delete pg.owner;
         if (f === 'name') cfg.schedule.forEach((e) => { if (e.page === old) e.page = pg.name; });
         if (f === 'kind') pg.tiles = (pg.tiles || []).slice(0, max(pg));
         // only tiles, like the frame: start with what the frame's column tells
         if (f === 'kind' && mirror && pg.kind === 'board' && !pg.tiles.length) pg.tiles = ['rahmen.weather', 'rahmen.today', 'rahmen.tomorrow'].filter((k) => tiles.some((x) => x.key === k));
         touch(f !== 'title');
       });
-      $$('[data-untile]', el).forEach((b) => b.onclick = () => { pg.tiles.splice(+b.dataset.untile, 1); touch(true); });
+      $$('[data-untile]', el).forEach((b) => b.onclick = () => { pg.tiles.splice(+b.dataset.untile, 1); delete pg.owner; touch(true); });
       const lead = $('[data-lead]', el);
       if (lead) lead.onchange = () => { pg.lead = lead.checked; pg.tiles = (pg.tiles || []).slice(0, max(pg)); touch(true); };
       const add = $('[data-addtile]', el);
-      if (add) add.onchange = () => { if (add.value) { pg.tiles = [...(pg.tiles || []), add.value]; touch(true); } };
+      if (add) add.onchange = () => { if (add.value) { pg.tiles = [...(pg.tiles || []), add.value]; delete pg.owner; touch(true); } };
       $('[data-preview]', el).onclick = async () => { try { $('[data-prev]', el).innerHTML = previewImg(await opImage('panels_preview', { id, draft: pageOut(pg) })); } catch (e) { fail(e); } };
       if (!mirror) $('[data-delpage]', el).onclick = () => { cfg.schedule = cfg.schedule.filter((e) => e.page !== pg.name); cfg.pages.splice(+el.dataset.page, 1); touch(true); };
     });
     $$('[data-entry]').forEach((el) => {
       const e = cfg.schedule[+el.dataset.entry];
-      $$('[data-f]', el).forEach((inp) => inp.onchange = () => { const f = inp.dataset.f; e[f] = f === 'every_minutes' ? Math.max(floor(), parseInt(inp.value, 10) || 30) : inp.value; touch(false); });
+      // a time you changed is yours (#62): the token that set it can no longer take it away
+      $$('[data-f]', el).forEach((inp) => inp.onchange = () => { const f = inp.dataset.f; e[f] = f === 'every_minutes' ? Math.max(floor(), parseInt(inp.value, 10) || 30) : inp.value; const had = !!e.owner; delete e.owner; touch(had); });
       $$('[data-day]', el).forEach((b) => b.onclick = () => {
         const all = days.map(([k]) => k), on = new Set((e.days || []).length ? e.days : all);
         if (on.has(b.dataset.day)) on.delete(b.dataset.day); else on.add(b.dataset.day);
         e.days = on.size === 7 || on.size === 0 ? [] : all.filter((k) => on.has(k));
+        delete e.owner;
         touch(true);
       });
-      $('[data-repeat]', el).onchange = (ev) => { if (ev.target.checked) { e.every_minutes = 30; e.until = e.until || '18:00'; } else { delete e.every_minutes; delete e.until; } touch(true); };
+      $('[data-repeat]', el).onchange = (ev) => { if (ev.target.checked) { e.every_minutes = 30; e.until = e.until || '18:00'; } else { delete e.every_minutes; delete e.until; } delete e.owner; touch(true); };
       $('[data-delentry]', el).onclick = () => { cfg.schedule.splice(+el.dataset.entry, 1); touch(true); };
     });
     if ($('#addpage')) $('#addpage').onclick = () => { let n = 1; while (cfg.pages.some((pg) => pg.name === `page${n}`)) n++; cfg.pages.push({ name: `page${n}`, kind: 'board', title: '', tiles: [] }); touch(true); };
@@ -2078,7 +2085,8 @@ routes.panel = async (id) => {
         const names = cfg.pages.map((pg) => pg.name);
         if (new Set(names).size !== names.length || names.some((n) => !/^[a-z0-9._-]{1,64}$/.test(n))) throw new Error(t('Page names: a-z, 0-9, . _ - and each only once.', 'Seitennamen: a-z, 0-9, . _ - und jeder nur einmal.'));
         const pages = Object.fromEntries(cfg.pages.map(({ name, ...pg }) => [name, pageOut(pg)]));
-        const schedule = cfg.schedule.map((e) => (e.every_minutes ? { days: e.days || [], from: e.from, until: e.until, every_minutes: e.every_minutes, page: e.page } : { days: e.days || [], from: e.from, page: e.page }));
+        // owners go back as they came (#62): the server takes a person's config as it is sent
+        const schedule = cfg.schedule.map((e) => ({ ...(e.every_minutes ? { days: e.days || [], from: e.from, until: e.until, every_minutes: e.every_minutes, page: e.page } : { days: e.days || [], from: e.from, page: e.page }), ...(e.owner ? { owner: e.owner } : {}) }));
         const mirror = pageOut(cfg.mirror);
         await op('panels_configure', { id, mode: cfg.mode, mirror, pages, schedule, ...(canPower ? { powered: cfg.powered, redraw_minutes: cfg.powered && cfg.redraw !== rlim.default ? cfg.redraw : null } : {}) });
         toast(t('Saved', 'Gespeichert')); routes.panel(id);
@@ -2110,7 +2118,7 @@ async function tokenSection(el) {
   $$('[data-grant]', el).forEach((sel) => sel.onchange = async () => {
     if (!sel.value) return;
     const who = (tokens.find((k) => k.id === +sel.dataset.grant) || {}).name || '', where = (small.find((x) => x.id === sel.value) || {}).name || sel.value;
-    if (!confirm(t(`Let “${who}” arrange “${where}”? It may set its pages, schedule, orientation and mains power, and replace pages you made, but only with tiles it fills itself: no photos and none of your appointments.`, `„${who}“ erlauben, „${where}“ einzurichten? Es darf Seiten, Zeitplan, Ausrichtung und Dauerstrom festlegen und eure Seiten ersetzen, aber nur mit Kacheln, die es selbst füllt: keine Fotos und keine eurer Termine.`))) { sel.value = ''; return; }
+    if (!confirm(t(`Let “${who}” arrange “${where}”? It may add pages of its own with times that show them, set how it hangs and its mains power. Your pages and times stay, and switching the mode stays with you while your own pages are scheduled. Its pages show only tiles it fills itself: no photos and none of your appointments. Its times hold until the next time in the schedule.`, `„${who}“ erlauben, „${where}“ einzurichten? Es darf eigene Seiten mit Zeiten dazu anlegen und festlegen, wie es hängt und ob es am Dauerstrom ist. Eure Seiten und Zeiten bleiben, und den Modus wechselt ihr selbst, solange eure eigenen Seiten im Zeitplan stehen. Seine Seiten zeigen nur Kacheln, die es selbst füllt: keine Fotos und keine eurer Termine. Seine Zeiten gelten bis zur nächsten Zeit im Zeitplan.`))) { sel.value = ''; return; }
     try { await op('tokens_grant', { id: +sel.dataset.grant, grant: 'panel.pages', target: sel.value }); toast(t('Allowed', 'Erlaubt')); tokenSection(el); } catch (e) { fail(e); }
   });
   $$('[data-ungrant]', el).forEach((b) => b.onclick = async () => {
