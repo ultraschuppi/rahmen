@@ -6,13 +6,15 @@ supported: the **Seeed reTerminal E1002** (ESP32-S3, 7.3" Spectra 6, 800×480, b
 The device stays simple: it wakes, asks the server for its picture, paints it if it changed, and
 sleeps for as long as the server said. Everything that decides what is shown lives on the server.
 
-Most people never build this: the [web installer](https://ultraschuppi.github.io/rahmen/) puts a
-released firmware on a panel, and a rahmen server keeps its panels up to date over Wi-Fi.
+Most people never build this: a rahmen server's web app (opened over https) or the
+[web installer](https://ultraschuppi.github.io/rahmen/) puts a released firmware on a panel, and
+the server keeps its panels up to date over Wi-Fi.
 
 ## How a panel gets going
 
-1. **Firmware.** The web installer flashes it over USB (Chrome or Edge on a computer, or Chrome on
-   an Android phone with the panel on its USB-C port).
+1. **Firmware.** The server's web app (Settings › Frame, where it is open over https or on
+   `localhost`) or the web installer flashes it over USB (Chrome or Edge on a computer, or
+   Chrome on an Android phone with the panel on its USB-C port).
 2. **Wi-Fi.** Right after flashing, the installer page asks for the Wi-Fi and sends it over the
    cable ([Improv](https://www.improv-wifi.com/serial/), `src/improv.rs`). Without a computer:
    a panel that has no Wi-Fi to join opens its own, `rahmen-setup`, and shows its password and a
@@ -22,7 +24,9 @@ released firmware on a panel, and a rahmen server keeps its panels up to date ov
    instead, for networks where that does not get through. If the server later stops answering
    at its address, the panel looks for it again.
 4. **Connect.** The panel announces itself and shows a code that leads to the server's web app,
-   where somebody presses *Connect* (Settings › Frame). From then on it has a token of its own.
+   where somebody presses *Connect* (Settings › Frame). The next new panel to report within
+   15 minutes of pressing Install in the web app is connected without that. From then on it has
+   a token of its own.
 
 ## How panel and server talk
 

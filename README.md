@@ -195,15 +195,22 @@ rahmen can also feed a Seeed reTerminal E1002 (7.3" Spectra 6, 800×480, battery
 frame or on its own. It runs rahmen's own firmware ([`firmware/`](firmware/README.md)); there
 is no certificate and no app to sign.
 
-1. Open the [installer](https://ultraschuppi.github.io/rahmen/) in Chrome or Edge on a
-   computer (the web app links to it under **Settings › Frame**), plug the panel in by USB and
-   press **Install**. Where you reach the web app over https, **Settings › Frame** installs
-   by itself, without the detour, and connects the panel when it reports. No computer at
-   hand? Chrome on an Android phone does it as well, with the panel on the phone's USB-C port.
-2. The page then asks for your Wi-Fi. The panel joins it and finds the server on your network
-   by itself.
-3. The web app shows “A frame is calling in” → **Connect**. The panel shows a code that leads
-   there.
+1. Put the firmware on the panel over USB, with Chrome or Edge on a computer or with Chrome
+   on an Android phone (the panel on the phone's USB-C port, with a cable that carries data).
+   iPhones, Firefox and Safari cannot reach USB devices. There are two places to start from:
+   - **The web app itself:** **Settings › Frame › Add a small panel › Set up a panel from
+     here**. Browsers only let a page use USB when it was loaded over https, so the button
+     shows when you open the web app by its https address
+     ([from outside](#optional-from-outside-and-share--rahmen)), not by `http://…:8765` at home.
+     The server fetches the firmware that belongs to its version.
+   - **The [installer page](https://ultraschuppi.github.io/rahmen/):** for everyone else. The
+     web app links to it at the same place.
+2. The page then asks for your Wi-Fi (the password can be shown while you type). The panel joins
+   it and finds the server on your network by itself.
+3. Installed from the web app, the panel is connected without asking, and the web app waits for
+   it and opens its page. That holds for the one new panel that reports within 15 minutes of
+   pressing Install. Installed from the installer page, the web app shows “A frame is calling
+   in” → **Connect**; the panel shows a code that leads there.
 
 The panel may also stand upright or upside down: say so under **Settings › Frame**. Photos get
 their portrait crop, and pages of tiles are laid out for the narrow shape.
@@ -233,7 +240,7 @@ picture, already dithered to its inks. It behaves like a small panel (the frame'
 pages of its own). It is off until you add one. Details, an ESPHome example and an Inky script:
 [docs/picture-address.md](docs/picture-address.md).
 
-### Pages of its own, tiles, scripts and assistants
+### Pages of its own and tiles
 
 A small panel can show something else than the frame. Under **Settings › Frame › Pages and
 schedule** you switch it to *Its own pages*:
@@ -253,83 +260,21 @@ schedule** you switch it to *Its own pages*:
 - A **tile** is a small piece of information: a number with its course, a list, a status, a
   text. States are `ok`, `warning`, `problem` and `busy` (something running); on black and white
   they are an empty, a hatched, a full and a half-filled box. The server brings three of its own from the Info tab (`rahmen.weather`, `rahmen.today`,
-  `rahmen.tomorrow`); all others you fill yourself under **Info › Tiles**, or let something else
-  fill them.
+  `rahmen.tomorrow`); all others you fill yourself under **Info › Tiles**, or let a script or
+  an assistant fill them.
 
-That something else needs an **access token** (Settings › Access › Scripts and assistants). A
-token is shown once, can be revoked, and reaches as far as you say: `values` updates tiles of its
-own, `tiles` also creates and deletes them, `all` reaches every tile, the pages and schedules
-of the small panels, your pictures, the frame's programme and the settings. No token ever gets
-a calendar link or a school login, or can change them; none installs or updates anything,
-pairs a device or manages access. Below `all` a token sees only the
-tiles it made itself, so not your appointments. A prefix such as `work.` keeps it to one area. Tokens also work from outside the house, so a work laptop can report in.
-A token below `all` can also be allowed to **arrange one panel** (Settings › Access, under the
-token): it may then set that panel's pages, schedule and mode, how it hangs and its mains-power
-setting, and it may replace pages you made. Its pages can only be boards of tiles it filled
-itself, so no photos and none of your appointments, and it reaches no other panel. You take
-that away on its own, without revoking the token.
+A script or an AI assistant fills tiles and arranges pages with an **access token** (Settings ›
+Access › Scripts and assistants), over HTTP, from the shell with `rahmen api …` or as an MCP
+server at `/mcp`:
 
 ```sh
-# from anywhere, e.g. a cron job on the work laptop
 curl -X PUT http://raspberrypi.fritz.box:8765/api/tiles/work.open_prs \
   -H "Authorization: Bearer rt_…" \
   -d '{"kind": "number", "label": "Open PRs", "value": 12, "good": "down"}'
-# later only the value
-curl -X PUT http://raspberrypi.fritz.box:8765/api/tiles/work.open_prs -H "Authorization: Bearer rt_…" -d '{"value": 9}'
 ```
 
-A list line is a text, or a record with up to three cells (a mark and a short value each), set
-as columns on the right; cells that do not fit go from the right, so put the important one
-first. `indent` (0–2) nests a line under the one before, `head` makes a sub-heading. A list holds
-up to 16 lines and shows as many as fit. `summary` is what a tile says in a strip under a photo.
-
-```sh
-curl -X PUT http://raspberrypi.fritz.box:8765/api/tiles/work.prs -H "Authorization: Bearer rt_…" -d '{
-  "kind": "list", "label": "Pull requests", "summary": "1 failing",
-  "lines": [
-    {"text": "#51 tiles", "cells": [{"state": "busy", "value": "3/5"}, {"state": "ok"}, {"value": "7"}]},
-    {"text": "#53 docs", "indent": 1, "state": "ok", "value": "5/5"},
-    {"text": "#52 power", "state": "problem", "value": "1/5"}
-  ]}'
-```
-
-Everything a script can do is an **operation** with one name, reachable three ways:
-
-| Way | How |
-|-----|-----|
-| HTTP | `POST /api/op/<name>` with the arguments as JSON; `GET /api/op` lists them |
-| Shell | `rahmen api <name> key=value …` with `RAHMEN_URL` and `RAHMEN_TOKEN` set; `rahmen api` lists them. The releases carry the program for Windows and macOS too |
-| MCP | `http://raspberrypi.fritz.box:8765/mcp` (Streamable HTTP), the operations as tools |
-
-The operations: `tiles_kinds`, `tiles_list`, `tiles_get`, `tiles_set`, `tiles_delete`,
-`tiles_restore`, `tiles_preview`, `panels_list`, `panels_get`, `panels_configure`,
-`panels_preview`. The two previews answer with a picture, so an assistant can look at what it
-made. With scope `all` there are also `frame_now`, `programme_get`, `programme_set`,
-`pictures_list`, `pictures_update`, `pictures_delete`, `pictures_restore`, `pictures_show_next`,
-`log_get`, `settings_get` and `settings_set`. Settings come without calendars' links and school
-logins, and `settings_set` takes only what changes:
-
-```sh
-rahmen api settings_set settings='{"schedule": {"paused": true}}'
-```
-
-Such a token also fetches the pictures themselves (`/photos/<id>/image`) and adds one with
-`POST /api/photos`; nothing else of the web app's API.
-
-An assistant that speaks **MCP** connects in one of two ways: with a token in the
-`Authorization` header, or by signing in itself. For the second it only needs the address; rahmen
-then opens its sign-in in your browser and asks how far the assistant may reach (OAuth 2.1 with
-PKCE; dynamic client registration and client metadata documents). What it gets is listed under
-Settings › Access like any token and can be revoked there. Most applications insist on HTTPS for
-this, so use the Tailscale address (below); with a pasted token plain HTTP at home is enough.
-
-```sh
-claude mcp add --transport http rahmen https://<your-pi>.<tailnet>.ts.net/mcp
-```
-
-Per token: 1200 calls an hour, 200 tiles, 16 kB per call. Deleted tiles wait 30 days in the
-trash (Info › Tiles › Deleted tiles). Creating, deleting and changing a panel's pages are noted
-in the log with the token's name.
+What a token reaches, the tile kinds, all operations and connecting an assistant:
+[docs/tiles-and-scripts.md](docs/tiles-and-scripts.md).
 
 ## 3. Information beside the picture
 
@@ -475,15 +420,20 @@ nach der Einstellung **Einstellungen › Language / Sprache**.
    jedes kleine Panel hat dort seine eigene: quer oder hochkant).
 
    Auch ein Seeed reTerminal E1002 (800×480) geht als kleines Panel, neben dem Rahmen oder allein:
-   den [Installer](https://ultraschuppi.github.io/rahmen/) in Chrome oder Edge öffnen (auch Chrome auf
-   einem Android-Handy, das Panel dann am USB-C-Anschluss des Handys), das Panel per
-   USB anstecken, **Installieren** drücken und das WLAN eingeben. Das Panel findet den Server selbst;
-   in der Web-App **Verbinden** tippen. Es zeigt dieselben Bilder im selben Takt, ohne die Info-Spalte.
+   die Firmware kommt per USB aufs Panel, mit Chrome oder Edge am Computer oder mit Chrome auf
+   einem Android-Handy (das Panel am USB-C-Anschluss des Handys). Am einfachsten aus der Web-App
+   selbst: **Einstellungen › Rahmen › Ein kleines Panel hinzufügen › Ein Panel von hier
+   einrichten**. Den Knopf gibt es, wenn ihr die Web-App über ihre https-Adresse öffnet (siehe
+   Punkt 5), denn nur dort lässt der Browser USB zu; sonst führt dieselbe Stelle zum
+   [Installer](https://ultraschuppi.github.io/rahmen/). **Installieren** drücken und das WLAN
+   eingeben. Das Panel findet den Server selbst. Aus der Web-App installiert, wird es ohne
+   Nachfrage verbunden und die Web-App öffnet seine Seite; nach dem Installer tippt ihr in der
+   Web-App **Verbinden**. Es zeigt dieselben Bilder im selben Takt, ohne die Info-Spalte.
    Unter **Einstellungen › Rahmen › Seiten und Zeitplan** bekommt es eigene Seiten: Kacheln (Zahl,
    Liste, Status, Text) oder ein Foto, jeweils zu eigenen Zeiten. Kacheln füllt ihr unter
    **Infos › Kacheln** oder lasst sie von einem Skript oder KI-Assistenten füllen: Zugangs-Token
    unter **Einstellungen › Zugang**, dann per HTTP (`PUT /api/tiles/<name>`), `rahmen api …` oder
-   MCP (`/mcp`). Näheres im englischen Abschnitt „Pages of its own, tiles, scripts and assistants“.
+   MCP (`/mcp`). Näheres (englisch) in [docs/tiles-and-scripts.md](docs/tiles-and-scripts.md).
 
    Ein Display ohne unsere Firmware, das ein Bild von einer Webadresse holen kann (ESPHome, ein Pi
    mit Inky Impression, eine Bilderrahmen-Firmware), bekommt unter **Einstellungen › Rahmen ›
