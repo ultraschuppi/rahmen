@@ -70,6 +70,10 @@ pub struct Entry {
     pub every_minutes: Option<u32>,
     /// Name of the page.
     pub page: String,
+    /// The token that made this time (#62); none for the household's. A token replaces only
+    /// its own times, whichever page the others' name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
 }
 
 // unknown fields are ignored, not refused: a server one version older must still read what a

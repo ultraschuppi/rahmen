@@ -2016,7 +2016,7 @@ routes.panel = async (id) => {
         ${(pg.tiles || []).length < max(pg) ? `<select data-addtile><option value="">${t('Add a tile …', 'Kachel hinzufügen …')}</option>${tiles.filter((x) => !(pg.tiles || []).includes(x.key)).map((x) => `<option value="${esc(x.key)}">${esc(x.label)} (${esc(x.key)})</option>`).join('')}</select>` : ''}</div>
       <div data-prev></div>
       <div class="row"><button data-preview>${t('Preview', 'Vorschau')}</button>${i === 'mirror' ? '' : `<button class="danger" data-delpage>${t('Remove page', 'Seite entfernen')}</button>`}</div></section>`;
-  const entryCard = (e, i) => `<section class="card stack" data-entry="${i}">
+  const entryCard = (e, i) => `<section class="card stack" data-entry="${i}">${e.owner ? `<div class="small muted">${t(`Set by “${esc(e.owner)}”.`, `Eingetragen von „${esc(e.owner)}“.`)}</div>` : ''}
       <div class="row"><label class="field grow">${t('Page', 'Seite')}<select data-f="page">${cfg.pages.map((pg) => `<option ${pg.name === e.page ? 'selected' : ''}>${esc(pg.name)}</option>`).join('')}</select></label>
       <label class="field">${e.every_minutes ? t('From', 'Von') : t('At', 'Um')}<input type="time" data-f="from" value="${esc(e.from)}"></label></div>
       <div class="chips">${days.map(([k, l]) => `<button class="chip ${!(e.days || []).length || e.days.includes(k) ? 'on' : ''}" data-day="${k}">${l}</button>`).join('')}</div>
@@ -2081,7 +2081,8 @@ routes.panel = async (id) => {
         const names = cfg.pages.map((pg) => pg.name);
         if (new Set(names).size !== names.length || names.some((n) => !/^[a-z0-9._-]{1,64}$/.test(n))) throw new Error(t('Page names: a-z, 0-9, . _ - and each only once.', 'Seitennamen: a-z, 0-9, . _ - und jeder nur einmal.'));
         const pages = Object.fromEntries(cfg.pages.map(({ name, ...pg }) => [name, pageOut(pg)]));
-        const schedule = cfg.schedule.map((e) => (e.every_minutes ? { days: e.days || [], from: e.from, until: e.until, every_minutes: e.every_minutes, page: e.page } : { days: e.days || [], from: e.from, page: e.page }));
+        // owners go back as they came (#62): the server takes a person's config as it is sent
+        const schedule = cfg.schedule.map((e) => ({ ...(e.every_minutes ? { days: e.days || [], from: e.from, until: e.until, every_minutes: e.every_minutes, page: e.page } : { days: e.days || [], from: e.from, page: e.page }), ...(e.owner ? { owner: e.owner } : {}) }));
         const mirror = pageOut(cfg.mirror);
         await op('panels_configure', { id, mode: cfg.mode, mirror, pages, schedule, ...(canPower ? { powered: cfg.powered, redraw_minutes: cfg.powered && cfg.redraw !== rlim.default ? cfg.redraw : null } : {}) });
         toast(t('Saved', 'Gespeichert')); routes.panel(id);
@@ -2113,7 +2114,7 @@ async function tokenSection(el) {
   $$('[data-grant]', el).forEach((sel) => sel.onchange = async () => {
     if (!sel.value) return;
     const who = (tokens.find((k) => k.id === +sel.dataset.grant) || {}).name || '', where = (small.find((x) => x.id === sel.value) || {}).name || sel.value;
-    if (!confirm(t(`Let “${who}” arrange “${where}”? It may add pages of its own with times that show them, switch between its own pages and following the frame, set what it shows then, how it hangs and its mains power. Your pages and times stay. Only tiles it fills itself: no photos and none of your appointments.`, `„${who}“ erlauben, „${where}“ einzurichten? Es darf eigene Seiten mit Zeiten dazu anlegen, zwischen eigenen Seiten und „Wie der Rahmen“ wechseln, festlegen, was es dann zeigt, wie es hängt und den Dauerstrom. Eure Seiten und Zeiten bleiben. Nur Kacheln, die es selbst füllt: keine Fotos und keine eurer Termine.`))) { sel.value = ''; return; }
+    if (!confirm(t(`Let “${who}” arrange “${where}”? It may add pages of its own with times that show them, switch between its own pages and following the frame, set what it shows then, how it hangs and its mains power. Your pages and times stay. Its own pages show only tiles it fills itself, no photos and none of your appointments; but switching the mode can show pages you made yourself, and its times hold until the next time in the schedule.`, `„${who}“ erlauben, „${where}“ einzurichten? Es darf eigene Seiten mit Zeiten dazu anlegen, zwischen eigenen Seiten und „Wie der Rahmen“ wechseln, festlegen, was es dann zeigt, wie es hängt und den Dauerstrom. Eure Seiten und Zeiten bleiben. Seine eigenen Seiten zeigen nur Kacheln, die es selbst füllt, keine Fotos und keine eurer Termine; ein Wechsel des Modus kann aber Seiten zeigen, die ihr selbst angelegt habt, und seine Zeiten gelten bis zur nächsten Zeit im Zeitplan.`))) { sel.value = ''; return; }
     try { await op('tokens_grant', { id: +sel.dataset.grant, grant: 'panel.pages', target: sel.value }); toast(t('Allowed', 'Erlaubt')); tokenSection(el); } catch (e) { fail(e); }
   });
   $$('[data-ungrant]', el).forEach((b) => b.onclick = async () => {

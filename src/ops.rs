@@ -195,7 +195,7 @@ pub const ALL: &[Op] = &[
     },
     Op {
         name: "panels_configure",
-        about: "Sets what a small panel shows and when. mode 'mirror': the frame's times, showing the page 'mirror' ({kind, title, tiles} like a page below; kind 'photo' is the frame's photo, with tiles a strip under it, kind 'board' only tiles, e.g. rahmen.weather, rahmen.today, rahmen.tomorrow). mode 'own': the schedule below. pages: name → {kind: 'board' (up to 6 tiles, with a title) or 'photo' (a picture from the library, up to 3 tiles in a strip under it), title, tiles: [keys]}. schedule: list of {days: ['mon'…'sun'] (empty = every day), from: 'HH:MM', page, and for a page that repeats: until: 'HH:MM' and every_minutes (5 or more; on mains power redraw_minutes or more)}. mount: how the panel hangs ('landscape', 'landscape_flipped', 'portrait_ccw', 'portrait_cw'); upright it is higher than wide and a board puts its tiles in fewer columns. Parts left out stay as they are; a part given replaces the old one whole. powered (panels with our firmware only): on mains power it looks every minute and gets a changed page once redraw_minutes (at least 3 on Spectra 6, default 5; null = default) have passed since its last new picture; a panel whose battery runs down gets the normal times (the E1002 reports no charging, so this is judged by its level). Switching powered off raises shorter repeats to 5. The panel takes the change at its next wake. A token allowed to arrange the panel (not 'all') sends only its own: its pages replace the pages it made before (the household's stay; a name already taken is refused), and its schedule replaces only its own times, each naming one of its pages; where its time meets the household's, its page shows. panels_get shows each page's owner.",
+        about: "Sets what a small panel shows and when. mode 'mirror': the frame's times, showing the page 'mirror' ({kind, title, tiles} like a page below; kind 'photo' is the frame's photo, with tiles a strip under it, kind 'board' only tiles, e.g. rahmen.weather, rahmen.today, rahmen.tomorrow). mode 'own': the schedule below. pages: name → {kind: 'board' (up to 6 tiles, with a title) or 'photo' (a picture from the library, up to 3 tiles in a strip under it), title, tiles: [keys]}. schedule: list of {days: ['mon'…'sun'] (empty = every day), from: 'HH:MM', page, and for a page that repeats: until: 'HH:MM' and every_minutes (5 or more; on mains power redraw_minutes or more)}. mount: how the panel hangs ('landscape', 'landscape_flipped', 'portrait_ccw', 'portrait_cw'); upright it is higher than wide and a board puts its tiles in fewer columns. Parts left out stay as they are; a part given replaces the old one whole. powered (panels with our firmware only): on mains power it looks every minute and gets a changed page once redraw_minutes (at least 3 on Spectra 6, default 5; null = default) have passed since its last new picture; a panel whose battery runs down gets the normal times (the E1002 reports no charging, so this is judged by its level). Switching powered off raises shorter repeats to 5. The panel takes the change at its next wake. A token allowed to arrange the panel (not 'all') sends only its own: its pages replace the pages it made before (the household's stay; a name already taken is refused), and its schedule replaces only its own times, each naming one of its pages; where its time meets the household's, its page shows. It can't remove a page of its own that the household's schedule names. panels_get shows each page's and time's owner.",
         needs: Needs::Panel,
         reads: false,
         args: schema!(
@@ -579,6 +579,8 @@ fn panels_configure(st: &Shared, a: &Actor, v: &Map<String, Value>) -> Res {
     }
     if let Some(p) = v.get("mirror") {
         cfg.mirror = serde_json::from_value(p.clone()).map_err(|e| bad(format!("mirror: {e}")))?;
+        // the one mirror page is nobody's in particular
+        cfg.mirror.owner = None;
     }
     // a token below `all` arranges only what is its own (#62): its pages, and the times that show
     // them; the household's pages and times, and other tokens', stay as they are, in their order
@@ -591,35 +593,40 @@ fn panels_configure(st: &Shared, a: &Actor, v: &Map<String, Value>) -> Res {
                 if let Some(name) = sent.keys().find(|n| cfg.pages.contains_key(*n) && !owns(&cfg.pages, n)) {
                     return Err(forbidden(format!("page '{name}' is not this token's: choose another name")));
                 }
+                // a page of its own that the household or another token has put into its schedule
+                // stays until they take that time away: their times are not the token's to drop
+                let kept = |n: &String| sent.contains_key(n);
+                if let Some(e) = cfg.schedule.iter().find(|e| e.owner.as_deref() != Some(me) && owns(&cfg.pages, &e.page) && !kept(&e.page)) {
+                    let page = &e.page;
+                    return Err(forbidden(format!("page '{page}' is in a time this token did not make ({}): it stays until that time is removed", e.from)));
+                }
                 let had: Vec<String> = cfg.pages.iter().filter(|(_, p)| p.owner.as_deref() == Some(me)).map(|(n, _)| n.clone()).collect();
                 cfg.pages.retain(|_, p| p.owner.as_deref() != Some(me));
                 for p in sent.values_mut() {
                     p.owner = Some(me.to_string());
                 }
                 cfg.pages.extend(sent);
-                // the times that showed a page it took away go with it
-                cfg.schedule.retain(|e| !had.contains(&e.page) || cfg.pages.contains_key(&e.page));
+                // its own times that showed a page it took away go with it
+                cfg.schedule.retain(|e| e.owner.as_deref() != Some(me) || !had.contains(&e.page) || cfg.pages.contains_key(&e.page));
             }
-            None => {
-                // a page sent without its owner keeps the one it had (a page open from before)
-                for (name, p) in &mut sent {
-                    if p.owner.is_none() {
-                        p.owner = cfg.pages.get(name).and_then(|o| o.owner.clone());
-                    }
-                }
-                cfg.pages = sent;
-            }
+            // a person sends the whole config as it should be, owners included (the web app
+            // sends them back as it got them); a page or time sent without one is the household's
+            None => cfg.pages = sent,
         }
     }
     if let Some(s) = v.get("schedule") {
-        let sent: Vec<Entry> = serde_json::from_value(s.clone()).map_err(|e| bad(format!("schedule: {e}")))?;
+        let mut sent: Vec<Entry> = serde_json::from_value(s.clone()).map_err(|e| bad(format!("schedule: {e}")))?;
         match mine {
-            Some(_) => {
+            Some(me) => {
                 if let Some(e) = sent.iter().find(|e| !owns(&cfg.pages, &e.page)) {
                     return Err(forbidden(format!("time {}: this token may only schedule its own pages, not '{}'", e.from, e.page)));
                 }
-                // the others' times first, its own after them: at its own times its page shows
-                let mut merged: Vec<Entry> = cfg.schedule.iter().filter(|e| !owns(&cfg.pages, &e.page)).cloned().collect();
+                for e in &mut sent {
+                    e.owner = Some(me.to_string());
+                }
+                // the others' times first, by whoever made them, its own after them: at its own
+                // times its page shows
+                let mut merged: Vec<Entry> = cfg.schedule.iter().filter(|e| e.owner.as_deref() != Some(me)).cloned().collect();
                 merged.extend(sent);
                 cfg.schedule = merged;
             }
@@ -632,10 +639,11 @@ fn panels_configure(st: &Shared, a: &Actor, v: &Map<String, Value>) -> Res {
     if let Some(r) = v.get("redraw_minutes") {
         cfg.redraw_minutes = if r.is_null() { None } else { Some(r.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| bad("'redraw_minutes' is a whole number of minutes"))?) };
     }
-    // every page of the token's after this call, shown or not, and the mirror when it sends one;
-    // the household's pages are its own choice, and a token's times can only name its pages
+    // every page of the token's after this call, shown or not, and the mirror when it is shown
+    // after the call or sent: switching back to the mirror would show the household's photo and
+    // appointments. The household's own pages are its choice; a token's times name only its pages
     let mut checked: Vec<(&str, &Page)> = cfg.pages.iter().filter(|(_, p)| mine.is_none() || p.owner.as_deref() == mine).map(|(n, p)| (n.as_str(), p)).collect();
-    if v.contains_key("mirror") {
+    if !cfg.own() || v.contains_key("mirror") {
         checked.push(("mirror", &cfg.mirror));
     }
     own_tiles_only(st, a, &checked)?;
@@ -1754,15 +1762,13 @@ mod through_the_router {
         assert_eq!(cfg.pages["build"].owner.as_deref(), Some("other"));
         assert_eq!(cfg.pages["remora"].tiles, vec!["remora.prs".to_string()]);
 
-        // the household saves the page as the web app sends it: the owners stay
+        // the household saves the page as the web app sends it, owners included: they stay
         let mut sent = serde_json::to_value(&cfg).unwrap();
-        for p in sent["pages"].as_object_mut().unwrap().values_mut() {
-            p.as_object_mut().unwrap().remove("owner");
-        }
         sent["id"] = json!("e1002_aaaaaa");
         assert!(panels_configure(&st, &Actor::Person, sent.as_object().unwrap()).is_ok());
         let cfg = pages::config(&st.db, "e1002_aaaaaa");
         assert_eq!((cfg.pages["remora"].owner.as_deref(), cfg.pages["build"].owner.as_deref()), (Some("remora"), Some("other")));
+        assert!(cfg.schedule.iter().all(|e| (e.page == "remora") == (e.owner.as_deref() == Some("remora"))));
 
         // taking its page away takes its times along, the others' stay
         let none = json!({ "id": "e1002_aaaaaa", "pages": {} });
@@ -1783,6 +1789,62 @@ mod through_the_router {
         assert_eq!(p.owner, None);
         let e: pages::Entry = serde_json::from_str(r#"{"from":"08:00","page":"a","later":true}"#).unwrap();
         assert_eq!(e.page, "a");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_token_leaves_what_is_the_households() {
+        let (st, dir) = state();
+        let hello = json!({ "device_id": "e1002_aaaaaa", "kind": "seeed_e1002", "fw_version": "1" });
+        call(&st, "POST", "/api/v1/device/discover", "", hello).await;
+        st.db.conn().execute("UPDATE devices SET approved=1", []).unwrap();
+        let (desk, secret) = tokens::create(&st.db, "remora", Scope::Tiles, "remora.").unwrap();
+        call(&st, "PUT", "/api/tiles/remora.prs", &secret, json!({ "kind": "list", "label": "PRs", "lines": ["#1"] })).await;
+        tokens::grant(&st.db, desk.id, tokens::PANEL_PAGES, "e1002_aaaaaa").unwrap();
+        let cfgure = |v: Value| async { call(&st, "POST", "/api/op/panels_configure", &secret, v).await };
+        let person = |v: Value| panels_configure(&st, &Actor::Person, v.as_object().unwrap()).map(|_| ()).map_err(|e| e.msg);
+        let board = json!({ "kind": "board", "tiles": ["remora.prs"] });
+
+        // own pages, and a mirror with the household's photo and appointments, dormant
+        person(json!({ "id": "e1002_aaaaaa", "mode": "own", "mirror": { "kind": "photo", "tiles": ["rahmen.today"] },
+            "pages": { "fam": { "kind": "photo", "tiles": ["rahmen.today"] } }, "schedule": [{ "from": "07:00", "page": "fam" }] })).unwrap();
+        // switching back to that mirror would show them: refused, nothing stored
+        assert_eq!(cfgure(json!({ "id": "e1002_aaaaaa", "mode": "mirror" })).await.0, 403);
+        assert_eq!(pages::config(&st.db, "e1002_aaaaaa").mode, "own");
+        // with a mirror of its own tiles it may; the mirror belongs to no one
+        let mirror = json!({ "id": "e1002_aaaaaa", "mode": "mirror", "mirror": { "kind": "board", "tiles": ["remora.prs"], "owner": "someone-else" } });
+        assert_eq!(cfgure(mirror).await.0, 200);
+        assert_eq!(pages::config(&st.db, "e1002_aaaaaa").mirror.owner, None);
+        assert_eq!(cfgure(json!({ "id": "e1002_aaaaaa", "mode": "own" })).await.0, 200);
+
+        // the household puts the token's page into a time of its own
+        let add = json!({ "id": "e1002_aaaaaa", "pages": { "news": board }, "schedule": [{ "from": "08:00", "page": "news", "owner": "someone-else" }] });
+        assert_eq!(cfgure(add).await.0, 200);
+        let mut cfg = serde_json::to_value(pages::config(&st.db, "e1002_aaaaaa")).unwrap();
+        assert_eq!(cfg["schedule"][1]["owner"], json!("remora"), "stamped with the token");
+        cfg["schedule"].as_array_mut().unwrap().insert(0, json!({ "from": "06:00", "page": "news" }));
+        cfg["id"] = json!("e1002_aaaaaa");
+        person(cfg).unwrap();
+        // the token's next schedule keeps that time: it is the household's, though it shows the token's page
+        assert_eq!(cfgure(json!({ "id": "e1002_aaaaaa", "schedule": [{ "from": "09:00", "page": "news" }] })).await.0, 200);
+        let froms = |c: &PanelConfig| c.schedule.iter().map(|e| (e.from.clone(), e.owner.clone())).collect::<Vec<_>>();
+        let r = Some("remora".to_string());
+        assert_eq!(froms(&pages::config(&st.db, "e1002_aaaaaa")), vec![("06:00".into(), None), ("07:00".into(), None), ("09:00".into(), r.clone())]);
+        // and the page that time shows can't be taken away under it
+        assert_eq!(cfgure(json!({ "id": "e1002_aaaaaa", "pages": {} })).await.0, 403);
+        assert!(pages::config(&st.db, "e1002_aaaaaa").pages.contains_key("news"));
+
+        // the household replaces the token's page by one of its own with the same name: it is the
+        // household's now, the token is not stuck, and can't take it away
+        person(json!({ "id": "e1002_aaaaaa", "mode": "own", "pages": { "fam": { "kind": "photo", "tiles": ["rahmen.today"] }, "news": { "kind": "photo" } },
+            "schedule": [{ "from": "07:00", "page": "fam" }, { "from": "12:00", "page": "news" }] })).unwrap();
+        assert_eq!(pages::config(&st.db, "e1002_aaaaaa").pages["news"].owner, None);
+        let desk_page = json!({ "id": "e1002_aaaaaa", "pages": { "desk": board }, "schedule": [{ "from": "08:00", "page": "desk" }] });
+        assert_eq!(cfgure(desk_page).await.0, 200);
+        assert_eq!(cfgure(json!({ "id": "e1002_aaaaaa", "pages": {} })).await.0, 200);
+        let cfg = pages::config(&st.db, "e1002_aaaaaa");
+        assert_eq!(cfg.pages.keys().collect::<Vec<_>>(), vec!["fam", "news"]);
+        assert_eq!(froms(&cfg), vec![("07:00".into(), None), ("12:00".into(), None)]);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -22,13 +22,17 @@ between its own pages and following the frame, set what it shows while following
 how it hangs and its mains-power setting. Your pages and times stay as they are: it can't change,
 rename, reorder or schedule them, and where one of its times meets one of yours, its page shows.
 Its pages can only be boards of tiles it filled itself, so no photos and none of your
-appointments, and it reaches no other panel. In the web app its pages say which token made
+appointments, and it reaches no other panel. Two things it can still do with what is yours:
+switching to its own pages makes your own times live again, with the pages you made; and each
+of its times holds until the next time in the schedule, yours included. In the web app its pages say which token made
 them; you can change or remove them like your own. You take the permission away on its own,
 without revoking the token; the pages it made stay until you remove them.
 
 With `panels_configure`, such a token's `pages` are only its own: sending them replaces the pages
-it made before, and sending none removes them along with their times. Its `schedule` likewise
-replaces only its own times, each of which must name one of its pages.
+it made before, and sending none removes them along with its times. A page of its own that one of
+your times names stays until you remove that time. Its `schedule` likewise replaces only the times
+it made, each of which must name one of its pages. Switching back to following the frame works only
+when what it shows then is a board of its own tiles.
 
 ## Pushing a tile
 
