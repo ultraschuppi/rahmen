@@ -635,6 +635,27 @@ mod small_panel {
         // … unless it says it is charging
         st.db.conn().execute("INSERT INTO telemetry(device_id, at, battery_pct, charging) VALUES(?,?,?,1)", params![id, now(), 74.0]).unwrap();
         assert!(frame(None).await.1 <= 80);
+
+        // its own pages repeating every 3 minutes while powered, then unplugged: on battery it
+        // never wakes sooner than its inks allow
+        let mut cfg = crate::pages::PanelConfig { mode: "own".into(), powered: true, redraw_minutes: Some(3), ..Default::default() };
+        cfg.pages.insert("desk".into(), crate::pages::Page { kind: "board".into(), tiles: vec!["work.open".into()], ..Default::default() });
+        cfg.schedule = vec![crate::pages::Entry { from: "00:00".into(), until: Some("23:57".into()), every_minutes: Some(3), page: "desk".into(), ..Default::default() }];
+        crate::pages::save_config(&st.db, id, &mut cfg).unwrap();
+        // repeats shorter than the redraw gap are refused while powered
+        let mut short = cfg.clone();
+        short.redraw_minutes = Some(10);
+        assert!(crate::pages::save_config(&st.db, id, &mut short).is_err());
+        st.db.conn().execute("INSERT INTO telemetry(device_id, at, battery_pct, charging) VALUES(?,?,?,0)", params![id, now(), 40.0]).unwrap();
+        assert!(frame(None).await.1 >= 300);
+        // switched off mains power, the repeat is raised to what the inks allow, not refused
+        cfg.powered = false;
+        crate::pages::save_config(&st.db, id, &mut cfg).unwrap();
+        assert_eq!(crate::pages::config(&st.db, id).schedule[0].every_minutes, Some(5));
+        // turning it round clears the hold: the new orientation goes out at once
+        st.db.set_kv(&format!("panel.drawn.{id}"), "1 x").unwrap();
+        crate::api::set_mount(&st, id, "portrait_cw").unwrap();
+        assert_eq!(st.db.get_kv(&format!("panel.drawn.{id}")), None);
         let _ = std::fs::remove_dir_all(dir);
     }
 

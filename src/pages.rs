@@ -66,8 +66,10 @@ pub struct Entry {
     pub page: String,
 }
 
+// unknown fields are ignored, not refused: a server one version older must still read what a
+// newer one stored, or a save there would overwrite the pages with defaults (#52 review)
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct PanelConfig {
     /// "mirror": the frame's times, showing `mirror`. "own": the schedule below.
     pub mode: String,
@@ -146,15 +148,18 @@ impl PanelConfig {
     /// `min_redraw`: the shortest gap between two pictures a powered panel may be given.
     pub fn validate(&mut self, min_every: u32, min_redraw: u32) -> Result<(), String> {
         if let Some(r) = self.redraw_minutes {
-            if !(min_redraw..=1440).contains(&r) {
+            if r < min_redraw {
                 return Err(tr!(
                     "On this panel at most one new picture every {min_redraw} minutes: its maker recommends no shorter gap.",
                     "Auf diesem Panel höchstens alle {min_redraw} Minuten ein neues Bild: Kürzer empfiehlt der Hersteller nicht."
                 ));
             }
+            if r > 1440 {
+                return Err(tr!("A new picture at least once a day: 1440 minutes at most.", "Mindestens einmal am Tag ein neues Bild: höchstens 1440 Minuten."));
+            }
         }
-        // a powered panel may change pages as often as it may get new pictures
-        let min_every = if self.powered { self.redraw_minutes.unwrap_or(min_every).min(min_every) } else { min_every };
+        // a powered panel repeats a page as often as it may get a new picture, and no more often
+        let min_every = if self.powered { self.redraw_minutes.unwrap_or(min_every) } else { min_every };
         if !["mirror", "own"].contains(&self.mode.as_str()) {
             return Err(tr!("Mode: mirror or own.", "Modus: mirror oder own."));
         }
@@ -246,9 +251,16 @@ pub fn save_config(db: &Db, device_id: &str, cfg: &mut PanelConfig) -> Result<()
         cfg.powered = false;
         cfg.redraw_minutes = None;
     }
+    // off mains power, repeats shorter than the inks allow are raised to that, not refused
+    if !cfg.powered {
+        for e in &mut cfg.schedule {
+            if let Some(every) = e.every_minutes.as_mut() {
+                *every = (*every).max(inks.min_every);
+            }
+        }
+    }
     cfg.validate(inks.min_every, inks.min_redraw)?;
-    // whatever changed, the next picture goes out at once
-    let _ = db.conn().execute("DELETE FROM kv WHERE key=?", [drawn_key(device_id)]);
+    forget_drawn(db, device_id);
     let json = serde_json::to_string(cfg).map_err(|e| e.to_string())?;
     db.conn()
         .execute("INSERT INTO panel_config(device_id, json) VALUES(?,?) ON CONFLICT(device_id) DO UPDATE SET json=excluded.json", params![device_id, json])
@@ -273,6 +285,11 @@ pub struct Shown {
 
 fn drawn_key(device_id: &str) -> String {
     format!("panel.drawn.{device_id}")
+}
+
+/// Whatever the household changed (pages, how it hangs): the next picture goes out at once.
+pub fn forget_drawn(db: &Db, device_id: &str) {
+    let _ = db.conn().execute("DELETE FROM settings WHERE key=?", [drawn_key(device_id)]);
 }
 
 /// Whether a panel set to mains power runs on its battery after all: its level fell by 10
@@ -325,6 +342,8 @@ pub fn answer(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, t: i64, 
                 Some(device_id),
             );
         }
+        // and not more often than on battery: repeats may have been set shorter while powered
+        shown.wake_at = shown.wake_at.max(t + panel.panel.inks.min_every as i64 * 60);
         return Ok(shown);
     }
     shown.wake_at = shown.wake_at.min(t + LOOK);
@@ -335,6 +354,8 @@ pub fn answer(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, t: i64, 
     let gap = cfg.redraw_minutes.unwrap_or(panel.panel.inks.min_every) as i64 * 60;
     let last = sc.db.get_kv(&drawn_key(device_id)).and_then(|v| v.split_once(' ').and_then(|(at, slot)| Some((at.parse::<i64>().ok()?, slot.to_string()))));
     if let Some((at, slot)) = last {
+        // a clock that went back must not hold the panel for longer than one gap
+        let at = at.min(t);
         if has.is_some() && slot == shown.slot && t - at < gap {
             shown.held = true;
             shown.wake_at = shown.wake_at.min(at + gap);
@@ -533,6 +554,16 @@ mod tests {
     }
 
     #[test]
+    fn a_newer_config_still_reads() {
+        // a field this version does not know is ignored, so a save here keeps the pages
+        let c: PanelConfig = serde_json::from_str(r#"{"mode":"own","pages":{"a":{"kind":"board"}},"schedule":[],"from_the_future":1}"#).unwrap();
+        assert_eq!(c.pages.len(), 1);
+        let mut c = c;
+        c.redraw_minutes = Some(1441);
+        assert!(c.validate(5, 3).is_err());
+    }
+
+    #[test]
     fn config_is_checked() {
         let bad = |change: fn(&mut PanelConfig)| {
             let mut c = desk();
@@ -548,7 +579,8 @@ mod tests {
         assert!(bad(|c| c.pages.get_mut("evening").unwrap().tiles = vec!["a".into(); 4]));
         assert!(bad(|c| c.pages.get_mut("work").unwrap().kind = "collage".into()));
         assert!(bad(|c| c.schedule.clear()));
-        assert!(serde_json::from_value::<PanelConfig>(serde_json::json!({ "moed": "own" })).is_err());
+        // unknown fields are ignored (a newer server may have stored them), the rest is still checked
+        assert!(serde_json::from_value::<PanelConfig>(serde_json::json!({ "moed": "own" })).is_ok());
         assert!(bad(|c| c.mirror.kind = "collage".into()));
         assert!(bad(|c| c.mirror.tiles = vec!["a".into(); 4]));
         // a panel nobody configured mirrors the frame and shows its photo

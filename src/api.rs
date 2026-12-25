@@ -991,6 +991,7 @@ pub(crate) fn set_mount(st: &Shared, id: &str, mount: &str) -> Result<(), String
         return Ok(());
     }
     st.db.conn().execute("UPDATE devices SET mount=? WHERE device_id=?", params![mount, id]).map_err(|e| e.to_string())?;
+    crate::pages::forget_drawn(&st.db, id);
     let (name, how) = (d.name.as_deref().unwrap_or(id), mount_label(mount));
     st.db.event("info", &trh!("{name} now hangs: {how}", "{name} hängt jetzt: {how}"), Some(id));
     Ok(())

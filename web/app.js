@@ -1830,7 +1830,7 @@ routes.panel = async (id) => {
   const cfg = { mode: p.mode, mirror: { kind: 'photo', title: '', tiles: [], ...p.mirror }, pages: Object.entries(p.pages).map(([name, pg]) => ({ name, ...pg })), schedule: p.schedule.map((e) => ({ ...e })), powered: !!p.powered, redraw: p.redraw_minutes };
   // on mains power (#52): only panels with our firmware say how often they may redraw
   const canPower = p.powered !== undefined, rlim = p.limits.redraw_minutes || { min: 5, default: 5 };
-  const floor = () => cfg.powered ? Math.min(cfg.redraw, rlim.default) : 5;
+  const floor = () => cfg.powered ? cfg.redraw : rlim.default;
   const days = [['mon', t('Mon', 'Mo')], ['tue', t('Tue', 'Di')], ['wed', t('Wed', 'Mi')], ['thu', t('Thu', 'Do')], ['fri', t('Fri', 'Fr')], ['sat', t('Sat', 'Sa')], ['sun', t('Sun', 'So')]];
   const label = (key) => { const x = tiles.find((y) => y.key === key); return x ? x.label : key; };
   const max = (pg) => pg.kind === 'board' ? (pg.lead ? p.limits.tiles_with_a_lead : p.limits.tiles_on_a_board) : p.limits.tiles_under_a_photo;
@@ -1861,7 +1861,7 @@ routes.panel = async (id) => {
       <p class="small muted">${esc(p.model)} · ${p.width} × ${p.height}${p.next_wake ? t(` · wakes ${when(p.next_wake)}`, ` · wacht auf ${when(p.next_wake)}`) : ''}. ${t('Changes show when it wakes next.', 'Änderungen zeigen sich beim nächsten Aufwachen.')}</p>
       <section class="card stack"><div class="seg"><button data-mode="mirror" class="${cfg.mode === 'mirror' ? 'on' : ''}">${t('Like the frame', 'Wie der Rahmen')}</button><button data-mode="own" class="${cfg.mode === 'own' ? 'on' : ''}">${t('Its own pages', 'Eigene Seiten')}</button></div>
         <div class="small muted">${cfg.mode === 'mirror' ? t('It wakes at the frame’s times. Below you choose what it shows then: the frame’s photo, the photo with a strip of tiles, or only tiles.', 'Es wacht zu den Zeiten des Rahmens auf. Unten wählst du, was es dann zeigt: das Foto des Rahmens, das Foto mit einem Kachelstreifen oder nur Kacheln.') : t('Its own schedule: each time names a page.', 'Ein eigener Zeitplan: jede Zeit nennt eine Seite.')}</div>
-        ${canPower ? `<label class="switch"><span>${t('On mains power', 'Am Dauerstrom')}<br><span class="small muted">${t('Looks every minute and shows changes within minutes; every redraw wears the screen a little, so two are kept a few minutes apart.', 'Schaut jede Minute nach und zeigt Änderungen nach wenigen Minuten; jedes Neuzeichnen nutzt den Bildschirm etwas ab, daher liegen zwischen zweien einige Minuten.')}</span></span><input type="checkbox" id="ppower" ${cfg.powered ? 'checked' : ''}></label>
+        ${canPower ? `<label class="switch"><span>${t('On mains power', 'Am Dauerstrom')}<br><span class="small muted">${t('Looks every minute and shows changes within minutes; every redraw wears the screen a little, so two are kept a few minutes apart. If its battery runs down, it goes back to the normal times.', 'Schaut jede Minute nach und zeigt Änderungen nach wenigen Minuten; jedes Neuzeichnen nutzt den Bildschirm etwas ab, daher liegen zwischen zweien einige Minuten. Leert sich sein Akku, gelten wieder die normalen Zeiten.')}</span></span><input type="checkbox" id="ppower" ${cfg.powered ? 'checked' : ''}></label>
           ${cfg.powered ? `<label class="field">${t(`New picture at most every … minutes (at least ${rlim.min})`, `Neues Bild höchstens alle … Minuten (mindestens ${rlim.min})`)}<input type="number" id="predraw" min="${rlim.min}" max="1440" step="1" value="${cfg.redraw}"></label>` : ''}
           ${p.on_battery ? `<div class="hint">${t('Its battery is running down: until it charges again it gets the normal times.', 'Sein Akku leert sich: Bis er wieder lädt, bekommt es die normalen Zeiten.')}</div>` : ''}` : ''}
         <div id="pnow"></div><button id="pshow">${t('What it shows now', 'Was es jetzt zeigt')}</button></section>
@@ -1870,7 +1870,8 @@ routes.panel = async (id) => {
         <h2>${t('Schedule', 'Zeitplan')}</h2>${cfg.pages.length ? cfg.schedule.map(entryCard).join('') + `<button id="addentry">${t('Add a time', 'Zeit hinzufügen')}</button>` : `<div class="hint">${t('Add a page first.', 'Zuerst eine Seite hinzufügen.')}</div>`}` : ''}`;
     const touch = (redraw) => { dirty = true; if (redraw) draw(); else $('#psave').disabled = false; };
     $$('[data-mode]').forEach((b) => b.onclick = () => { cfg.mode = b.dataset.mode; touch(true); });
-    if ($('#ppower')) $('#ppower').onchange = (ev) => { cfg.powered = ev.target.checked; touch(true); };
+    // off mains power, repeats go back to what the panel allows on battery
+    if ($('#ppower')) $('#ppower').onchange = (ev) => { cfg.powered = ev.target.checked; if (!cfg.powered) cfg.schedule.forEach((e) => { if (e.every_minutes) e.every_minutes = Math.max(e.every_minutes, rlim.default); }); touch(true); };
     if ($('#predraw')) $('#predraw').onchange = (ev) => { cfg.redraw = Math.max(rlim.min, parseInt(ev.target.value, 10) || rlim.default); touch(true); };
     $('#pshow').onclick = async () => { try { $('#pnow').innerHTML = previewImg(await opImage('panels_preview', { id })) + (dirty ? `<div class="small muted">${t('As saved; your changes are not in yet.', 'Wie gespeichert; deine Änderungen sind noch nicht drin.')}</div>` : ''); } catch (e) { fail(e); } };
     $$('[data-page]').forEach((el) => {
