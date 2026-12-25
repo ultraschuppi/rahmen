@@ -5,7 +5,11 @@ that can load an image from a web address works: ESPHome, a Raspberry Pi with an
 a photo frame firmware with "fetch from URL", your own script.
 
 It is off until you add one. In the web app go to **Settings › Frame › Add a picture address**,
-choose the display and a name. You get an address like
+choose the display and a name.
+
+<img src="img/add-picture-address.png" width="300" alt="Settings › Frame › Add a picture address: choose the display and a name">
+
+You get an address like
 
     http://raspberrypi.fritz.box:8765/picture/Xy3…32 characters….png
 

@@ -45,6 +45,8 @@ The script downloads the right build, checks it, sets up the service and prints 
 open in a browser, for example `http://raspberrypi.local:8765`. The first time you open it, you
 set the **household password**. It is what everyone at home signs in with.
 
+<img src="img/first-password.png" width="300" alt="The first visit: the web app asks for a household password">
+
 **The server's address.** A frame keeps using the address it was set up with, so that address
 has to stay. A name survives a new IP address: most routers give the Pi one, such as
 `raspberrypi.fritz.box` (these pages use it as the example) or `raspberrypi.lan`, and the web app
@@ -79,7 +81,14 @@ All of it in the web app, from your phone:
 - **Small panels and picture addresses** can show pages of their own instead of the frame's
   photos: [Pages and tiles](pages.md).
 
+<img src="img/now.png" width="250" alt="The Now tab: the picture on the frame and the one that comes next"> <img src="img/schedule.png" width="250" alt="The Schedule tab: the pictures of the next days"> <img src="img/pictures.png" width="250" alt="The Pictures tab: the library">
+
+*Now, Schedule and Pictures in the web app. All screenshots in these guides come from a test
+instance with drawn pictures and a frame that does not exist.*
+
 ## 5. Everyday
+
+<img src="img/settings.png" width="300" alt="The Settings tab">
 
 - **Updates:** in the web app under **Settings › Version and updates** tap **Update now**, or
   switch on **Install new versions automatically** (every night around 03:00), or run

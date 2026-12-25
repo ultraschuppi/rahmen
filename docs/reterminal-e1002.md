@@ -37,6 +37,8 @@ installer page was run from a computer; if you try it from a phone, tell us in a
 
 ## From the installer page
 
+<img src="img/add-small-panel.png" width="300" alt="Settings › Frame › Add a small panel, as it looks at home: a button that opens the installer">
+
 1. Plug the panel into the computer.
 2. Open the [installer page](https://ultraschuppi.github.io/rahmen/), press **Install** and
    choose the panel.
