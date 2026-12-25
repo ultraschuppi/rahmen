@@ -17,10 +17,18 @@ a calendar link or a school login, or can change them; none installs or updates 
 pairs a device or manages access. Below `all` a token sees only the
 tiles it made itself, so not your appointments. A prefix such as `work.` keeps it to one area. Tokens also work from outside the house, so a work laptop can report in.
 A token below `all` can also be allowed to **arrange one panel** (Settings › Access, under the
-token): it may then set that panel's pages, schedule and mode, how it hangs and its mains-power
-setting, and it may replace pages you made. Its pages can only be boards of tiles it filled
-itself, so no photos and none of your appointments, and it reaches no other panel. You take
-that away on its own, without revoking the token.
+token): it may then add pages of its own and the times that show them, switch the panel
+between its own pages and following the frame, set what it shows while following the frame,
+how it hangs and its mains-power setting. Your pages and times stay as they are: it can't change,
+rename, reorder or schedule them, and where one of its times meets one of yours, its page shows.
+Its pages can only be boards of tiles it filled itself, so no photos and none of your
+appointments, and it reaches no other panel. In the web app its pages say which token made
+them; you can change or remove them like your own. You take the permission away on its own,
+without revoking the token; the pages it made stay until you remove them.
+
+With `panels_configure`, such a token's `pages` are only its own: sending them replaces the pages
+it made before, and sending none removes them along with their times. Its `schedule` likewise
+replaces only its own times, each of which must name one of its pages.
 
 ## Pushing a tile
 

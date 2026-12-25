@@ -37,8 +37,10 @@ const MAX_ENTRIES: usize = 24;
 /// A refresh takes half a minute and flickers: no page changes more often than this.
 const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
+// unknown fields are ignored, as for `PanelConfig`: an older server must read what a newer one
+// stored, or its next save would overwrite the pages with defaults (#62)
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Page {
     /// "photo" (a picture from the library; tiles become a strip under it) or "board" (tiles only).
     pub kind: String,
@@ -49,10 +51,14 @@ pub struct Page {
     /// Board only: the first tile leads, a full-height column beside up to four others (#51).
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub lead: bool,
+    /// The token that made this page (#62); none for the household's. A token below `all`
+    /// changes only its own pages and the times that show them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct Entry {
     /// "mon" … "sun"; every day when empty.
     pub days: Vec<String>,
@@ -106,7 +112,7 @@ fn seconds(hhmm: &str) -> Option<u32> {
 #[cfg(test)]
 #[test]
 fn a_lead_is_checked() {
-    let page = |kind: &str, n: usize| Page { kind: kind.into(), title: String::new(), tiles: (0..n).map(|i| format!("t{i}")).collect(), lead: true };
+    let page = |kind: &str, n: usize| Page { kind: kind.into(), title: String::new(), tiles: (0..n).map(|i| format!("t{i}")).collect(), lead: true, owner: None };
     let mut p = page("board", 5);
     assert!(check_page(&mut p, "x").is_ok() && p.lead);
     assert!(check_page(&mut page("board", 6), "x").is_err());

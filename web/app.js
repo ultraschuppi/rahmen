@@ -1990,7 +1990,7 @@ function tileSheet(x) {
 
 // Pages and schedule of one small panel
 routes.panel = async (id) => {
-  const [p, { tiles }] = await Promise.all([op('panels_get', { id }), op('tiles_list')]);
+  const [p, { tiles }, { tokens }] = await Promise.all([op('panels_get', { id }), op('tiles_list'), op('tokens_list').catch(() => ({ tokens: null }))]);
   if (!p.pages_of_its_own) { view.innerHTML = `<div class="spread"><a class="btn" href="#/rahmen">${t('‹ Frame', '‹ Rahmen')}</a></div><div class="hint">${t('The large frame is set up under Schedule, Info and Settings.', 'Der große Rahmen wird unter Programm, Infos und Einstellungen eingerichtet.')}</div>`; return; }
   const cfg = { mode: p.mode, mirror: { kind: 'photo', title: '', tiles: [], ...p.mirror }, pages: Object.entries(p.pages).map(([name, pg]) => ({ name, ...pg })), schedule: p.schedule.map((e) => ({ ...e })), powered: !!p.powered, redraw: p.redraw_minutes };
   // on mains power (#52): only panels with our firmware say how often they may redraw
@@ -2000,10 +2000,13 @@ routes.panel = async (id) => {
   const label = (key) => { const x = tiles.find((y) => y.key === key); return x ? x.label : key; };
   const max = (pg) => pg.kind === 'board' ? (pg.lead ? p.limits.tiles_with_a_lead : p.limits.tiles_on_a_board) : p.limits.tiles_under_a_photo;
   // what a page sends: a lead only on a board
-  const pageOut = (pg) => ({ kind: pg.kind, title: pg.kind === 'board' ? pg.title || '' : '', tiles: pg.tiles || [], ...(pg.kind === 'board' && pg.lead ? { lead: true } : {}) });
+  const pageOut = (pg) => ({ kind: pg.kind, title: pg.kind === 'board' ? pg.title || '' : '', tiles: pg.tiles || [], ...(pg.kind === 'board' && pg.lead ? { lead: true } : {}), ...(pg.owner ? { owner: pg.owner } : {}) });
+  // a page a token made (#62): it changes only those; the household can change or remove them too
+  const gone = (o) => tokens && !tokens.some((k) => k.name === o);
+  const ownerNote = (pg) => pg.owner ? `<div class="small muted">${gone(pg.owner) ? t(`Made by “${esc(pg.owner)}”, which no longer has access.`, `Angelegt von „${esc(pg.owner)}“, das keinen Zugang mehr hat.`) : t(`Made by “${esc(pg.owner)}”. It changes this page and its times; you can too.`, `Angelegt von „${esc(pg.owner)}“. Es ändert diese Seite und ihre Zeiten; ihr könnt das auch.`)}</div>` : '';
   let dirty = false;
   // i === 'mirror': the one page a panel shows that follows the frame's times
-  const pageCard = (pg, i) => `<section class="card stack" data-page="${i}">
+  const pageCard = (pg, i) => `<section class="card stack" data-page="${i}">${i === 'mirror' ? '' : ownerNote(pg)}
       <div class="row">${i === 'mirror' ? '' : `<label class="field grow">${t('Name of the page', 'Name der Seite')}<input type="text" data-f="name" maxlength="64" autocapitalize="off" value="${esc(pg.name)}"></label>`}
       <label class="field grow">${t('Shows', 'Zeigt')}<select data-f="kind"><option value="board" ${pg.kind === 'board' ? 'selected' : ''}>${t('Tiles', 'Kacheln')}</option><option value="photo" ${pg.kind === 'photo' ? 'selected' : ''}>${i === 'mirror' ? t('The frame’s photo', 'Das Foto des Rahmens') : t('A photo', 'Ein Foto')}</option></select></label></div>
       ${pg.kind === 'board' ? `<label class="field">${t('Heading (optional)', 'Überschrift (optional)')}<input type="text" data-f="title" maxlength="40" value="${esc(pg.title || '')}"></label>
@@ -2110,7 +2113,7 @@ async function tokenSection(el) {
   $$('[data-grant]', el).forEach((sel) => sel.onchange = async () => {
     if (!sel.value) return;
     const who = (tokens.find((k) => k.id === +sel.dataset.grant) || {}).name || '', where = (small.find((x) => x.id === sel.value) || {}).name || sel.value;
-    if (!confirm(t(`Let “${who}” arrange “${where}”? It may set its pages, schedule, orientation and mains power, and replace pages you made, but only with tiles it fills itself: no photos and none of your appointments.`, `„${who}“ erlauben, „${where}“ einzurichten? Es darf Seiten, Zeitplan, Ausrichtung und Dauerstrom festlegen und eure Seiten ersetzen, aber nur mit Kacheln, die es selbst füllt: keine Fotos und keine eurer Termine.`))) { sel.value = ''; return; }
+    if (!confirm(t(`Let “${who}” arrange “${where}”? It may add pages of its own with times that show them, switch between its own pages and following the frame, set what it shows then, how it hangs and its mains power. Your pages and times stay. Only tiles it fills itself: no photos and none of your appointments.`, `„${who}“ erlauben, „${where}“ einzurichten? Es darf eigene Seiten mit Zeiten dazu anlegen, zwischen eigenen Seiten und „Wie der Rahmen“ wechseln, festlegen, was es dann zeigt, wie es hängt und den Dauerstrom. Eure Seiten und Zeiten bleiben. Nur Kacheln, die es selbst füllt: keine Fotos und keine eurer Termine.`))) { sel.value = ''; return; }
     try { await op('tokens_grant', { id: +sel.dataset.grant, grant: 'panel.pages', target: sel.value }); toast(t('Allowed', 'Erlaubt')); tokenSection(el); } catch (e) { fail(e); }
   });
   $$('[data-ungrant]', el).forEach((b) => b.onclick = async () => {
