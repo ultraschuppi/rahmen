@@ -41,13 +41,27 @@ fn get(url: &str) -> Result<ureq::http::Response<ureq::Body>> {
         .user_agent(concat!("rahmen/", env!("CARGO_PKG_VERSION")))
         .build()
         .new_agent();
-    let r = agent.get(url).header("accept", "application/vnd.github+json").call().map_err(|e| anyhow!(tr!("GitHub not reachable: {e}", "GitHub nicht erreichbar: {e}")))?;
+    // most of what is fetched comes from GitHub; the installer's tools come from npm
+    let host = url.split("//").nth(1).and_then(|r| r.split('/').next()).unwrap_or(url);
+    let host = if host.ends_with("github.com") { "GitHub" } else { host };
+    let r = agent.get(url).header("accept", "application/vnd.github+json").call().map_err(|e| anyhow!(tr!("{host} not reachable: {e}", "{host} nicht erreichbar: {e}")))?;
     match r.status().as_u16() {
         200..=299 => Ok(r),
-        404 => bail!(tr!("no version found (is the repository public?)", "keine Version gefunden (ist das Repository öffentlich?)")),
-        s => bail!(tr!("GitHub answers with HTTP {s}", "GitHub antwortet mit HTTP {s}")),
+        404 if host == "GitHub" => Err(NotThere(tr!("no version found (is the repository public?)", "keine Version gefunden (ist das Repository öffentlich?)")).into()),
+        404 => Err(NotThere(tr!("{host} does not have this file", "{host} hat diese Datei nicht")).into()),
+        s => bail!(tr!("{host} answers with HTTP {s}", "{host} antwortet mit HTTP {s}")),
     }
 }
+
+/// The address answered 404: what was asked for is not there, the network is fine.
+#[derive(Debug)]
+pub(crate) struct NotThere(String);
+impl std::fmt::Display for NotThere {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for NotThere {}
 
 /// The newest release on GitHub.
 pub fn latest() -> Result<Latest> {

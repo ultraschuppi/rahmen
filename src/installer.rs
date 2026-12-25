@@ -107,6 +107,12 @@ fn tools(paths: &Paths) -> Result<()> {
     }
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::rename(&part, &dir)?;
+    // an earlier version's folder is of no use any more
+    for old in std::fs::read_dir(dir.parent().unwrap()).into_iter().flatten().flatten().map(|e| e.path()) {
+        if old != dir && old.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("esp-web-tools-")) {
+            let _ = std::fs::remove_dir_all(old);
+        }
+    }
     tracing::info!("ESP Web Tools {version} fetched ({} files)", files.len());
     Ok(())
 }
@@ -178,7 +184,9 @@ pub fn prepare(paths: &Paths) -> Result<Value> {
     match (boards.is_empty(), failed) {
         (true, Some(e)) => Err(e),
         (true, None) => bail!("no panel runs our firmware"),
-        _ => Ok(json!({ "tools": format!("/installer/tools/{ENTRY}"), "boards": boards })),
+        // the version is part of the address: a browser may keep these files, and after a
+        // change of version it must not mix the old entry with the new parts
+        _ => Ok(json!({ "tools": format!("/installer/tools/{}/{ENTRY}", pin().map_or("", |p| p.0)), "boards": boards })),
     }
 }
 
@@ -204,10 +212,10 @@ pub fn image(paths: &Paths, file: &str) -> Option<Vec<u8>> {
     std::fs::read(full_path(paths, p.kind)).ok()
 }
 
-/// A file of ESP Web Tools.
-pub fn tool(paths: &Paths, file: &str) -> Option<Vec<u8>> {
+/// A file of ESP Web Tools, in the version this server uses.
+pub fn tool(paths: &Paths, version: &str, file: &str) -> Option<Vec<u8>> {
     let dir = tools_dir(paths)?;
-    (plain(file) && file.ends_with(".js")).then(|| std::fs::read(Path::new(&dir).join(file)).ok()).flatten()
+    (pin()?.0 == version && plain(file) && file.ends_with(".js")).then(|| std::fs::read(Path::new(&dir).join(file)).ok()).flatten()
 }
 
 #[cfg(test)]
@@ -263,6 +271,27 @@ mod tests {
         // without the file a page loads, it is not the package we expect
         assert!(unpack(&package(&[("package/dist/web/other.js", b"x")])).is_err());
         assert!(unpack(b"not a package").is_err());
+        // a long path comes in two parts
+        let mut tar = vec![0u8; 512];
+        tar[..17].copy_from_slice(b"install-button.js");
+        tar[124..135].copy_from_slice(b"00000000002");
+        tar[156] = b'0';
+        tar[345..361].copy_from_slice(b"package/dist/web");
+        tar.extend(b"ok");
+        tar.resize(2048, 0);
+        let gz = |tar: &[u8]| {
+            let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            gz.write_all(tar).unwrap();
+            gz.finish().unwrap()
+        };
+        assert_eq!(unpack(&gz(&tar)).unwrap(), [("install-button.js".to_owned(), b"ok".to_vec())]);
+        // a file cut short, a size that is no number, one far beyond the package
+        assert!(unpack(&gz(&tar[..513])).is_err());
+        let mut bad = tar.clone();
+        bad[124..135].copy_from_slice(b"not a size.");
+        assert!(unpack(&gz(&bad)).is_err());
+        bad[124..135].copy_from_slice(b"77777777777");
+        assert!(unpack(&gz(&bad)).is_err());
     }
 
     #[test]
@@ -285,9 +314,19 @@ mod tests {
         let tools = tools_dir(&paths).unwrap();
         std::fs::create_dir_all(&tools).unwrap();
         std::fs::write(tools.join(ENTRY), b"js").unwrap();
-        assert_eq!(tool(&paths, ENTRY).unwrap(), b"js");
-        assert!(tool(&paths, "../../rahmen.db").is_none());
-        assert!(tool(&paths, "..").is_none());
+        let version = pin().unwrap().0;
+        assert_eq!(tool(&paths, version, ENTRY).unwrap(), b"js");
+        assert!(tool(&paths, "0.0.1", ENTRY).is_none());
+        assert!(tool(&paths, version, "../../rahmen.db").is_none());
+        assert!(tool(&paths, version, "..").is_none());
+        // the image for updates over Wi-Fi is not one for a first install
+        let mut app = vec![0u8; 32];
+        app[0] = 0xE9;
+        app.extend([0x32, 0x54, 0xCD, 0xAB]);
+        app.extend(b"..rahmen-fw-build:0.7.0-b300\0..");
+        std::fs::write(full_path(&paths, "seeed_e1002"), &app).unwrap();
+        assert!(manifest(&paths, "seeed_e1002").is_none());
+        assert!(image(&paths, "seeed_e1002-full.bin").is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

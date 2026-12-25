@@ -199,7 +199,7 @@ fn fetch(paths: &Paths, missing: &[&str]) -> Result<(), Fetch> {
 
 /// Whether a download failed because the file is not there (and not the network).
 fn not_found(e: &anyhow::Error) -> bool {
-    matches!(e.downcast_ref::<ureq::Error>(), Some(ureq::Error::StatusCode(404)))
+    e.downcast_ref::<update::NotThere>().is_some()
 }
 
 /// Whether the installer page is published (GitHub Pages has to be switched on for the

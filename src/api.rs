@@ -945,9 +945,9 @@ pub async fn installer(State(st): State<Shared>) -> R {
     }
 }
 
-/// A file of ESP Web Tools. Its files carry their content in their names, so they may be kept.
-pub async fn installer_tool(State(st): State<Shared>, Path(file): Path<String>) -> R {
-    let bytes = blocking(move || crate::installer::tool(&st.paths, &file)).await?.ok_or_else(not_found)?;
+/// A file of ESP Web Tools. The version is part of the address, so a browser may keep it.
+pub async fn installer_tool(State(st): State<Shared>, Path((version, file)): Path<(String, String)>) -> R {
+    let bytes = blocking(move || crate::installer::tool(&st.paths, &version, &file)).await?.ok_or_else(not_found)?;
     Ok(([("content-type", "text/javascript; charset=utf-8"), ("cache-control", "private, max-age=86400")], bytes).into_response())
 }
 
