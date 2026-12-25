@@ -14,7 +14,7 @@ In the web app, open **Settings › Access** and press **Share from iPhone**. Yo
 name such as "Kim's iPhone" into the name field: pictures sent with the key show that name as the
 giver. The key is shown **only once**, together with the address the Shortcut posts to:
 
-- `https://<your-pi>.<tailnet>.ts.net/api/photos` if Tailscale Funnel is set up (works at home and away),
+- `https://<your-pi>.<tailnet>.ts.net/api/photos` with the [address from outside](from-outside.md) (works at home and away),
 - otherwise the address of the page, e.g. `http://raspberrypi.fritz.box:8765/api/photos`
   (home Wi-Fi only).
 
@@ -55,23 +55,3 @@ If it fails:
 - **507**: the server's disk is nearly full.
 - **No connection** away from home: the `ts.net` address needs Tailscale Funnel on the server.
   The home address only works on the home Wi-Fi.
-
----
-
-## Kurz auf Deutsch
-
-1. Web-App: **Einstellungen › Zugang › Vom iPhone teilen**, vorher gern einen Namen eintragen
-   („Kims iPhone“). Schlüssel und Adresse werden nur einmal gezeigt.
-2. App **Kurzbefehle**: neuer Kurzbefehl, **ⓘ › Im Share-Sheet anzeigen**, Eingabe nur **Bilder**.
-3. **Wiederholen mit jedem** Element der *Kurzbefehleingabe*, darin:
-   - **Bild konvertieren**: *Wiederholungsobjekt* in **JPEG**.
-   - **Inhalte von URL abrufen**: die Adresse, Methode **POST**, Header `Authorization` =
-     `Bearer ` + Schlüssel, Anfragetext **Formular** mit einem Feld vom Typ **Datei**, Schlüssel
-     `file`, Wert *Konvertiertes Bild*.
-4. Kurzbefehl „rahmen“ nennen. In Fotos: Bilder auswählen › Teilen › **rahmen**.
-   Steht in `errors` „kein Bildformat, das ich lesen kann“, ging das Bild als HEIC hinaus: den
-   Schritt **Bild konvertieren** (JPEG) prüfen und als Feldwert *Konvertiertes Bild* nehmen.
-
-Der Schlüssel kann nur Bilder hinzufügen (eines je Anfrage, 100 am Tag). Den Kurzbefehl nicht
-teilen oder exportieren, er enthält den Schlüssel. Geht das Handy verloren oder der Schlüssel in
-falsche Hände, unter Einstellungen › Zugang widerrufen.

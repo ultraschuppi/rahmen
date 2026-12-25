@@ -1,7 +1,7 @@
 # Tiles from scripts and assistants
 
 A small panel with pages of its own shows **tiles**: a number with its course, a list, a status,
-a text (README, “Pages of its own and tiles”). You fill them by hand under **Info › Tiles**, or
+a text ([Pages and tiles](pages.md)). You fill them by hand under **Info › Tiles**, or
 something else pushes them to the server: a cron job on the work laptop, a home automation, an
 AI assistant. This page is for that something else.
 
@@ -80,7 +80,7 @@ An assistant that speaks **MCP** connects in one of two ways: with a token in th
 then opens its sign-in in your browser and asks how far the assistant may reach (OAuth 2.1 with
 PKCE; dynamic client registration and client metadata documents). What it gets is listed under
 Settings › Access like any token and can be revoked there. Most applications insist on HTTPS for
-this, so use the Tailscale address (README, “From outside”); with a pasted token plain HTTP at home is enough.
+this, so use the Tailscale address ([From outside](from-outside.md)); with a pasted token plain HTTP at home is enough.
 
 ```sh
 claude mcp add --transport http rahmen https://<your-pi>.<tailnet>.ts.net/mcp
