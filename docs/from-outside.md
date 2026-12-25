@@ -10,8 +10,8 @@ panel from the web app.
 
 - Tailscale runs **only on the server**, with Funnel. The web app is reachable at
   `https://<name>.<tailnet>.ts.net`; phones need no app and no account.
-- That address is on the **public internet**. From outside, only passkeys get in; the household
-  password does not count there.
+- That address is on the **public internet**. From outside, only passkeys (and the access keys you
+  make for scripts or an iPhone) get in; the household password does not count there.
 - The frame's own routes (`/install`, `/renders`, the device API) and picture addresses stay
   closed from outside.
 - You need a Tailscale account (the free one is enough).
@@ -62,7 +62,7 @@ From then on that phone gets in from anywhere.
 ## Scripts and assistants
 
 Access tokens work from outside too, so a work laptop can report in. An assistant that signs in
-by itself (MCP with OAuth) needs the https address. See
+by itself (MCP with OAuth) usually needs the https address. See
 [Tiles from scripts and assistants](tiles-and-scripts.md).
 
 ## Switching it off
@@ -72,4 +72,5 @@ sudo tailscale funnel --https=443 off
 ```
 
 The web app then works at home only, as before. Passkeys stay stored and work again when you
-open the way again.
+open the way again under the same `ts.net` name; a passkey belongs to the name it was made for,
+so under another name each phone needs a new one.

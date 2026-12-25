@@ -70,5 +70,5 @@ firewall). For everyday use, something that does not sleep is better.
 Without systemd and outside a container, **Update now** in the web app replaces the program file
 and exits; whatever started rahmen (e.g. the task scheduler) has to start it again.
 
-**Settings › Frame app** shows the address the frame should use; check it once after moving to
-another computer.
+After moving to another computer, a Samsung frame keeps asking the old address until you enter
+the new one on the frame. **Settings › Frame app** shows the address to enter.

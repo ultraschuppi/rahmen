@@ -53,7 +53,8 @@ rahmen runs on a Raspberry Pi (or a NAS, or any Linux box) in your home network 
   text) that you, a script or an AI assistant fill. See [Pages and tiles](docs/pages.md).
 
 Everything is one program file without dependencies. The web app and the picture are in English
-and German: the web app follows your browser, the picture follows the household setting.
+and German: the web app follows your browser, the picture follows the household setting
+(**Settings › Language**).
 
 **Your data stays at home.** Photos, school logins and calendar links live in one database file on
 your server; no cloud account is needed for rahmen itself. At home you sign in with a household

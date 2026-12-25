@@ -41,7 +41,8 @@ address from outside is not needed.
 ## Good to know
 
 - The frame keeps using the address you entered in step 4. If the server moves to another
-  computer, check **Settings › Frame app** once.
+  computer, the frame keeps asking the old address until you enter the new one on the frame
+  (step 4 again); **Settings › Frame app** shows which one to enter.
 - The frame fetches its picture at the wake times you set and sleeps in between. If it does not
   report within 20 minutes of a wake time, the web app and the log say so.
 - A frame hanging in portrait gets the information as a strip below the photo instead of a column

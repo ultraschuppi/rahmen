@@ -24,7 +24,7 @@ this:
 | Installing the web app on a phone, **Share → rahmen** on Android | no | yes |
 | Setting up a small panel from the web app, also from an Android phone | no; use the [installer page](https://ultraschuppi.github.io/rahmen/) on a computer | yes |
 | Sharing pictures from an iPhone (Shortcut) | at home | at home and away |
-| Scripts and assistants with an access token | at home | from anywhere; assistants that sign in themselves (MCP with OAuth) need it |
+| Scripts and assistants with an access token | at home | from anywhere; assistants that sign in themselves (MCP with OAuth) usually need it |
 | What it takes | nothing | a free Tailscale account; the web app's sign-in page is on the public internet |
 
 **Start at home.** The address from outside can be added at any time, and nothing has to be set

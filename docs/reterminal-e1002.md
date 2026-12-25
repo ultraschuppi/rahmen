@@ -68,4 +68,5 @@ crop, and pages of tiles are laid out for the narrow shape.
 - **“A panel asks to be connected again”:** a panel that lost its settings (for example after
   installing again with “erase”) has to be connected again. If nobody reset the panel, do not
   connect; something else on your network is using its name.
-- **On mains power** the panel can look for changes every minute: see [Pages and tiles](pages.md).
+- **On mains power** the panel can look for changes every minute: see
+  [Pages and tiles](pages.md#on-mains-power).
