@@ -878,7 +878,8 @@ routes.rahmen = async () => {
     const el = $('#flashhint');
     if (!el || !o.url) return;
     const a = `<a href="${esc(o.url)}/#/rahmen">${esc(o.url.replace(/^https:\/\//, ''))}</a>`;
-    el.innerHTML = `<p class="small muted">${t(`Opened at ${a}, this page sets the panel up itself, in Chrome or Edge on a computer or in Chrome on an Android phone with a USB cable. You sign in there with a passkey (<a href="#/zugang">Settings › Access</a>).`, `Unter ${a} geöffnet, richtet diese Seite das Panel selbst ein, in Chrome oder Edge am Computer oder in Chrome auf einem Android-Handy mit USB-Kabel. Dort meldet ihr euch mit einem Passkey an (<a href="#/zugang">Einstellungen › Zugang</a>).`)}</p>`;
+    const tailnet = o.step === 'tailnet' ? t(' The address works only on devices that run Tailscale themselves.', ' Die Adresse geht nur auf Geräten, auf denen selbst Tailscale läuft.') : '';
+    el.innerHTML = `<p class="small muted">${t(`Opened at ${a}, this page sets the panel up itself in Chrome or Edge on a computer, and on an Android phone where its Chrome can talk to USB devices (only recent ones can). You sign in there with a passkey (<a href="#/zugang">Settings › Access</a>).`, `Unter ${a} geöffnet, richtet diese Seite das Panel selbst ein, in Chrome oder Edge am Computer und auf einem Android-Handy, dessen Chrome mit USB-Geräten sprechen kann (das können nur neuere). Dort meldet ihr euch mit einem Passkey an (<a href="#/zugang">Einstellungen › Zugang</a>).`)}${tailnet}</p>`;
   }).catch(() => {});
   if ($('#flash')) $('#flash').onclick = async (e) => {
     const b = e.target, label = b.textContent;
@@ -1818,7 +1819,7 @@ async function outsideSection(el, check) {
       + p(`<span class="muted">${t('To switch it off again:', 'Wieder abschalten:')}</span>`) + cmd(`${sudo}tailscale funnel --https=${offPort} off`)
     : p(t(`Reachable at ${link(o.url)} for devices that run Tailscale themselves and are in your tailnet. For phones without Tailscale, open it to the internet instead:`, `Erreichbar unter ${link(o.url)} für Geräte, auf denen selbst Tailscale läuft und die in eurem Tailnet sind. Für Handys ohne Tailscale stattdessen ins Internet öffnen:`)) + cmd(funnel)
       + `<div><button class="btn" id="outagain">${t('Done, check again', 'Erledigt, neu prüfen')}</button></div>`)
-    + p(`<span class="muted">${t('Opened at this address, Android also offers “Share → rahmen”, and <a href="#/rahmen">Settings › Frame</a> can set up a small panel by USB from a phone.', 'Unter dieser Adresse geöffnet bietet Android auch „Teilen → rahmen“ an, und <a href="#/rahmen">Einstellungen › Rahmen</a> kann ein kleines Panel per USB vom Handy aus einrichten.')}</span>`)
+    + p(`<span class="muted">${t('Opened at this address, Android also offers “Share → rahmen”, and <a href="#/rahmen">Settings › Frame</a> can set up a small panel by USB itself (Chrome or Edge; on a phone only where its Chrome can talk to USB devices).', 'Unter dieser Adresse geöffnet bietet Android auch „Teilen → rahmen“ an, und <a href="#/rahmen">Einstellungen › Rahmen</a> kann ein kleines Panel per USB selbst einrichten (Chrome oder Edge; am Handy nur, wo dessen Chrome mit USB-Geräten sprechen kann).')}</span>`)
     + `<div><button class="btn" id="outcheck">${t('Test the address', 'Adresse testen')}</button></div>${reached}`;
   // [title, done from this step on, the steps at which it is the next thing to do]
   const steps = [
