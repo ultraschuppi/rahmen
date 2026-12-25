@@ -612,6 +612,28 @@ mod tests {
         assert_eq!(MAX_LEAD, 5);
     }
 
+    /// Deep rows keep room for their text (#51 review): where an indented row would squeeze its
+    /// text, cell columns go first.
+    #[test]
+    fn indent_keeps_room_for_text() {
+        use crate::tiles::{Cell, Row};
+        let lk = crate::inks::SPECTRA6.look();
+        let cells = |c: [State; 3]| c.iter().map(|s| Cell { state: Some(*s), value: "3/5".into() }).collect::<Vec<_>>();
+        let marks = |indent: u8, w: i32| {
+            let t = tile("x", Body::List { lines: vec![Line::Row(Row { text: "#42 coupons".into(), cells: cells([State::Problem, State::Ok, State::Busy]), indent, head: false })] });
+            let mut img = RgbImage::from_pixel(800, 480, Rgb(lk.white));
+            draw_tile(&mut Pen::new(&mut img), &lk, &Slot { key: "x", tile: Some(&t) }, (10, 10, w, 200), 2_000, TZ);
+            [State::Problem, State::Ok, State::Busy].iter().filter(|s| img.pixels().any(|p| p.0 == style(&lk, **s).0)).count()
+        };
+        let mut differs = false;
+        for w in (200..=400).step_by(8) {
+            let (flat, deep) = (marks(0, w), marks(2, w));
+            assert!(deep <= flat, "at {w}: {deep} > {flat}");
+            differs |= deep < flat;
+        }
+        assert!(differs, "an indent never cost a column");
+    }
+
     /// Five tiles with a lead under a title and above a footer: every tile stays inside its
     /// place, and a list shows at least one line, not only how many more there are.
     #[test]
