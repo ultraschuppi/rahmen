@@ -523,6 +523,43 @@ fn own(key: &str, label: String, body: Body, changed: i64) -> Tile {
 /// appointments of today and tomorrow. Their time is the start of the day they speak of, so they
 /// never look newer than they are.
 pub fn built_in(sc: &Sched, date: NaiveDate) -> Vec<Tile> {
+    let mut out = of_the_day(sc, date);
+    if let Some((activity, at)) = crate::sources::github_activity(sc.db, &sc.s) {
+        out.push(github(&activity, at));
+    }
+    out
+}
+
+/// How long the GitHub tile counts as fresh: its source is fetched every hour.
+const GITHUB_VALID_MIN: i64 = 180;
+
+/// `rahmen.github`: a line per repository with something going on, its issues, pull requests
+/// and comments of the last 24 hours as columns under a line naming them. Empty when all is quiet.
+fn github(activity: &[crate::sources::github::Activity], at: i64) -> Tile {
+    let cell = |value: String| Cell { state: None, value };
+    let count = |n: u32| cell(if n > 0 { n.to_string() } else { String::new() });
+    // the owner only where the repositories have more than one
+    let one_owner = activity.windows(2).all(|w| w[0].repo.split('/').next() == w[1].repo.split('/').next());
+    let name = |a: &crate::sources::github::Activity| if one_owner { a.name().to_string() } else { a.repo.clone() };
+    let mut lines = vec![];
+    if !activity.is_empty() {
+        let heads = [trh!("Issues", "Issues"), trh!("PRs", "PRs"), trh!("Comm.", "Komm.")];
+        lines.push(Line::Row(Row { text: String::new(), cells: heads.into_iter().map(cell).collect(), indent: 0, head: false }));
+    }
+    for a in activity.iter().take(MAX_LINES - 1) {
+        let mut cells = vec![count(a.issues), count(a.pulls), count(a.comments)];
+        while cells.last().is_some_and(|c| c.value.is_empty()) {
+            cells.pop();
+        }
+        lines.push(Line::Row(Row { text: name(a), cells, indent: 0, head: false }));
+    }
+    let mut tile = own("rahmen.github", trh!("GitHub, 24 h", "GitHub, 24 h"), Body::List { lines }, at);
+    tile.summary = short(&activity.iter().take(3).map(|a| format!("{} {}", name(a), a.total())).collect::<Vec<_>>().join(", "), MAX_SUMMARY);
+    tile.valid_minutes = Some(GITHUB_VALID_MIN);
+    tile
+}
+
+fn of_the_day(sc: &Sched, date: NaiveDate) -> Vec<Tile> {
     let Some(d) = crate::sources::day_data(sc.db, &sc.s, date, false, false) else { return vec![] };
     let midnight = sc.tz.from_local_datetime(&date.and_hms_opt(0, 0, 0).unwrap_or_default()).earliest().map(|t| t.timestamp()).unwrap_or(0);
     let mut out = Vec::new();
@@ -693,6 +730,47 @@ mod tests {
         let t = set(&db, "s", &input(json!({"kind": "status", "state": "busy"})), None, TZ).unwrap();
         assert_eq!(t.body, Body::Status { state: State::Busy, text: String::new() });
         assert!(set(&db, "s", &input(json!({"state": "none"})), None, TZ).is_err(), "a status needs a state");
+    }
+
+    /// `rahmen.github`: columns under their heads, the owner only when there are several,
+    /// and nothing at all when the repositories are quiet.
+    #[test]
+    fn github_activity_as_a_list() {
+        use crate::sources::github::Activity;
+        let a = |repo: &str, issues, pulls, comments| Activity { repo: repo.into(), issues, pulls, comments };
+        let t = github(&[a("octocat/hello", 2, 7, 1), a("octocat/quiet-ish", 1, 0, 0)], 1_000);
+        assert_eq!((t.key.as_str(), t.updated, t.summary.as_str()), ("rahmen.github", 1_000, "hello 10, quiet-ish 1"));
+        assert!(t.built_in() && !t.stale(1_000 + 60 * 60) && t.stale(1_000 + 4 * 60 * 60));
+        let Body::List { lines } = &t.body else { panic!() };
+        let cells = |l: &Line| match l {
+            Line::Row(r) => (r.text.clone(), r.cells.iter().map(|c| c.value.clone()).collect::<Vec<_>>()),
+            Line::Plain(t) => (t.clone(), vec![]),
+        };
+        assert_eq!(lines.len(), 3);
+        assert_eq!(cells(&lines[0]).1.len(), 3, "a line of heads");
+        assert_eq!(cells(&lines[1]), ("hello".into(), vec!["2".to_string(), "7".into(), "1".into()]));
+        assert_eq!(cells(&lines[2]), ("quiet-ish".into(), vec!["1".to_string()]));
+        let t = github(&[a("octocat/hello", 0, 1, 0), a("someone/else", 0, 0, 1)], 0);
+        let Body::List { lines } = &t.body else { panic!() };
+        assert_eq!(cells(&lines[1]), ("octocat/hello".into(), vec![String::new(), "1".into()]));
+        let many: Vec<Activity> = (0..40).map(|i| a(&format!("o/r{i}"), 1, 0, 0)).collect();
+        assert!(matches!(github(&many, 0).body, Body::List { ref lines } if lines.len() == MAX_LINES));
+        assert!(matches!(github(&[], 0).body, Body::List { ref lines } if lines.is_empty()));
+    }
+
+    /// The real thing: `GITHUB_TOKEN=… cargo test --release github_live -- --ignored --nocapture`
+    /// (GITHUB_REPOS="owner/name …" to name them) fetches and writes the tile's preview.
+    #[test]
+    #[ignore]
+    fn github_live() {
+        let g = crate::settings::Github { token: std::env::var("GITHUB_TOKEN").unwrap(), repos: std::env::var("GITHUB_REPOS").unwrap_or_default().split_whitespace().map(str::to_string).collect() };
+        let activity = crate::sources::github::fetch(&g, now()).unwrap();
+        println!("{activity:?}");
+        let db = db();
+        let png = crate::pages::tile_preview(&Sched::new(&db), &crate::panels::Hung::flat(&crate::panels::E1002), &github(&activity, now())).unwrap();
+        let path = std::env::temp_dir().join("rahmen-github.png");
+        std::fs::write(&path, png).unwrap();
+        println!("{}", path.display());
     }
 
     #[test]

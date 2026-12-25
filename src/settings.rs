@@ -363,6 +363,25 @@ pub struct Info {
     /// A countdown to the next school holidays of the schedule's region, under the trips.
     #[serde(default)]
     pub school_holidays: bool,
+    /// GitHub activity, for the tile `rahmen.github`.
+    #[serde(default)]
+    pub github: Github,
+}
+
+/// Whose repositories the tile `rahmen.github` counts.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Default)]
+#[serde(default)]
+pub struct Github {
+    /// A token that may read the repositories; kept like a password.
+    pub token: String,
+    /// "owner/name" each; empty: every repository the token's user owns.
+    pub repos: Vec<String>,
+}
+
+impl Github {
+    pub fn configured(&self) -> bool {
+        !self.token.trim().is_empty()
+    }
 }
 
 /// A holiday planned ahead: where, when, and which ski resorts belong to it.
@@ -478,10 +497,17 @@ impl Info {
                 k.password = PASSWORD_MASK.into();
             }
         }
+        if !i.github.token.is_empty() {
+            i.github.token = PASSWORD_MASK.into();
+        }
         i
     }
     /// Takes the stored passwords back where the web app sent the mask.
     pub fn unmask(&mut self, stored: &Info) {
+        // it only ever goes to GitHub's API
+        if self.github.token == PASSWORD_MASK {
+            self.github.token = stored.github.token.clone();
+        }
         for k in &mut self.untis.kids {
             if k.password == PASSWORD_MASK {
                 // same user and school; else the same user alone (the school may have been retyped).
@@ -505,6 +531,21 @@ impl Info {
 #[cfg(test)]
 mod stored_passwords {
     use super::*;
+
+    #[test]
+    fn the_github_token_is_masked_and_kept() {
+        let stored = Info { github: Github { token: "github_pat_sesame".into(), repos: vec![] }, ..Default::default() };
+        let mut shown = stored.masked();
+        assert_eq!(shown.github.token, PASSWORD_MASK);
+        shown.github.repos = vec!["octocat/hello-world".into()];
+        shown.unmask(&stored);
+        assert_eq!(shown.github.token, "github_pat_sesame");
+        // emptied in the web app: gone
+        let mut off = stored.masked();
+        off.github.token.clear();
+        off.unmask(&stored);
+        assert!(!off.github.configured() && Info::default().masked().github.token.is_empty());
+    }
 
     #[test]
     fn stay_with_the_server_they_were_entered_for() {

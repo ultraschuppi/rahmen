@@ -660,6 +660,13 @@ pub(crate) fn save_settings(st: &Shared, mut s: Settings) -> Result<(), ApiError
     // they only come back for the server they are stored for
     s.info.untis.kids.iter_mut().for_each(sources::untis::tidy);
     s.info.unmask(&known);
+    let g = &mut s.info.github;
+    g.token = g.token.trim().to_string();
+    g.repos = g.repos.iter().map(|r| sources::github::tidy_repo(r)).filter(|r| !r.is_empty()).collect();
+    g.repos.dedup();
+    if let Some(r) = g.repos.iter().find(|r| !sources::github::valid_repo(r)) {
+        return Err(bad(&tr!("“{r}”: a repository is written owner/name.", "„{r}“: Ein Repository schreibt sich owner/name.")));
+    }
     if s.info.untis.kids.iter().any(|k| k.configured() && k.name.trim().is_empty()) {
         return Err(bad(&tr!("Every child needs a name.", "Jedes Kind braucht einen Namen.")));
     }

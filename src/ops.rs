@@ -106,7 +106,7 @@ pub const ALL: &[Op] = &[
     },
     Op {
         name: "tiles_list",
-        about: "Lists the tiles you can see with their current content: your own, and with scope 'all' every tile including the server's own (rahmen.weather, rahmen.today, rahmen.tomorrow). With trash=true: the deleted ones, which can be restored for 30 days.",
+        about: "Lists the tiles you can see with their current content: your own, and with scope 'all' every tile including the server's own (rahmen.weather, rahmen.today, rahmen.tomorrow, rahmen.github). With trash=true: the deleted ones, which can be restored for 30 days.",
         needs: Needs::Any,
         reads: true,
         args: schema!(r#""trash": {"type": "boolean"}"#, "[]"),
@@ -291,7 +291,7 @@ pub const ALL: &[Op] = &[
     },
     Op {
         name: "settings_get",
-        about: "The settings without their secrets: language, schedule (times, time zone, paused), display, tone, selection, and of the information weather, ski resorts, holidays (trips). Calendars and school logins appear by name only.",
+        about: "The settings without their secrets: language, schedule (times, time zone, paused), display, tone, selection, and of the information weather, ski resorts, holidays (trips). Calendars and school logins appear by name only, GitHub as its list of repositories.",
         needs: Needs::All,
         reads: true,
         args: schema!("", "[]"),
@@ -745,6 +745,7 @@ fn public_settings(s: &Settings) -> Value {
     let mut v = serde_json::to_value(s).unwrap_or_default();
     v["info"]["calendars"] = s.info.calendars.iter().map(|c| json!({ "name": c.name })).collect();
     v["info"]["untis"] = json!({ "kids": s.info.untis.kids.iter().map(|k| json!({ "name": k.name })).collect::<Vec<_>>() });
+    v["info"]["github"] = json!({ "repos": s.info.github.repos });
     v
 }
 
@@ -775,8 +776,8 @@ fn settings_set(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
     let Some(patch @ Value::Object(sent)) = v.get("settings") else {
         return Err(bad("'settings' is needed: an object with what changes"));
     };
-    if sent.get("info").and_then(Value::as_object).is_some_and(|i| i.contains_key("calendars") || i.contains_key("untis")) {
-        return Err(forbidden("calendars and school logins hold secrets: they are set in the web app"));
+    if sent.get("info").and_then(Value::as_object).is_some_and(|i| i.contains_key("calendars") || i.contains_key("untis") || i.contains_key("github")) {
+        return Err(forbidden("calendars, school logins and the GitHub token are secrets: they are set in the web app"));
     }
     let old = st.db.settings();
     let mut all = serde_json::to_value(&old).map_err(failed)?;
@@ -795,6 +796,7 @@ fn settings_set(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
     let stored = st.db.settings().info;
     new.info.calendars = stored.calendars;
     new.info.untis = stored.untis;
+    new.info.github = stored.github;
     crate::api::save_settings(st, new).map_err(api_err)?;
     Ok(Out::Json(json!({ "settings": public_settings(&st.db.settings()) })))
 }
@@ -1179,6 +1181,7 @@ mod through_the_router {
         let mut s = st.db.settings();
         s.info.calendars = vec![crate::settings::Calendar { name: "Family".into(), url: "https://calendar.example/private-abc123/basic.ics".into(), ..Default::default() }];
         s.info.untis.kids = vec![crate::settings::UntisKid { name: "Kid".into(), server: "school.example".into(), school: "gym".into(), user: "kid.login".into(), password: "hunter2".into(), ..Default::default() }];
+        s.info.github = crate::settings::Github { token: "github_pat_sesame".into(), repos: vec!["octocat/hello-world".into()] };
         st.db.save_settings(&s).unwrap();
         let (agent, laptop) = (tokens::create(&st.db, "agent", Scope::All, "").unwrap().1, tokens::create(&st.db, "laptop", Scope::Tiles, "").unwrap().1);
 
@@ -1186,7 +1189,7 @@ mod through_the_router {
         let (code, v) = call(&st, "POST", "/api/op/settings_get", &agent, json!({})).await;
         assert_eq!(code, 200);
         let text = v.to_string();
-        for secret in ["private-abc123", "calendar.example", "hunter2", "kid.login", "school.example", "••••"] {
+        for secret in ["private-abc123", "calendar.example", "hunter2", "kid.login", "school.example", "sesame", "••••"] {
             assert!(!text.contains(secret), "{secret} in {text}");
         }
         assert_eq!(v["settings"]["info"]["calendars"][0]["name"], "Family");
@@ -1205,6 +1208,7 @@ mod through_the_router {
         let set = |body: Value| call(&st, "POST", "/api/op/settings_set", &agent, json!({ "settings": body }));
         assert_eq!(set(json!({ "info": { "calendars": [] } })).await.0, 403);
         assert_eq!(set(json!({ "info": { "untis": { "kids": [] } } })).await.0, 403);
+        assert_eq!(set(json!({ "info": { "github": { "token": "other" } } })).await.0, 403);
         let (code, v) = set(json!({ "schedule": { "pause": true } })).await;
         assert!(code == 400 && v["error"].as_str().unwrap().contains("schedule.pause"), "{v}");
         assert_eq!(set(json!({ "info": { "ski": [{ "name": "x", "url": "http://192.168.1.1/admin" }] } })).await.0, 400);
@@ -1213,6 +1217,7 @@ mod through_the_router {
         assert!(st.db.settings().info.ski.is_empty());
         assert_eq!(set(json!({ "schedule": { "timezone": "Nowhere/None" } })).await.0, 400);
         assert_eq!(st.db.settings().info.untis.kids[0].password, "hunter2");
+        assert_eq!(st.db.settings().info.github, s.info.github);
 
         // the log names hosts, never the path of an address
         st.db.event("warn", "Calendar: HTTP 404 from https://calendar.example/private-abc123/basic.ics", None);

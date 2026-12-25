@@ -259,8 +259,8 @@ schedule** you switch it to *Its own pages*:
   by a falling level.)
 - A **tile** is a small piece of information: a number with its course, a list, a status, a
   text. States are `ok`, `warning`, `problem` and `busy` (something running); on black and white
-  they are an empty, a hatched, a full and a half-filled box. The server brings three of its own from the Info tab (`rahmen.weather`, `rahmen.today`,
-  `rahmen.tomorrow`); all others you fill yourself under **Info › Tiles**, or let a script or
+  they are an empty, a hatched, a full and a half-filled box. The server brings its own from the Info tab (`rahmen.weather`, `rahmen.today`,
+  `rahmen.tomorrow`, and `rahmen.github` once GitHub is set up there); all others you fill yourself under **Info › Tiles**, or let a script or
   an assistant fill them.
 
 A script or an AI assistant fills tiles and arranges pages with an **access token** (Settings ›
@@ -291,6 +291,9 @@ same tiles go into a strip below it. All of it is optional and set up in the web
   [OpenERZ](https://openerz.metaodi.ch) API, for over 500 Swiss municipalities.
 - **Ski resorts**: search by name (snow reports from bergfex for Austria, Germany, Switzerland,
   South Tyrol, Italy and France).
+- **GitHub**: what went on in your repositories in the last 24 hours (issues, pull requests,
+  comments), as the tile `rahmen.github` for a small panel's page. Enter a read-only token under
+  Info › GitHub (fine-grained, "Metadata: read"), and the repositories if not all of your own.
 - **Holidays**: name, dates, destination and resorts; the countdown shows up beside the weather,
   the weather and snow at the destination from two weeks before, by the sea also the water
   temperature (Open-Meteo Marine). Reminders per holiday ("buy ski passes", 7 days before) appear
