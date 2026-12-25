@@ -17,22 +17,25 @@ a calendar link or a school login, or can change them; none installs or updates 
 pairs a device or manages access. Below `all` a token sees only the
 tiles it made itself, so not your appointments. A prefix such as `work.` keeps it to one area. Tokens also work from outside the house, so a work laptop can report in.
 A token below `all` can also be allowed to **arrange one panel** (Settings › Access, under the
-token): it may then add pages of its own and the times that show them, switch the panel
-between its own pages and following the frame, set what it shows while following the frame,
-how it hangs and its mains-power setting. Your pages and times stay as they are: it can't change,
+token): it may then add pages of its own and the times that show them, and set how the panel
+hangs and its mains-power setting. Switching the mode (its own pages, or following the frame)
+stays with you while your own pages are scheduled: a token switches only when nothing of yours
+would show then, otherwise its pages wait until you switch in the web app. Your pages and times stay as they are: it can't change,
 rename, reorder or schedule them, and where one of its times meets one of yours, its page shows.
 Its pages can only be boards of tiles it filled itself, so no photos and none of your
-appointments, and it reaches no other panel. Two things it can still do with what is yours:
-switching to its own pages makes your own times live again, with the pages you made; and each
-of its times holds until the next time in the schedule, yours included. In the web app its pages say which token made
+appointments, and it reaches no other panel. Each of its times holds until the next time in the
+schedule, yours included. Its pages and times count towards the panel's limits of 12 pages and
+24 times, which it shares with yours. If you change one of its pages (what it shows) or one of
+its times in the web app, it becomes yours. In the web app its pages say which token made
 them; you can change or remove them like your own. You take the permission away on its own,
 without revoking the token; the pages it made stay until you remove them.
 
 With `panels_configure`, such a token's `pages` are only its own: sending them replaces the pages
 it made before, and sending none removes them along with its times. A page of its own that one of
 your times names stays until you remove that time. Its `schedule` likewise replaces only the times
-it made, each of which must name one of its pages. Switching back to following the frame works only
-when what it shows then is a board of its own tiles.
+it made, each of which must name one of its pages. `mode` is refused when the switch would show
+a page it didn't make: to its own pages while one of your times is scheduled, or back to following
+the frame unless that shows a board of its own tiles.
 
 ## Pushing a tile
 
