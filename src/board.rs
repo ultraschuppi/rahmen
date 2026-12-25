@@ -841,4 +841,3 @@ mod black_and_white {
         }
     }
 }
-
