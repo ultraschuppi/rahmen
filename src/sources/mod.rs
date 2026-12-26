@@ -878,7 +878,7 @@ fn one_day(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool, with_homewor
             kid_for_day(&k.name, d.as_ref(), date, due, i18n::household())
         })
         .collect();
-    DayData { date, weather: weather_for(db, s, date, afternoon), kids, events: events_for(db, s, date), afternoon, evening: false, spans: vec![], next_school: None, tomorrow: None }
+    DayData { date, weather: weather_for(db, s, date, afternoon), kids, events: events_for(db, s, date), afternoon, evening: false, spans: vec![], next_school: None, tomorrow: None, column: vec![], tz: chrono_tz::UTC }
 }
 
 /// How far ahead "Die nächsten Tage" looks.
@@ -932,6 +932,24 @@ pub fn day_data(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool, evening
     d.weather.waste = waste_line(&waste_next(db, s, from), date, i18n::household());
     d.weather.battery = last_battery(db, s);
     Some(d)
+}
+
+/// The household's list for the large frame's column (#68) with what each tile from outside
+/// holds now; nothing when the household keeps the column's own four.
+pub fn column(db: &Db, s: &Settings) -> Vec<info::ColTile> {
+    let list = &s.display.column;
+    if list.is_empty() {
+        return vec![];
+    }
+    let mut outside = crate::tiles::list(db, false);
+    outside.extend(registry::tiles(db, s));
+    list.iter()
+        .map(|c| info::ColTile {
+            key: c.key.clone(),
+            keep: c.keep,
+            tile: if info::ColTile::own(&c.key) { None } else { outside.iter().find(|t| t.key == c.key).cloned() },
+        })
+        .collect()
 }
 
 /// Part of the render key: the same data makes the same picture.

@@ -13,8 +13,8 @@ pub const DEF: Def = Def {
     id: "github",
     name: ("GitHub", "GitHub"),
     intro: (
-        "Counts what went on in your repositories in the last 24 hours: issues, pull requests and comments. Fetched hourly. The result is the tile “GitHub, 24 h” (<code>rahmen.github</code>), which you put on a page of a small panel; the large frame does not show it.",
-        "Zählt, was in den letzten 24 Stunden in deinen Repositorys los war: Issues, Pull Requests und Kommentare. Abruf stündlich. Das Ergebnis ist die Kachel „GitHub, 24 h“ (<code>rahmen.github</code>), die du auf eine Seite eines kleinen Panels legst; der große Rahmen zeigt sie nicht.",
+        "Counts what went on in your repositories in the last 24 hours: issues, pull requests and comments. Fetched hourly. The result is the tile “GitHub, 24 h” (<code>rahmen.github</code>), which you put on a page of a small panel or in the large frame’s column (Info › Column next to the picture).",
+        "Zählt, was in den letzten 24 Stunden in deinen Repositorys los war: Issues, Pull Requests und Kommentare. Abruf stündlich. Das Ergebnis ist die Kachel „GitHub, 24 h“ (<code>rahmen.github</code>), die du auf eine Seite eines kleinen Panels legst oder in die Spalte des großen Rahmens (Infos › Spalte neben dem Bild).",
     ),
     fields: &[
         Field {

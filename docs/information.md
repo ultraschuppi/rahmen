@@ -6,6 +6,15 @@ otherwise the frame shows the whole photo with the weather as a small box in the
 
 All of it is optional and set up in the web app under **Info**.
 
+## What the column shows
+
+By default the column shows weather, timetable, homework and calendar. Under **Info › Column next to the picture** you choose its tiles and their order:
+- the column's own four;
+- tiles from sources such as GitHub;
+- tiles your scripts fill (see [Pages and tiles](pages.md)).
+
+When space runs out, everything first moves closer together. Then tiles go from the bottom of the list up, except those you keep. A tile from a script appears once it has been delivered.
+
 ## What you can add
 
 - **Weather** from [Open-Meteo](https://open-meteo.com) (choose the model, e.g. DWD ICON), with
@@ -28,7 +37,7 @@ All of it is optional and set up in the web app under **Info**.
   South Tyrol, Italy and France).
 - **GitHub**: what went on in your repositories in the last 24 hours (issues, pull requests,
   comments), as the tile `rahmen.github` for a small panel's page
-  ([Pages and tiles](pages.md)); the large frame does not show it. Enter a read-only token
+  ([Pages and tiles](pages.md)) or the large frame's column. Enter a read-only token
   under Info › GitHub (fine-grained, "Metadata: read"), and the repositories if not all of
   your own.
 
