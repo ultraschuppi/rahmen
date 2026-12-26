@@ -57,8 +57,8 @@ panel shows the tiles as old rather than as the last good state.
 
 - **A tile belongs to the token that made it**, by the token's name. A token with another
   name is refused when it writes to it, even with the same prefix. When you move
-  `remora-rahmen` to another computer, take the token file along; a new token only takes
-  over the tiles under the old one's name.
+  `remora-rahmen` to another computer, take the token file along; a new token takes the
+  tiles over only if you give it the same name as the old one.
 - **What leaves your computer:** names of repositories, worktrees and branches, states, pull
   request numbers and counts of checks and comments, and for a terminal outside any
   repository the name of its folder. Never a terminal's title or note. `--short-names`
