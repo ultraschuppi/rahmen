@@ -76,13 +76,49 @@ fn enc(s: &str) -> String {
 }
 
 /// One year of public ("public") or school ("school") holidays that apply in `region`.
-pub fn fetch(kind: &str, region: &str, year: i32) -> Result<Vec<Entry>> {
+pub fn fetch(c: &crate::sources::registry::Client, kind: &str, region: &str, year: i32) -> Result<Vec<Entry>> {
     let path = if kind == "school" { "SchoolHolidays" } else { "PublicHolidays" };
     let country = country_of(region);
     let sub = if region.contains('-') { format!("&subdivisionCode={}", enc(region)) } else { String::new() };
     let url = format!("{API}/{path}?countryIsoCode={}{sub}&validFrom={year}-01-01&validTo={year}-12-31", enc(country));
-    parse(&crate::sources::get(&url)?, region)
+    parse(&c.read(&url)?, region)
 }
+
+/// OpenHolidays' host.
+pub const HOSTS: &[&str] = &["openholidaysapi.org"];
+
+/// Public holidays (the weekend plan) and, when asked for, school holidays (the countdown) of
+/// the schedule's region: this year and next.
+pub static FEED: crate::sources::registry::Feed = crate::sources::registry::Feed {
+    source: SOURCE,
+    hosts: HOSTS,
+    instances: |s, today| {
+        let region = region(&s.schedule);
+        let mut out = vec![];
+        for y in years(today) {
+            for kind in ["public", "school"] {
+                if kind == "school" && !s.info.school_holidays {
+                    continue;
+                }
+                let label = if kind == "school" { trh!("School holidays {y}", "Schulferien {y}") } else { trh!("Public holidays {y}", "Feiertage {y}") };
+                let config = serde_json::json!({ "kind": kind, "region": region, "year": y }).as_object().cloned().unwrap_or_default();
+                out.push(crate::sources::registry::Instance { key: key(kind, &region, y), label, every: TTL, config });
+            }
+        }
+        out
+    },
+    fetch: |c, m| {
+        let text = |k: &str| m.get(k).and_then(serde_json::Value::as_str).unwrap_or_default();
+        let year = m.get("year").and_then(serde_json::Value::as_i64).unwrap_or_default() as i32;
+        Ok(serde_json::to_string(&fetch(c, text("kind"), text("region"), year)?)?)
+    },
+    // the years and regions no longer asked for; the countries and regions lists stay
+    prune: Some(|db, keys| {
+        let mut keep: Vec<String> = db.cache_all(SOURCE).into_iter().map(|r| r.key).filter(|k| !k.starts_with("public-") && !k.starts_with("school-")).collect();
+        keep.extend(keys.iter().cloned());
+        db.cache_retain(SOURCE, &keep);
+    }),
+};
 
 #[derive(Deserialize)]
 struct Text {
@@ -274,7 +310,7 @@ fn places_json(db: &Db, key: &str, url: &str) -> Result<String> {
             }
         }
     }
-    match crate::sources::get(url) {
+    match crate::sources::registry::Client::fixed(HOSTS).read(url) {
         Ok(j) => {
             db.cache_put(SOURCE, key, &j);
             Ok(j)

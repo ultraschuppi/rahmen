@@ -100,8 +100,11 @@ pub fn url(lat: f64, lon: f64, tz: &str, model: &str, days: u32) -> String {
     )
 }
 
-pub fn fetch(lat: f64, lon: f64, tz: &str, model: &str, days: u32) -> Result<Vec<Day>> {
-    let body = super::get(&url(lat, lon, tz, model, days))?;
+/// Open-Meteo's hosts: the forecast and the sea.
+pub const HOSTS: &[&str] = &["api.open-meteo.com", "marine-api.open-meteo.com"];
+
+pub fn fetch(c: &super::registry::Client, lat: f64, lon: f64, tz: &str, model: &str, days: u32) -> Result<Vec<Day>> {
+    let body = c.read(&url(lat, lon, tz, model, days))?;
     parse(&body)
 }
 
@@ -135,8 +138,8 @@ pub fn sea_url(lat: f64, lon: f64, tz: &str, days: u32) -> String {
     )
 }
 
-pub fn fetch_sea(lat: f64, lon: f64, tz: &str, days: u32) -> Result<Vec<(NaiveDate, f32)>> {
-    parse_sea(&super::get(&sea_url(lat, lon, tz, days))?)
+pub fn fetch_sea(c: &super::registry::Client, lat: f64, lon: f64, tz: &str, days: u32) -> Result<Vec<(NaiveDate, f32)>> {
+    parse_sea(&c.read(&sea_url(lat, lon, tz, days))?)
 }
 
 pub fn parse_sea(json: &str) -> Result<Vec<(NaiveDate, f32)>> {
@@ -209,7 +212,8 @@ pub fn geocode(name: &str) -> Result<Vec<Place>> {
         .bytes()
         .map(|b| if b.is_ascii_alphanumeric() || b == b'-' { (b as char).to_string() } else if b == b' ' { "+".into() } else { format!("%{b:02X}") })
         .collect();
-    let body = super::get(&format!("https://geocoding-api.open-meteo.com/v1/search?name={q}&count=6&language=de&format=json"))?;
+    let c = super::registry::Client::fixed(&["geocoding-api.open-meteo.com"]);
+    let body = c.read(&format!("https://geocoding-api.open-meteo.com/v1/search?name={q}&count=6&language=de&format=json"))?;
     #[derive(Deserialize)]
     struct R {
         #[serde(default)]
