@@ -107,7 +107,7 @@ pub const ALL: &[Op] = &[
     },
     Op {
         name: "tiles_list",
-        about: "Lists the tiles you can see with their current content: your own, and with scope 'all' every tile including the server's own (rahmen.weather, rahmen.today, rahmen.tomorrow, rahmen.github). With trash=true: the deleted ones, which can be restored for 30 days.",
+        about: "Lists the tiles you can see with their current content: your own, and with scope 'all' every tile including the server's own (rahmen.weather, rahmen.today, rahmen.tomorrow, rahmen.waste, rahmen.trip, rahmen.homework, rahmen.timetable.<child>, rahmen.github; each once its source is set up). With trash=true: the deleted ones, which can be restored for 30 days.",
         needs: Needs::Any,
         reads: true,
         args: schema!(r#""trash": {"type": "boolean"}"#, "[]"),

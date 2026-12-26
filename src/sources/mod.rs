@@ -805,7 +805,7 @@ fn base(title: &str) -> &str {
 
 /// The next pickup of every bin from `from` on, within the calendar window, soonest first.
 /// The mobile hazardous-waste collection is no bin and is left out.
-fn waste_next(db: &Db, s: &Settings, from: NaiveDate) -> Vec<(String, NaiveDate)> {
+pub fn waste_next(db: &Db, s: &Settings, from: NaiveDate) -> Vec<(String, NaiveDate)> {
     let mut out: Vec<(String, NaiveDate)> = vec![];
     for i in 0..CAL_DAYS {
         let date = from + Duration::days(i);

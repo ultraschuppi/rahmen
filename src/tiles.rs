@@ -545,7 +545,128 @@ fn of_the_day(sc: &Sched, date: NaiveDate) -> Vec<Tile> {
     if let Some(next) = d.tomorrow.as_deref() {
         out.push(own("rahmen.tomorrow", trh!("Tomorrow", "Morgen"), Body::List { lines: events(next) }, midnight + Duration::days(1).num_seconds()));
     }
+    // homework is what the afternoon's picture lists: due the next school day
+    let homework = sc.s.info.untis.kids.iter().any(|k| k.configured()).then(|| crate::sources::day_data(sc.db, &sc.s, date, true, false)).flatten();
+    let waste = crate::sources::waste_next(sc.db, &sc.s, date);
+    out.extend(of_the_sources(&d, homework.as_ref(), &waste, midnight, crate::i18n::household()));
     out
+}
+
+/// The old sources' tiles (#68): the bins, the holidays, homework and a timetable per child,
+/// for the small panels' pages. Each only when there is something to say.
+pub(crate) fn of_the_sources(d: &crate::info::DayData, homework: Option<&crate::info::DayData>, waste: &[(String, NaiveDate)], midnight: i64, l: crate::i18n::Lang) -> Vec<Tile> {
+    use crate::info::Status;
+    let mut out = Vec::new();
+    let row = |text: String, cells: Vec<Cell>, head: bool| Line::Row(Row { text, cells, indent: 0, head });
+    let cell = |state: Option<State>, value: String| Cell { state, value: short(&value, MAX_VALUE) };
+    // the bins: each with the day of its next pickup
+    if !waste.is_empty() {
+        let when = |day: NaiveDate| match (day - d.date).num_days() {
+            0 => tr_in!(l, "today", "heute"),
+            1 => tr_in!(l, "tomorrow", "morgen"),
+            _ => {
+                let long = crate::info::short_date_in(day, l);
+                if long.chars().count() <= MAX_VALUE { long } else { day.format("%-d.%-m.").to_string() }
+            }
+        };
+        let lines = waste.iter().take(MAX_LINES).map(|(bin, day)| row(bin.clone(), vec![cell(None, when(*day))], false)).collect();
+        let mut t = own("rahmen.waste", tr_in!(l, "Bins", "Abfuhr"), Body::List { lines }, midnight);
+        if let Some((bin, day)) = waste.first() {
+            let w = when(*day);
+            t.summary = short(&format!("{bin} {w}"), MAX_SUMMARY);
+        }
+        out.push(t);
+    }
+    // the holidays: the next one in full, those behind it with their countdown
+    if !d.weather.trips.is_empty() {
+        let mut lines = vec![];
+        for (i, tr) in d.weather.trips.iter().enumerate() {
+            lines.push(row(tr.title.clone(), vec![], true));
+            lines.push(Line::Plain(tr.when.clone()));
+            if i == 0 {
+                if let Some((_, w)) = &tr.weather {
+                    lines.push(Line::Plain(w.clone()));
+                }
+                lines.extend(tr.ski.iter().map(|(name, snow)| Line::Plain(format!("{name}: {snow}"))));
+                lines.extend(tr.todo.iter().map(|x| row(x.clone(), vec![cell(Some(State::Warning), String::new())], false)));
+            }
+        }
+        lines.truncate(MAX_LINES);
+        let mut t = own("rahmen.trip", tr_in!(l, "Holidays", "Urlaub"), Body::List { lines }, midnight);
+        let first = &d.weather.trips[0];
+        t.summary = short(&format!("{} · {}", first.title, first.when), MAX_SUMMARY);
+        out.push(t);
+    }
+    // homework due next, per child
+    if let Some(h) = homework {
+        let mut lines = vec![];
+        for k in h.kids.iter().filter(|k| !k.homework.is_empty()) {
+            lines.push(row(k.name.clone(), vec![], true));
+            lines.extend(k.homework.iter().map(|x| Line::Plain(x.clone())));
+        }
+        let n: usize = h.kids.iter().map(|k| k.homework.len()).sum();
+        lines.truncate(MAX_LINES);
+        let mut t = own("rahmen.homework", tr_in!(l, "Homework", "Hausaufgaben"), Body::List { lines }, midnight);
+        t.summary = if n == 0 { tr_in!(l, "no homework", "keine Hausaufgaben") } else { tr_in!(l, "{n} for next time", "{n} fürs nächste Mal") };
+        out.push(t);
+    }
+    // a timetable per child: today's, or on a day without lessons the next school day's
+    for (i, k) in d.kids.iter().enumerate() {
+        let (kid, day) = if k.lessons.is_empty() {
+            match d.next_school.as_deref().and_then(|n| n.kids.get(i).map(|k| (k, n.date))) {
+                Some(x) => x,
+                None => (k, d.date),
+            }
+        } else {
+            (k, d.date)
+        };
+        let mark = |s: Status| match s {
+            Status::Normal => None,
+            Status::Cancelled => Some((State::Problem, tr_in!(l, "off", "entfällt"))),
+            Status::Substitution => Some((State::Warning, tr_in!(l, "sub", "Vertr."))),
+            Status::Changed => Some((State::Warning, tr_in!(l, "changed", "geänd."))),
+        };
+        // what matters today first: on a small tile the lessons are cut, the note is not
+        let mut lines: Vec<Line> = kid.note.iter().map(|(_, n)| Line::Plain(n.clone())).collect();
+        lines.extend(kid.lessons.iter().enumerate().map(|(n, x)| {
+            let cells = mark(x.status).map(|(st, v)| vec![cell(Some(st), v)]).unwrap_or_default();
+            row(format!("{}. {}", n + 1, x.subject), cells, false)
+        }));
+        if kid.lessons.is_empty() {
+            lines.push(Line::Plain(tr_in!(l, "No lessons in the next days", "Kein Unterricht in den nächsten Tagen")));
+        }
+        lines.truncate(MAX_LINES);
+        let label = if day == d.date { k.name.clone() } else { format!("{} · {}", k.name, crate::info::short_date_in(day, l)) };
+        let mut t = own(&format!("rahmen.timetable.{}", kid_slug(&k.name, i)), label, Body::List { lines }, midnight);
+        t.summary = kid.note.as_ref().map(|(_, n)| short(n, MAX_SUMMARY)).unwrap_or_default();
+        out.push(t);
+    }
+    out
+}
+
+/// A child's part of a tile key: the name in small letters, umlauts written out, the rest
+/// dropped ("Lea-Marie" → "leamarie"); `kid<N>` when nothing is left.
+pub(crate) fn kid_slug(name: &str, i: usize) -> String {
+    let mut s = String::new();
+    for c in name.to_lowercase().chars() {
+        match c {
+            'a'..='z' | '0'..='9' => s.push(c),
+            'ä' => s.push_str("ae"),
+            'ö' => s.push_str("oe"),
+            'ü' => s.push_str("ue"),
+            'ß' => s.push_str("ss"),
+            'à' | 'á' | 'â' => s.push('a'),
+            'è' | 'é' | 'ê' => s.push('e'),
+            'ì' | 'í' | 'î' => s.push('i'),
+            'ò' | 'ó' | 'ô' => s.push('o'),
+            'ù' | 'ú' | 'û' => s.push('u'),
+            'ç' => s.push('c'),
+            'ñ' => s.push('n'),
+            _ => {}
+        }
+    }
+    s.truncate(40);
+    if s.is_empty() { format!("kid{}", i + 1) } else { s }
 }
 
 /// Every tile a page can show right now: the stored ones and the server's own.
@@ -584,6 +705,39 @@ mod tests {
         // a sender's own history replaces it
         let t = set(&db, "work.open", &input(json!({"history": [1, 2, 3]})), None, TZ).unwrap();
         assert!(matches!(t.body, Body::Number { value, ref history, .. } if value == 3.0 && history.len() == 3));
+    }
+
+    /// The old sources' tiles: the bins with their day, the holidays, homework, a timetable per
+    /// child with its changes marked, and keys that are valid.
+    #[test]
+    fn the_old_sources_make_tiles() {
+        use crate::i18n::Lang;
+        let date = NaiveDate::from_ymd_opt(2027, 1, 12).unwrap();
+        let d = crate::info::placeholder(date, false, true);
+        let h = crate::info::placeholder(date, true, true);
+        let waste = vec![("Restmüll".to_string(), date + Duration::days(1)), ("Papier".to_string(), date + Duration::days(9))];
+        let tiles = of_the_sources(&d, Some(&h), &waste, 0, Lang::De);
+        let by = |k: &str| tiles.iter().find(|t| t.key == k).unwrap_or_else(|| panic!("{k} missing"));
+        assert!(tiles.iter().all(|t| valid_key(&t.key)));
+        let bins = by("rahmen.waste");
+        assert_eq!(bins.summary, "Restmüll morgen");
+        let Body::List { lines } = &bins.body else { panic!() };
+        assert!(matches!(&lines[1], Line::Row(r) if r.cells[0].value == "Do 21.1."));
+        // every child once, each line of the day; a cancelled lesson is a problem
+        let kids: Vec<&Tile> = tiles.iter().filter(|t| t.key.starts_with("rahmen.timetable.")).collect();
+        assert_eq!(kids.len(), d.kids.len());
+        let mia = by("rahmen.timetable.mia");
+        let Body::List { lines } = &mia.body else { panic!() };
+        assert!(lines.iter().any(|x| matches!(x, Line::Row(r) if r.cells.first().is_some_and(|c| c.state == Some(State::Problem) && c.value == "entfällt"))));
+        assert!(!mia.summary.is_empty());
+        assert!(matches!(&by("rahmen.homework").body, Body::List { lines } if !lines.is_empty()));
+        assert!(by("rahmen.trip").summary.contains(&d.weather.trips[0].title));
+        // nothing set up, no tiles
+        let mut bare = d.clone();
+        bare.kids.clear();
+        bare.weather.trips.clear();
+        assert!(of_the_sources(&bare, None, &[], 0, Lang::En).is_empty());
+        assert_eq!((kid_slug("Lea-Marie", 0), kid_slug("Jörg", 1), kid_slug("李", 2)), ("leamarie".into(), "joerg".into(), "kid3".into()));
     }
 
     #[test]

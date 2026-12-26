@@ -826,6 +826,25 @@ mod examples {
             let idx = grey.quantize(&scaled(1072, 1448, 2, |w, h| draw_page(w, h, &grey.look(), "Desk", &slots[..3], "", 1_798_000_100, tz, true)), grey.pure, false);
             RgbImage::from_fn(idx.width(), idx.height(), |x, y| Rgb(grey.pure[idx.get_pixel(x, y)[0] as usize])).save(dir.join("remora-kindle-hd-lead.png")).unwrap();
         }
+        // the old sources' tiles (#68): a family board
+        {
+            let date = chrono::NaiveDate::from_ymd_opt(2027, 1, 12).unwrap();
+            crate::i18n::set_household("de");
+            let d = crate::info::placeholder(date, false, true);
+            let h = crate::info::placeholder(date, true, true);
+            let waste = vec![("Restmüll".to_string(), date + chrono::Duration::days(1)), ("Wertstoff".to_string(), date + chrono::Duration::days(6)), ("Papier".to_string(), date + chrono::Duration::days(9))];
+            let fam = crate::tiles::of_the_sources(&d, Some(&h), &waste, 1_798_000_000, crate::i18n::Lang::De);
+            let pick = |k: &str| fam.iter().find(|t| t.key == k).unwrap();
+            let s6 = crate::inks::SPECTRA6.look();
+            let tz = chrono_tz::Europe::Berlin;
+            let keys = ["rahmen.timetable.mia", "rahmen.timetable.ben", "rahmen.homework", "rahmen.waste", "rahmen.trip", "rahmen.timetable.lea"];
+            let slots: Vec<Slot> = keys.iter().map(|k| Slot { key: k, tile: Some(pick(k)) }).collect();
+            draw(800, 480, &s6, "Familie", &slots, "", 1_798_000_100, tz).save(dir.join("family-6.png")).unwrap();
+            draw_page(800, 480, &s6, "Familie", &slots[..3], "", 1_798_000_100, tz, true).save(dir.join("family-lead.png")).unwrap();
+            let mut photo = RgbImage::from_fn(800, 480, |x, y| Rgb([(x / 4) as u8, (y / 2) as u8, 140]));
+            strip(&mut photo, &s6, &[slots[3], slots[4], slots[0]], 1_798_000_100);
+            photo.save(dir.join("family-strip.png")).unwrap();
+        }
         // a Kindle Paperwhite (#49): as it was, at full density, and enlarged from half size
         let grey = &crate::inks::GREY16;
         let kindle = |w, h| draw(w, h, &grey.look(), "Work", &slots[..4], "Battery 80 %", 1_798_000_100, chrono_tz::Europe::Berlin);

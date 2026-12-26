@@ -1497,8 +1497,11 @@ const COLUMN_OWN = () => [
 infoPages.spalte = async () => {
   const [{ tiles }, first] = await Promise.all([op('tiles_list'), api('/api/settings')]);
   const upright = (first.frame_mount || '').startsWith('portrait');
-  // the panels' day tiles say what the calendar says already
-  const outside = tiles.filter((x) => !COLUMN_OWN().some(([k]) => k === x.key) && !['rahmen.today', 'rahmen.tomorrow'].includes(x.key));
+  // of the server's own only the sources' (rahmen.github): the panels' day tiles (today,
+  // bins, timetables …) say what the column's own tiles say already
+  const sources = (first.source_defs || []).map((d) => 'rahmen.' + d.id);
+  const ours = (k) => !k.startsWith('rahmen.') || sources.some((s) => k === s || k.startsWith(s + '.'));
+  const outside = tiles.filter((x) => !COLUMN_OWN().some(([k]) => k === x.key) && ours(x.key));
   const name = (key) => { const o = COLUMN_OWN().find(([k]) => k === key); if (o) return o[1]; const x = tiles.find((y) => y.key === key); return x ? x.label : key; };
   const note = (key) => { const o = COLUMN_OWN().find(([k]) => k === key); return o ? o[2] : (tiles.some((y) => y.key === key) ? key : t(`${key} · not delivered yet, left out until then`, `${key} · noch nicht geliefert, bis dahin weggelassen`)); };
   return infoPage({
