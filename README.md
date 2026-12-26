@@ -109,6 +109,7 @@ panel with nothing but an Android phone. What it adds and what it takes:
 | [Information beside the picture](docs/information.md) | weather, calendars, rubbish collection, WebUntis, holidays, webcams |
 | [Pages and tiles](docs/pages.md) | what a small panel shows instead of the frame's photos |
 | [Tiles from scripts and assistants](docs/tiles-and-scripts.md) | access tokens, the HTTP interface, `rahmen api`, MCP |
+| [Coding agents on e-paper](docs/coding-agents.md) | which agent waits for you, worktrees and pull requests from remora |
 | [From outside](docs/from-outside.md) | Tailscale Funnel, passkeys, the web app as an app, sharing from Android |
 | [Sharing pictures from an iPhone](docs/iphone-shortcut.md) | an Apple Shortcut |
 
