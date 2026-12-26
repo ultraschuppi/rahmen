@@ -113,6 +113,15 @@ pub struct School {
     pub login_name: String,
 }
 
+/// The school search's host.
+pub const SEARCH_HOSTS: &[&str] = &["mobile.webuntis.com"];
+
+/// The client for a school's WebUntis server: every request carries the password, a session
+/// cookie or a token, so it goes to that host alone, over https, and follows no redirect.
+fn at(host: &str) -> super::registry::Client {
+    super::registry::Client::link(&format!("https://{host}/"))
+}
+
 /// The school search behind the WebUntis login page (no account needed).
 pub fn search_schools(name: &str) -> Result<Vec<School>> {
     let body = json!({ "id": "rahmen", "method": "searchSchool", "params": [{ "search": name.trim() }], "jsonrpc": "2.0" });
@@ -122,11 +131,17 @@ pub fn search_schools(name: &str) -> Result<Vec<School>> {
             "Die Schulsuche von Untis ist gerade nicht erreichbar ({e}); das WebUntis der Schule selbst kann trotzdem gehen. Im Browser öffnen und die Adresse bei „WebUntis-Server“ einfügen, z. B. https://example.webuntis.com/WebUntis/?school=example"
         )))
     };
-    let resp = super::agent()
-        .post("https://mobile.webuntis.com/ms/schoolquery2")
+    let resp = super::registry::Client::fixed(SEARCH_HOSTS)
+        .post("https://mobile.webuntis.com/ms/schoolquery2")?
         .header("Content-Type", "application/json")
         .send_json(&body)
-        .map_err(|e| if is_transport(&e) { down(e.to_string()) } else { anyhow!(tr!("School search unreachable: {e}", "Schulsuche nicht erreichbar: {e}")) })?;
+        // the guard refusing it counts as gone too: in December 2026 the search's name pointed
+        // at 127.0.0.1, and a school with its own server must still be found then
+        .map_err(|e| match &e {
+            ureq::Error::Other(_) => down(tr!("its address leads nowhere", "seine Adresse führt ins Leere")),
+            e if is_transport(e) => down(e.to_string()),
+            e => anyhow!(tr!("School search unreachable: {e}", "Schulsuche nicht erreichbar: {e}")),
+        })?;
     // a search that answers with a server error is as gone as one that does not answer
     if resp.status().is_server_error() {
         return Err(down(format!("HTTP {}", resp.status().as_u16())));
@@ -333,8 +348,8 @@ fn cookie_header(resp: &ureq::http::Response<ureq::Body>) -> String {
 /// The web app's login: cookies that its endpoints accept.
 fn web_login(host: &str, school: &str, user: &str, password: &str) -> Result<String> {
     let url = format!("https://{host}/WebUntis/j_spring_security_check");
-    let resp = super::guard::agent_for(&url, 10)
-        .post(&url)
+    let resp = at(host)
+        .post(&url)?
         .header("Accept", "application/json")
         .send_form([("school", school), ("j_username", user), ("j_password", password), ("token", "")])
         .map_err(|e| { let e = net(&e); anyhow!(tr!("Web login: {e}", "Web-Login: {e}")) })?;
@@ -383,7 +398,7 @@ fn rpc_url(host: &str, school: &str) -> String {
 fn rpc(host: &str, school: &str, cookie: &str, method: &str, params: Value) -> Result<Value> {
     let body = json!({ "id": "rahmen", "method": method, "params": params, "jsonrpc": "2.0" });
     let url = rpc_url(host, school);
-    let mut req = super::guard::agent_for(&url, 10).post(&url).header("Content-Type", "application/json");
+    let mut req = at(host).post(&url)?.header("Content-Type", "application/json");
     if !cookie.is_empty() {
         req = req.header("Cookie", cookie);
     }
@@ -494,8 +509,8 @@ impl Session {
     /// GET on the web app's own API with its session (falls back to the JSON-RPC one); body as text.
     fn web_get_text(&self, path_and_query: &str) -> Result<String> {
         let url = format!("https://{}/WebUntis/{path_and_query}", self.host);
-        let mut req = super::guard::agent_for(&url, 10)
-            .get(&url)
+        let mut req = at(&self.host)
+            .get(&url)?
             .header("Cookie", self.web_cookie.as_deref().unwrap_or(&self.cookie))
             .header("Accept", "application/json, text/plain, */*")
             .header("X-Requested-With", "XMLHttpRequest");
@@ -1013,7 +1028,7 @@ pub struct Mobile {
 fn rpc_intern(host: &str, school: &str, method: &str, params: Value) -> Result<Value> {
     let url = rpc_url(host, school).replace("jsonrpc.do", "jsonrpc_intern.do");
     let body = json!({ "id": "rahmen", "method": method, "params": [params], "jsonrpc": "2.0" });
-    let resp = super::guard::agent_for(&url, 10).post(&url).header("Content-Type", "application/json").send_json(&body).map_err(|e| { let e = net(&e); anyhow!(tr!("{host} unreachable: {e}", "{host} nicht erreichbar: {e}")) })?;
+    let resp = at(host).post(&url)?.header("Content-Type", "application/json").send_json(&body).map_err(|e| { let e = net(&e); anyhow!(tr!("{host} unreachable: {e}", "{host} nicht erreichbar: {e}")) })?;
     let v: Value = resp.into_body().read_json().map_err(|e| anyhow!(tr!("Could not read the answer from {host}: {e}", "Antwort von {host} unverständlich: {e}")))?;
     if let Some(err) = v.get("error") {
         let code = err.get("code").and_then(|c| c.as_i64()).unwrap_or(0);
@@ -1332,6 +1347,37 @@ pub fn test(kid: &UntisKid, today: NaiveDate) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A school's client reaches its server and nothing else: not another host (where a
+    /// password or cookie would go), not one with a user part, not the search.
+    #[test]
+    fn a_school_client_reaches_its_server_alone() {
+        let c = at("neilo.webuntis.com");
+        assert!(c.post("https://neilo.webuntis.com/WebUntis/jsonrpc.do?school=gym").is_ok());
+        assert!(c.get("https://Neilo.WebUntis.com/WebUntis/api/token/new").is_ok());
+        for other in ["https://attacker.example/WebUntis/jsonrpc.do", "https://neilo.webuntis.com.attacker.example/", "https://user@neilo.webuntis.com/", "https://mobile.webuntis.com/ms/schoolquery2"] {
+            assert!(c.post(other).is_err(), "{other}");
+        }
+        // a server field with a user part reaches nothing
+        assert!(at("kid@neilo.webuntis.com").post("https://kid@neilo.webuntis.com/").is_err());
+        let search = super::super::registry::Client::fixed(SEARCH_HOSTS);
+        assert!(search.post("https://mobile.webuntis.com/ms/schoolquery2").is_ok());
+        assert!(search.post("https://neilo.webuntis.com/WebUntis/jsonrpc.do").is_err());
+    }
+
+    /// The school search through its client: `cargo test --release live_school_search -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_school_search() {
+        match search_schools("Gymnasium Karlsruhe") {
+            Ok(hits) => println!("schools: {}, e.g. on {}", hits.len(), hits.first().map(|h| h.server.as_str()).unwrap_or("-")),
+            // a search that is gone must say so, so `resolve` falls back to a school's own server
+            Err(e) => {
+                println!("search down: {e}");
+                assert!(e.downcast_ref::<SearchDown>().is_some(), "{e}");
+            }
+        }
+    }
 
     #[test]
     fn maps_periods_with_grid_and_substitution() {
