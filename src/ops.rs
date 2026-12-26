@@ -1319,6 +1319,24 @@ mod through_the_router {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// An agent's settings_set saves the stored calendars as they are: a link stored twice and
+    /// one from before the link checks stay, and the operation is not refused for them.
+    #[tokio::test]
+    async fn settings_set_keeps_calendars_as_stored() {
+        let (st, dir) = state();
+        let cal = |name: &str, url: &str| crate::settings::Calendar { name: name.into(), url: url.into(), multiday: false, ..Default::default() };
+        let mut s = st.db.settings();
+        s.info.calendars = vec![cal("Bins", "https://waste.example.org/feed.ics"), cal("Bins too", "https://waste.example.org/feed.ics"), cal("Old", "calendar.example.org/feed.ics")];
+        st.db.save_settings(&s).unwrap();
+        let agent = tokens::create(&st.db, "agent", Scope::All, "").unwrap().1;
+        let (code, v) = call(&st, "POST", "/api/op/settings_set", &agent, json!({ "settings": { "schedule": { "paused": true } } })).await;
+        assert_eq!(code, 200, "{v}");
+        let now = st.db.settings();
+        assert!(now.schedule.paused);
+        assert_eq!(now.info.calendars, s.info.calendars);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Settings through an operation: everything but the secrets, which neither come out nor change.
     #[tokio::test]
     async fn settings_without_their_secrets() {

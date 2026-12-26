@@ -532,15 +532,22 @@ impl Info {
     /// Takes the stored calendar links back where the web app sent their mask. Refuses the
     /// whole save rather than lose a calendar: a mask that stands for nothing stored (another
     /// page changed the calendars meanwhile), a link with a mask's dots in it (pasted into the
-    /// mask), and anything that is no web address. A link that arrives in full and is there
-    /// already is dropped: the waste search may add one that is stored.
+    /// mask), and anything that is no web address, as far as it is new: a link stored already
+    /// (an operation, a page from before the masks send them in full) passes as it is. A full
+    /// link beside the mask of the same one is dropped: the waste search may add one that is
+    /// stored, which the page cannot see.
     pub fn take_calendar_links(&mut self, stored: &Info) -> Result<(), String> {
-        let mut masked = vec![];
+        // per calendar: 0 = came as a mask, 1 = in full and stored already, 2 = new
+        let mut came = vec![];
         for c in &mut self.calendars {
             let sent = c.url.trim().to_string();
             let link = c.stored_link(&stored.calendars);
-            masked.push(link.is_some());
+            // a full link that is stored already is not new (an operation, a page from before
+            // the masks): it is neither checked nor dropped as a duplicate
+            let known = link.is_none() && !sent.is_empty() && stored.calendars.iter().any(|o| o.url.trim() == sent);
+            came.push(if link.is_some() { 0 } else if known { 1 } else { 2 });
             match link {
+                None if known => c.url = sent,
                 Some(url) if url.is_empty() => {
                     return Err(tr!(
                         "The calendars were changed elsewhere in the meantime. Reload the page and save again.",
@@ -570,8 +577,15 @@ impl Info {
         self.calendars.retain(|c| {
             let me = i;
             i += 1;
-            // only a link that came in full goes, and only for one that came as a mask or before it
-            masked[me] || c.url.is_empty() || !links.iter().enumerate().any(|(j, o)| j != me && *o == c.url && (masked[j] || j < me))
+            let same = |j: usize| j != me && links[j] == c.url;
+            let dup = match came[me] {
+                0 => false,
+                // the waste search re-adding a stored link, which the page sees only as a mask
+                1 => (0..links.len()).any(|j| same(j) && came[j] == 0),
+                // a new one: once, and not again beside one that is stored
+                _ => (0..links.len()).any(|j| same(j) && (came[j] != 2 || j < me)),
+            };
+            c.url.is_empty() || !dup
         });
         Ok(())
     }
@@ -689,6 +703,13 @@ mod stored_passwords {
         sent.calendars.push(cal("Waste collection", bins));
         sent.take_calendar_links(&stored).unwrap();
         assert_eq!(sent.calendars.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Bins", "Bins too"]);
+        // the same calendars in full, as an operation or an old page sends them: all stay, also
+        // a link from before the checks
+        let mut legacy = stored.clone();
+        legacy.calendars.push(cal("Old", "calendar.example.org/feed.ics"));
+        let mut again = legacy.clone();
+        again.take_calendar_links(&legacy).unwrap();
+        assert_eq!(again.calendars, legacy.calendars);
         // two new rows with one link: the first stays
         let mut fresh = Info::default();
         fresh.calendars = vec![cal("A", "https://x.example/a.ics"), cal("B", "https://x.example/a.ics")];
