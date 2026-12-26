@@ -398,13 +398,13 @@ mod tests {
 #[cfg(test)]
 mod live_tests {
     /// `cargo test live_guard -- --ignored --nocapture`: real HTTPS through the guard, one fetch
-    /// with ureq following redirects and one with `get_within`'s own hops.
+    /// with ureq following redirects and one with the sources' Client's own hops.
     #[test]
     #[ignore]
     fn live_guard() {
         let body = super::super::get_checked("https://openholidaysapi.org/Countries").unwrap();
         assert!(body.contains("isoCode"));
-        let page = super::super::get_within("https://www.bergfex.at/soelden/schneebericht/", super::super::ski::allowed).unwrap();
+        let page = super::super::registry::Client::fixed(super::super::ski::HOSTS).read("https://www.bergfex.at/soelden/schneebericht/").unwrap();
         assert!(page.contains("<dt"));
         let e = super::super::get_checked("http://127.0.0.1.nip.io:9/").unwrap_err().to_string();
         println!("refused: {e}");
