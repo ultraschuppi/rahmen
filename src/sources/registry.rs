@@ -170,6 +170,9 @@ pub struct Client {
     hosts: Vec<String>,
     fixed: bool,
     until: std::time::Instant,
+    /// A link's own user name and password ("https://user:pw@cloud.example.org/…"), as the
+    /// Basic authorization header; sent to the link's host only.
+    login: Option<String>,
     /// Where `read` was sent on to another host: (from, to), for the server's log.
     moved: std::cell::RefCell<Vec<(String, String)>>,
     #[cfg(test)]
@@ -187,6 +190,7 @@ impl Client {
             hosts,
             fixed,
             until: std::time::Instant::now() + BUDGET,
+            login: None,
             moved: Default::default(),
             #[cfg(test)]
             test: None,
@@ -199,6 +203,7 @@ impl Client {
             hosts: hosts.iter().map(|x| x.to_string()).collect(),
             fixed: true,
             until: std::time::Instant::now() + BUDGET,
+            login: None,
             moved: Default::default(),
             #[cfg(test)]
             test: None,
@@ -208,10 +213,12 @@ impl Client {
     /// For one address somebody entered (a calendar link): its host, and where a plain GET is
     /// sent on to, within the reach of the address.
     pub fn link(url: &str) -> Client {
+        let (plain, login) = split_login(url);
         Client {
-            hosts: link_host(url).into_iter().collect(),
+            hosts: link_host(&plain).into_iter().collect(),
             fixed: false,
             until: std::time::Instant::now() + BUDGET,
+            login,
             moved: Default::default(),
             #[cfg(test)]
             test: None,
@@ -231,16 +238,36 @@ impl Client {
     /// A plain GET with nothing of ours but the address: follows up to four redirects, each
     /// judged by the reach of `url` as entered; a source with fixed hosts stays on them.
     /// Its body as text, so a caller can only hand on what it makes of it.
+    ///
+    /// A link with a user name and password in it (a calendar export of a Nextcloud) goes out
+    /// with them as Basic authorization, to its own host only: a redirect elsewhere is refused.
     pub fn read(&self, url: &str) -> Result<String> {
+        let (plain, login) = split_login(url);
+        if login.is_some() && (self.fixed || login != self.login) {
+            let host = super::host_of(url);
+            bail!(tr!("{host} is not this source's to reach", "{host} gehört nicht zu dieser Quelle"));
+        }
+        let url = plain.as_str();
         let agent = self.agent(url)?;
         let mut at = url.to_string();
         for _ in 0..=HOPS {
             self.check(&at, url)?;
-            let mut resp = agent.get(&at).call().map_err(|e| anyhow::anyhow!(super::guard::explain(&e)))?;
+            let mut req = agent.get(&at);
+            if let Some(l) = &login {
+                req = req.header("Authorization", l);
+            }
+            let mut resp = req.call().map_err(|e| anyhow::anyhow!(super::guard::explain(&e)))?;
             let status = resp.status();
             if status.is_redirection() {
                 let to = resp.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or_default();
                 let next = next_hop(&at, to)?;
+                if login.is_some() && super::host_of(&next) != super::host_of(url) {
+                    let (from, to) = (super::host_of(url), super::host_of(&next));
+                    bail!(tr!(
+                        "{from} sends on to {to}; a link with a password is only sent to its own host",
+                        "{from} leitet an {to} weiter; ein Link mit Passwort geht nur an seinen eigenen Server"
+                    ));
+                }
                 if super::host_of(&next) != super::host_of(&at) {
                     self.moved.borrow_mut().push((super::host_of(&at).to_string(), super::host_of(&next).to_string()));
                 }
@@ -281,7 +308,8 @@ impl Client {
     fn check(&self, at: &str, first: &str) -> Result<()> {
         let ok = if at == first || self.fixed { self.allowed(at) } else { link_host(at).is_some() };
         if !ok {
-            bail!("{} is not this source's to reach", super::host_of(at));
+            let host = super::host_of(at);
+            bail!(tr!("{host} is not this source's to reach", "{host} gehört nicht zu dieser Quelle"));
         }
         if std::time::Instant::now() >= self.until {
             let secs = BUDGET.as_secs();
@@ -307,6 +335,40 @@ fn link_host(url: &str) -> Option<String> {
     let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
     let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
     (!host.is_empty() && !host.contains(['@', '\\'])).then(|| host.to_ascii_lowercase())
+}
+
+/// An address without its user name and password, and those as a Basic authorization header.
+/// Anything that is no http(s) address with a user part comes back as it was.
+fn split_login(url: &str) -> (String, Option<String>) {
+    let Some((scheme, rest)) = url.split_once("://").filter(|(s, _)| *s == "http" || *s == "https") else { return (url.to_string(), None) };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let Some((user, host)) = rest[..end].rsplit_once('@') else { return (url.to_string(), None) };
+    let (name, pass) = user.split_once(':').unwrap_or((user, ""));
+    use base64::Engine;
+    let pair = format!("{}:{}", percent_decoded(name), percent_decoded(pass));
+    let login = format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(pair));
+    (format!("{scheme}://{host}{}", &rest[end..]), Some(login))
+}
+
+/// "%40" → "@", the bytes as UTF-8 (lossy).
+fn percent_decoded(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        match (b[i], b.get(i + 1).copied().and_then(hex), b.get(i + 2).copied().and_then(hex)) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (c, _, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Where a redirect from `at` to `location` leads, if rahmen goes there: an address, and never
@@ -717,23 +779,27 @@ mod tests {
     /// A calendar's client is a `Links` source's client for the same address.
     #[test]
     fn a_link_client_is_a_links_sources_client() {
-        for url in ["https://Calendar.example.com/ical/x/basic.ics", "http://nas.local:8080/cal.ics", "https://user@example.com/x", "ftp://example.com/x", ""] {
+        for url in ["https://Calendar.example.com/ical/x/basic.ics", "http://nas.local:8080/cal.ics", "ftp://example.com/x", ""] {
             let m = json!({ "url": url }).as_object().unwrap().clone();
             let (a, b) = (Client::link(url), Client::new(&LINKS, &m));
             assert_eq!((&a.hosts, a.fixed), (&b.hosts, b.fixed), "{url}");
         }
         assert_eq!(Client::link("https://Calendar.example.com/x").hosts, ["calendar.example.com"]);
         assert!(Client::link("ftp://example.com/x").hosts.is_empty());
+        // a link with a login: its host, and the login kept for it (a source's Link field
+        // takes none: `tidy` refuses a user part)
+        let c = Client::link("https://user@example.com/x");
+        assert_eq!((c.hosts.as_slice(), c.login.is_some()), (["example.com".to_string()].as_slice(), true));
     }
 
     /// A one-request HTTP server on 127.0.0.1 that answers with `answer` and tells whether
     /// it was asked.
-    fn serve(answer: String) -> (u16, std::sync::mpsc::Receiver<()>) {
+    fn serve(answer: String) -> (u16, std::sync::mpsc::Receiver<String>) {
         serve_on("127.0.0.1", answer)
     }
 
     /// `serve` on another address.
-    fn serve_on(ip: &str, answer: String) -> (u16, std::sync::mpsc::Receiver<()>) {
+    fn serve_on(ip: &str, answer: String) -> (u16, std::sync::mpsc::Receiver<String>) {
         use std::io::{Read, Write};
         let l = std::net::TcpListener::bind((ip, 0)).unwrap();
         let port = l.local_addr().unwrap().port();
@@ -752,7 +818,7 @@ mod tests {
                         break;
                     }
                 }
-                let _ = tx.send(());
+                let _ = tx.send(String::from_utf8_lossy(&got).into_owned());
                 let _ = s.write_all(answer.as_bytes());
             }
         });
@@ -802,9 +868,57 @@ mod tests {
         // a host that is not the source's own is not reached at all
         let c = links("http://cal.example.com/x.ics");
         assert!(c.read("http://other.example.com/x.ics").is_err());
-        // nor anything but http(s), nor with a user before the host
+        // nor anything but http(s), nor with a login the client was not made for
         assert!(c.read("file:///etc/passwd").is_err());
-        assert!(links("http://user@cal.example.com/x.ics").read("http://user@cal.example.com/x.ics").is_err());
+        assert!(c.read("http://user:pw@cal.example.com/x.ics").is_err());
+        assert!(Client::fixed(&["cal.example.com"]).read("https://user:pw@cal.example.com/x.ics").is_err());
+    }
+
+    /// A link with a user name and password (a Nextcloud export): Basic authorization to its
+    /// own host, also after a redirect there; never to another host, and never in a message.
+    #[test]
+    fn a_link_with_a_password_goes_to_its_host_only() {
+        let (port, seen) = serve(ok("BEGIN:VCALENDAR"));
+        let url = format!("http://fam%40ily:app%3Apass@cloud.example.org:{port}/remote.php/dav/x?export");
+        assert_eq!(links(&url).read(&url).unwrap(), "BEGIN:VCALENDAR");
+        let req = seen.recv().unwrap();
+        // "fam@ily:app:pass"
+        assert!(req.to_ascii_lowercase().contains("authorization: basic ") && req.contains("ZmFtQGlseTphcHA6cGFzcw=="), "{req}");
+        assert!(req.starts_with("GET /remote.php/dav/x?export HTTP/1.1"), "{req}");
+        assert!(!req.contains("fam%40ily") && !req.contains("pass@"), "{req}");
+        // on the same host: followed, with the login
+        let (port, seen) = serve_on("127.0.0.1", ok("BEGIN:VCALENDAR"));
+        let (first, _) = serve(redirect("301 Moved Permanently", &format!("http://cloud.example.org:{port}/new")));
+        // the redirect names another port, so another host: refused before it is asked
+        let url = format!("http://u:p@cloud.example.org:{first}/old");
+        let e = links(&url).read(&url).unwrap_err().to_string();
+        assert!(e.contains(&format!("cloud.example.org:{port}")) && !e.contains("u:p") && !e.contains("/old"), "{e}");
+        assert!(seen.recv_timeout(std::time::Duration::from_millis(300)).is_err());
+        // a path on the same host and port is followed, the login sent again
+        let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for answer in [redirect("302 Found", "/new.ics"), ok("BEGIN:VCALENDAR")] {
+                let (mut s, _) = l.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap();
+                tx.send(String::from_utf8_lossy(&buf[..n]).into_owned()).unwrap();
+                s.write_all(answer.as_bytes()).unwrap();
+            }
+        });
+        let url = format!("http://u:p@cloud.example.org:{port}/old.ics");
+        assert_eq!(links(&url).read(&url).unwrap(), "BEGIN:VCALENDAR");
+        let (a, b) = (rx.recv().unwrap(), rx.recv().unwrap());
+        assert!(b.starts_with("GET /new.ics "), "{b}");
+        for r in [a, b] {
+            assert!(r.contains("dTpw"), "{r}");
+        }
+        // an error names the host only
+        let url = "http://u:secret@cloud.example.org:9/x.ics";
+        let e = links(url).read(url).unwrap_err().to_string();
+        assert!(!e.contains("secret"), "{e}");
     }
 
     #[test]

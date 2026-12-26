@@ -234,6 +234,8 @@ fn with_guard(guard: Guard, redirects: u32, timeout_s: u64) -> ureq::Agent {
 pub fn explain(e: &ureq::Error) -> String {
     match e {
         ureq::Error::Other(inner) => inner.to_string(),
+        // ureq's own words carry the whole address, which may hold a secret
+        ureq::Error::BadUri(_) => tr!("not a valid address", "keine gültige Adresse"),
         e => e.to_string(),
     }
 }

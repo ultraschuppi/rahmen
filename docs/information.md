@@ -82,6 +82,9 @@ address can never lead it into your home network, not even by a redirect.
   count as home.
 - A home device under an internet name (`cloud.example.org`, `*.myfritz.net`, a `.ts.net` name)
   is treated as on the internet and refused if it resolves into the home network.
+- rahmen follows a calendar's redirects to other servers, but never from https to plain http.
+  A calendar link with a user name and password in it (`https://name:app-password@cloud.example.org/…`)
+  is sent to its own server only, not on to another one.
 - Everything rahmen fetches for the picture and the settings pages (weather, holidays, snow
   reports, calendars, waste and WebUntis, webcams, GitHub) connects directly and ignores
   `HTTPS_PROXY` and `HTTP_PROXY`: the check above applies to the address it connects to, and
