@@ -342,14 +342,30 @@ fn parse_events(ics: &str) -> Vec<VEvent> {
     events
 }
 
-/// Fetches a feed. Google's private addresses redirect once; ureq follows,
-/// through the `guard`.
+/// A feed's address as fetched: `webcal://` is https.
+pub fn address(url: &str) -> String {
+    url.trim().replacen("webcal://", "https://", 1)
+}
+
+/// Fetches a feed. Google's private addresses redirect once; the client follows, every hop
+/// within the reach of the address as entered (`guard`).
 pub fn fetch(url: &str) -> Result<String> {
-    let url = url.trim().replacen("webcal://", "https://", 1);
+    let url = address(url);
+    let c = super::registry::Client::link(&url);
+    let got = fetch_with(&c, &url);
+    for (from, to) in c.moved() {
+        tracing::info!("calendar: {from} sends on to {to}");
+    }
+    got
+}
+
+/// `fetch` through a client made for this address.
+pub fn fetch_with(c: &super::registry::Client, url: &str) -> Result<String> {
+    let url = address(url);
     if !url.starts_with("https://") && !url.starts_with("http://") {
         return Err(anyhow!(tr!("The address must start with https://.", "Die Adresse muss mit https:// beginnen.")));
     }
-    let body = super::get_checked(&url)?;
+    let body = c.read(&url)?;
     if !body.contains("BEGIN:VCALENDAR") {
         return Err(anyhow!(tr!("This is not a calendar in iCal format.", "Das ist kein Kalender im iCal-Format.")));
     }

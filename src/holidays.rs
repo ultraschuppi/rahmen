@@ -91,7 +91,7 @@ pub const HOSTS: &[&str] = &["openholidaysapi.org"];
 /// the schedule's region: this year and next.
 pub static FEED: crate::sources::registry::Feed = crate::sources::registry::Feed {
     source: SOURCE,
-    hosts: HOSTS,
+    hosts: crate::sources::registry::Hosts::Fixed(HOSTS),
     instances: |s, today| {
         let region = region(&s.schedule);
         let mut out = vec![];

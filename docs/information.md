@@ -82,7 +82,10 @@ address can never lead it into your home network, not even by a redirect.
   count as home.
 - A home device under an internet name (`cloud.example.org`, `*.myfritz.net`, a `.ts.net` name)
   is treated as on the internet and refused if it resolves into the home network.
-- rahmen connects directly and ignores `HTTPS_PROXY` and `HTTP_PROXY`: the check above
-  applies to the address it connects to, and through a proxy that would be the proxy. A server
-  that reaches the internet only through a proxy gets no weather, holidays, snow reports or
-  calendars.
+- Everything rahmen fetches for the picture and the settings pages (weather, holidays, snow
+  reports, calendars, waste and WebUntis, webcams, GitHub) connects directly and ignores
+  `HTTPS_PROXY` and `HTTP_PROXY`: the check above applies to the address it connects to, and
+  through a proxy that would be the proxy. A server that reaches the internet only through a
+  proxy gets none of it. Only the update check (Settings › Version) and the check whether
+  rahmen can be reached from outside use a proxy from the environment, as does the command
+  line `rahmen api`.

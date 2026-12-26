@@ -93,7 +93,6 @@ pub enum Hosts {
     /// The hosts of its `Link` fields as they are set at the time of a fetch, over http or
     /// https; a plain GET may be sent on to another host (calendar services hand over to
     /// their servers and CDNs), always within the reach of the address as entered.
-    #[allow(dead_code)] // no source has one yet
     Links,
 }
 
@@ -103,8 +102,9 @@ pub enum Hosts {
 pub struct Feed {
     /// Its cache source.
     pub source: &'static str,
-    /// The only hosts it may reach, over https.
-    pub hosts: &'static [&'static str],
+    /// Where it may go: fixed hosts over https, or (`Links`) the address in each instance's
+    /// `url`, as entered, and where that sends a plain GET on to.
+    pub hosts: Hosts,
     /// What to fetch for these settings on this day.
     pub instances: fn(&Settings, chrono::NaiveDate) -> Vec<Instance>,
     /// One instance's data, as the cache keeps it (JSON).
@@ -132,7 +132,10 @@ pub fn refresh_feed(db: &Db, feed: &Feed, s: &Settings, today: chrono::NaiveDate
     }
     for i in list {
         if super::stale(db, feed.source, &i.key, i.every, force) {
-            let client = Client::fixed(feed.hosts);
+            let client = match feed.hosts {
+                Hosts::Fixed(h) => Client::fixed(h),
+                Hosts::Links => Client::link(text(&i.config, "url")),
+            };
             let got = (feed.fetch)(&client, &i.config);
             for (from, to) in client.moved() {
                 tracing::info!("{}: {from} sends on to {to}", feed.source);
@@ -202,13 +205,25 @@ impl Client {
         }
     }
 
+    /// For one address somebody entered (a calendar link): its host, and where a plain GET is
+    /// sent on to, within the reach of the address.
+    pub fn link(url: &str) -> Client {
+        Client {
+            hosts: link_host(url).into_iter().collect(),
+            fixed: false,
+            until: std::time::Instant::now() + BUDGET,
+            moved: Default::default(),
+            #[cfg(test)]
+            test: None,
+        }
+    }
+
     /// A request that may carry a secret: to `url` only, no redirect followed.
     pub fn get(&self, url: &str) -> Result<ureq::RequestBuilder<ureq::typestate::WithoutBody>> {
         Ok(self.agent(url)?.get(url))
     }
 
     /// Like `get`, with a body.
-    #[allow(dead_code)] // no source posts yet
     pub fn post(&self, url: &str) -> Result<ureq::RequestBuilder<ureq::typestate::WithBody>> {
         Ok(self.agent(url)?.post(url))
     }
@@ -694,9 +709,21 @@ mod tests {
         tiles: |_, _, _| vec![],
     };
 
+    /// The calendars' client: the redirect tests below go through it.
     fn links(url: &str) -> Client {
-        let m = json!({ "url": url }).as_object().unwrap().clone();
-        Client { test: Some((to_loopback, test_class)), ..Client::new(&LINKS, &m) }
+        Client { test: Some((to_loopback, test_class)), ..Client::link(url) }
+    }
+
+    /// A calendar's client is a `Links` source's client for the same address.
+    #[test]
+    fn a_link_client_is_a_links_sources_client() {
+        for url in ["https://Calendar.example.com/ical/x/basic.ics", "http://nas.local:8080/cal.ics", "https://user@example.com/x", "ftp://example.com/x", ""] {
+            let m = json!({ "url": url }).as_object().unwrap().clone();
+            let (a, b) = (Client::link(url), Client::new(&LINKS, &m));
+            assert_eq!((&a.hosts, a.fixed), (&b.hosts, b.fixed), "{url}");
+        }
+        assert_eq!(Client::link("https://Calendar.example.com/x").hosts, ["calendar.example.com"]);
+        assert!(Client::link("ftp://example.com/x").hosts.is_empty());
     }
 
     /// A one-request HTTP server on 127.0.0.1 that answers with `answer` and tells whether

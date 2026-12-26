@@ -46,6 +46,13 @@ pub const PROVIDERS: &[Provider] = &[
 
 const OPENERZ: &str = "https://openerz.metaodi.ch/api";
 
+/// The searches' hosts: the providers' own, nothing else.
+pub const HOSTS: &[&str] = &["waste.awb-landkreis-karlsruhe.de", "openerz.metaodi.ch"];
+
+fn client() -> super::registry::Client {
+    super::registry::Client::fixed(HOSTS)
+}
+
 pub fn provider(id: &str) -> Result<&'static Provider> {
     PROVIDERS.iter().find(|p| p.id == id).ok_or_else(|| anyhow!(tr!("Unknown provider", "Unbekannter Anbieter")))
 }
@@ -127,7 +134,7 @@ pub fn feed(db: &Db, p: &Provider, town: &str, street: &str, number: &str) -> Re
             // a municipality with a single area takes none, whatever the form sent
             let url = erz_feed(town, if areas.is_empty() { "" } else { street });
             // the feed has to hold pickups, or the household would wait for nothing
-            if !super::get(&url)?.contains("BEGIN:VEVENT") {
+            if !client().read(&url)?.contains("BEGIN:VEVENT") {
                 bail!(tr!("OpenERZ has no pickups for this area yet", "OpenERZ hat für dieses Gebiet noch keine Abfuhrtermine"));
             }
             Ok(url)
@@ -142,7 +149,7 @@ pub fn feed(db: &Db, p: &Provider, town: &str, street: &str, number: &str) -> Re
 fn erz_regions(db: &Db) -> Result<Vec<Value>> {
     const KEY: &str = "openerz-regions";
     if super::stale(db, super::WEATHER, KEY, 24 * 3600, false) {
-        let got = super::get(&format!("{OPENERZ}/regions.json")).and_then(|body| {
+        let got = client().read(&format!("{OPENERZ}/regions.json")).and_then(|body| {
             let v: Value = serde_json::from_str(&body)?;
             let list = v["result"].as_array().filter(|a| !a.is_empty()).ok_or_else(|| anyhow!(tr!("The provider's answer could not be read", "Antwort des Anbieters unverständlich")))?;
             Ok(serde_json::to_string(list)?)
@@ -153,7 +160,7 @@ fn erz_regions(db: &Db) -> Result<Vec<Value>> {
 }
 
 fn erz_areas_of(region: &str) -> Result<Vec<Item>> {
-    let v: Value = serde_json::from_str(&super::get(&format!("{OPENERZ}/parameter/areas?region={}", url_encode(region)))?)?;
+    let v: Value = serde_json::from_str(&client().read(&format!("{OPENERZ}/parameter/areas?region={}", url_encode(region)))?)?;
     Ok(erz_areas(&v))
 }
 
@@ -202,6 +209,8 @@ fn url_encode(s: &str) -> String {
 
 /// One pass through the form: the start page's hidden fields carry the session.
 struct Form {
+    /// One client for the whole pass: one time budget.
+    c: super::registry::Client,
     base: &'static str,
     hidden: Vec<(String, String)>,
 }
@@ -209,7 +218,8 @@ struct Form {
 impl Form {
     fn open(p: &Provider) -> Result<Form> {
         let Kind::Athos { base } = p.kind else { bail!(tr!("Unknown provider", "Unbekannter Anbieter")) };
-        let html = super::get(&format!("{base}?SubmitAction=wasteDisposalServices&InFrameMode=TRUE"))?;
+        let c = client();
+        let html = c.read(&format!("{base}?SubmitAction=wasteDisposalServices&InFrameMode=TRUE"))?;
         let mut hidden = vec![];
         for tag in html.split("<INPUT").skip(1) {
             let tag = tag.split('>').next().unwrap_or("");
@@ -225,7 +235,7 @@ impl Form {
         if !hidden.iter().any(|(k, _)| k == "SessionId") {
             bail!(tr!("The provider's form looks different than expected", "Das Formular des Anbieters sieht anders aus als erwartet"));
         }
-        Ok(Form { base, hidden })
+        Ok(Form { c, base, hidden })
     }
 
     /// The Ajax events go as text/plain the way the page's script sends them (only & and =
@@ -242,10 +252,12 @@ impl Form {
 
     /// An Ajax event of the page; returns the JSON the page would fill its fields from.
     fn event(&self, action: &str, fields: &[(&str, &str)]) -> Result<serde_json::Value> {
-        let mut resp = super::agent()
-            .post(self.base)
+        let mut resp = self
+            .c
+            .post(self.base)?
             .header("Content-Type", "text/plain; charset=UTF-8")
-            .send(self.body(action, true, fields).as_bytes())?;
+            .send(self.body(action, true, fields).as_bytes())
+            .map_err(|e| anyhow!(super::guard::explain(&e)))?;
         if !resp.status().is_success() {
             let status = resp.status().as_u16();
             bail!(tr!("HTTP {status} from the provider", "HTTP {status} vom Anbieter"));
@@ -288,10 +300,12 @@ fn athos_feed(p: &Provider, town: &str, street: &str, number: &str) -> Result<St
         ("Hausnummerzusatz", suffix),
     ];
     let fields: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let mut resp = super::agent()
-        .post(form.base)
+    let mut resp = form
+        .c
+        .post(form.base)?
         .header("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-        .send(form.body("forward", false, &fields).as_bytes())?;
+        .send(form.body("forward", false, &fields).as_bytes())
+        .map_err(|e| anyhow!(super::guard::explain(&e)))?;
     if !resp.status().is_success() {
         let status = resp.status().as_u16();
         bail!(tr!("HTTP {status} from the provider", "HTTP {status} vom Anbieter"));
@@ -365,6 +379,18 @@ mod tests {
         assert_eq!(entities("Bitte w&auml;hlen Sie &amp; mehr"), "Bitte wählen Sie & mehr");
     }
 
+    /// The searches reach their providers' hosts and nothing else.
+    #[test]
+    fn searches_stay_on_the_providers_hosts() {
+        let host = |url: &str| url.strip_prefix("https://").and_then(|r| r.split('/').next()).unwrap_or_default().to_string();
+        let mut want: Vec<String> = PROVIDERS.iter().filter_map(|p| if let Kind::Athos { base } = p.kind { Some(host(base)) } else { None }).collect();
+        want.push(host(OPENERZ));
+        want.sort();
+        let mut have: Vec<String> = HOSTS.iter().map(|h| h.to_string()).collect();
+        have.sort();
+        assert_eq!(want, have);
+    }
+
     #[test]
     fn house_numbers_split() {
         assert_eq!(split_number("11"), ("11".into(), "".into()));
@@ -402,6 +428,40 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let db = Db::open(&dir.join("rahmen.db")).unwrap();
         assert!(feed(&db, provider("link").unwrap(), "", "", "").is_err());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+
+    /// The providers through the Client: `cargo test --release live_waste -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_waste() {
+        let dir = std::env::temp_dir().join(format!("rahmen-waste-live-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("rahmen.db")).unwrap();
+        let awb = provider("awb-ka").unwrap();
+        let towns = towns(&db, awb).unwrap();
+        let (streets, _) = streets(&db, awb, &towns[0].id).unwrap();
+        println!("AWB: {} towns, {} streets in the first", towns.len(), streets.len());
+        // the final form post: a link, or the provider's own words for an address without bins
+        match feed(&db, awb, &towns[0].id, &streets[0].id, "1") {
+            Ok(url) => println!("AWB feed host: {}", super::super::host_of(&url)),
+            Err(e) => println!("AWB says: {e}"),
+        }
+        let erz = provider("openerz").unwrap();
+        let towns = super::towns(&db, erz).unwrap();
+        println!("OpenERZ: {} municipalities", towns.len());
+        let area = super::streets(&db, erz, "zurich").unwrap().0.first().map(|a| a.id.clone()).unwrap_or_default();
+        let url = feed(&db, erz, "zurich", &area, "").unwrap();
+        let ics = super::super::ical::fetch(&url).unwrap();
+        println!("OpenERZ feed: {} bytes", ics.len());
+        // a public Google calendar: its address redirects within Google
+        let google = "https://calendar.google.com/calendar/ical/de.german%23holiday%40group.v.calendar.google.com/public/basic.ics";
+        println!("Google: {} bytes", super::super::ical::fetch(google).unwrap().len());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

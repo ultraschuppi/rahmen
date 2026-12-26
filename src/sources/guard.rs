@@ -402,11 +402,11 @@ mod live_tests {
     #[test]
     #[ignore]
     fn live_guard() {
-        let body = super::super::get_checked("https://openholidaysapi.org/Countries").unwrap();
+        let body = super::super::registry::Client::link("https://openholidaysapi.org/Countries").read("https://openholidaysapi.org/Countries").unwrap();
         assert!(body.contains("isoCode"));
         let page = super::super::registry::Client::fixed(super::super::ski::HOSTS).read("https://www.bergfex.at/soelden/schneebericht/").unwrap();
         assert!(page.contains("<dt"));
-        let e = super::super::get_checked("http://127.0.0.1.nip.io:9/").unwrap_err().to_string();
+        let e = super::super::registry::Client::link("http://127.0.0.1.nip.io:9/").read("http://127.0.0.1.nip.io:9/").unwrap_err().to_string();
         println!("refused: {e}");
         assert!(e.contains("127.0.0.1.nip.io"));
     }
