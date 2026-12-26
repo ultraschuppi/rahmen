@@ -235,6 +235,56 @@ impl Client {
         Ok(self.agent(url)?.post(url))
     }
 
+    /// A request with a secret (a login, a session cookie, a token) that its server may send
+    /// on within itself: WebUntis answers its login with a redirect to its own pages. A 301,
+    /// 302 or 303 is followed as a GET with the same headers, up to `HOPS`, to the same host
+    /// and port only, never from https to http; one to another host is refused before that
+    /// host is asked. A 307 or 308 comes back as it is.
+    pub fn within(&self, method: Method, url: &str, headers: &[(&str, String)], payload: Payload) -> std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error> {
+        let other = |m: String| ureq::Error::Other(m.into());
+        let agent = self.agent(url).map_err(|e| other(e.to_string()))?;
+        let (mut at, mut method) = (url.to_string(), method);
+        for _ in 0..=HOPS {
+            self.check(&at, url).map_err(|e| other(e.to_string()))?;
+            let resp = match method {
+                Method::Get => {
+                    let mut r = agent.get(&at);
+                    for (k, v) in headers {
+                        r = r.header(*k, v.as_str());
+                    }
+                    r.call()?
+                }
+                Method::Post => {
+                    let mut r = agent.post(&at);
+                    for (k, v) in headers {
+                        r = r.header(*k, v.as_str());
+                    }
+                    match payload {
+                        Payload::Empty => r.send_empty()?,
+                        Payload::Json(v) => r.send_json(v)?,
+                        Payload::Form(f) => r.send_form(f.iter().copied())?,
+                    }
+                }
+            };
+            if !matches!(resp.status().as_u16(), 301 | 302 | 303) {
+                return Ok(resp);
+            }
+            let to = resp.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or_default();
+            let next = next_hop(&at, to).map_err(|e| other(e.to_string()))?;
+            let (from, to) = (super::host_of(url).to_ascii_lowercase(), super::host_of(&next).to_ascii_lowercase());
+            if from != to {
+                return Err(other(tr!(
+                    "{from} sends on to {to}; a login is only sent to its own server",
+                    "{from} leitet an {to} weiter; eine Anmeldung geht nur an ihren eigenen Server"
+                )));
+            }
+            at = next;
+            method = Method::Get;
+        }
+        let from = super::host_of(url);
+        Err(other(tr!("too many redirects from {from}", "zu viele Weiterleitungen von {from}")))
+    }
+
     /// A plain GET with nothing of ours but the address: follows up to four redirects, each
     /// judged by the reach of `url` as entered; a source with fixed hosts stays on them.
     /// Its body as text, so a caller can only hand on what it makes of it.
@@ -335,6 +385,21 @@ fn link_host(url: &str) -> Option<String> {
     let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
     let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
     (!host.is_empty() && !host.contains(['@', '\\'])).then(|| host.to_ascii_lowercase())
+}
+
+/// How `Client::within` asks.
+#[derive(Clone, Copy)]
+pub enum Method {
+    Get,
+    Post,
+}
+
+/// What `Client::within` sends with a POST.
+#[derive(Clone, Copy)]
+pub enum Payload<'a> {
+    Empty,
+    Json(&'a Value),
+    Form(&'a [(&'a str, &'a str)]),
 }
 
 /// An address without its user name and password, and those as a Basic authorization header.
@@ -774,6 +839,59 @@ mod tests {
     /// The calendars' client: the redirect tests below go through it.
     fn links(url: &str) -> Client {
         Client { test: Some((to_loopback, test_class)), ..Client::link(url) }
+    }
+
+    /// A request with a login follows its server's redirects within that server (as a GET,
+    /// with its headers), and none to another host, which is never asked.
+    #[test]
+    fn a_login_follows_redirects_on_its_own_server_only() {
+        // one server, two requests: the login, then where it sends on to
+        let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for answer in [redirect("302 Found", "/WebUntis/index.do"), ok("{\"state\":\"SUCCESS\"}")] {
+                let (mut s, _) = l.accept().unwrap();
+                // the head, then the body as long as it says
+                let mut got = Vec::new();
+                let mut buf = [0u8; 8192];
+                loop {
+                    let n = s.read(&mut buf).unwrap();
+                    got.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&got).to_ascii_lowercase();
+                    let Some(end) = text.find("\r\n\r\n") else { continue };
+                    let len = text.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+                    if n == 0 || got.len() >= end + 4 + len {
+                        break;
+                    }
+                }
+                tx.send(String::from_utf8_lossy(&got).into_owned()).unwrap();
+                s.write_all(answer.as_bytes()).unwrap();
+            }
+        });
+        let url = format!("http://school.example:{port}/WebUntis/j_spring_security_check");
+        let c = links(&url);
+        let headers = [("Cookie", "JSESSIONID=abc".to_string()), ("Accept", "application/json".to_string())];
+        let mut resp = c.within(Method::Post, &url, &headers, Payload::Form(&[("j_password", "secret")])).unwrap();
+        assert_eq!(resp.body_mut().read_to_string().unwrap(), "{\"state\":\"SUCCESS\"}");
+        let (first, second) = (rx.recv().unwrap(), rx.recv().unwrap());
+        assert!(first.starts_with("POST /WebUntis/j_spring_security_check") && first.contains("j_password=secret"), "{first}");
+        assert!(second.starts_with("GET /WebUntis/index.do") && second.contains("JSESSIONID=abc") && !second.contains("secret"), "{second}");
+        // sent on to another host (another port is one): refused, and that host never asked
+        let (elsewhere, asked) = serve(ok("thanks"));
+        let (port, _) = serve(redirect("302 Found", &format!("http://school.example:{elsewhere}/x")));
+        let url = format!("http://school.example:{port}/WebUntis/api/token/new");
+        let e = links(&url).within(Method::Get, &url, &headers, Payload::Empty).unwrap_err().to_string();
+        assert!(e.contains(&format!("school.example:{elsewhere}")), "{e}");
+        assert!(asked.recv_timeout(std::time::Duration::from_millis(300)).is_err());
+        // a 307 is not followed: it comes back
+        let (port, _) = serve(redirect("307 Temporary Redirect", "/again"));
+        let url = format!("http://school.example:{port}/WebUntis/jsonrpc.do");
+        let resp = links(&url).within(Method::Post, &url, &[], Payload::Json(&json!({}))).unwrap();
+        assert_eq!(resp.status().as_u16(), 307);
+        // and no other host at all
+        assert!(links(&url).within(Method::Get, "http://other.example/", &[], Payload::Empty).is_err());
     }
 
     /// A calendar's client is a `Links` source's client for the same address.

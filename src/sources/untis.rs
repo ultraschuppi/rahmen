@@ -117,9 +117,16 @@ pub struct School {
 pub const SEARCH_HOSTS: &[&str] = &["mobile.webuntis.com"];
 
 /// The client for a school's WebUntis server: every request carries the password, a session
-/// cookie or a token, so it goes to that host alone, over https, and follows no redirect.
+/// cookie or a token, so it goes to that host alone, over https, and follows a redirect only
+/// within it (`Client::within`; the login answers with one).
 fn at(host: &str) -> super::registry::Client {
     super::registry::Client::link(&format!("https://{host}/"))
+}
+
+use super::registry::{Method, Payload};
+
+fn hdr(k: &'static str, v: &str) -> (&'static str, String) {
+    (k, v.to_string())
 }
 
 /// The school search behind the WebUntis login page (no account needed).
@@ -349,9 +356,7 @@ fn cookie_header(resp: &ureq::http::Response<ureq::Body>) -> String {
 fn web_login(host: &str, school: &str, user: &str, password: &str) -> Result<String> {
     let url = format!("https://{host}/WebUntis/j_spring_security_check");
     let resp = at(host)
-        .post(&url)?
-        .header("Accept", "application/json")
-        .send_form([("school", school), ("j_username", user), ("j_password", password), ("token", "")])
+        .within(Method::Post, &url, &[hdr("Accept", "application/json")], Payload::Form(&[("school", school), ("j_username", user), ("j_password", password), ("token", "")]))
         .map_err(|e| { let e = net(&e); anyhow!(tr!("Web login: {e}", "Web-Login: {e}")) })?;
     let status = resp.status().as_u16();
     let cookie = cookie_header(&resp);
@@ -398,11 +403,11 @@ fn rpc_url(host: &str, school: &str) -> String {
 fn rpc(host: &str, school: &str, cookie: &str, method: &str, params: Value) -> Result<Value> {
     let body = json!({ "id": "rahmen", "method": method, "params": params, "jsonrpc": "2.0" });
     let url = rpc_url(host, school);
-    let mut req = at(host).post(&url)?.header("Content-Type", "application/json");
+    let mut headers = vec![hdr("Content-Type", "application/json")];
     if !cookie.is_empty() {
-        req = req.header("Cookie", cookie);
+        headers.push(hdr("Cookie", cookie));
     }
-    let resp = req.send_json(&body).map_err(|e| { let e = net(&e); anyhow!(tr!("{host} unreachable: {e}", "{host} nicht erreichbar: {e}")) })?;
+    let resp = at(host).within(Method::Post, &url, &headers, Payload::Json(&body)).map_err(|e| { let e = net(&e); anyhow!(tr!("{host} unreachable: {e}", "{host} nicht erreichbar: {e}")) })?;
     let v: Value = resp.into_body().read_json().map_err(|e| anyhow!(tr!("Could not read the answer from {host}: {e}", "Antwort von {host} unverständlich: {e}")))?;
     if let Some(err) = v.get("error") {
         let code = err.get("code").and_then(|c| c.as_i64()).unwrap_or(0);
@@ -509,18 +514,18 @@ impl Session {
     /// GET on the web app's own API with its session (falls back to the JSON-RPC one); body as text.
     fn web_get_text(&self, path_and_query: &str) -> Result<String> {
         let url = format!("https://{}/WebUntis/{path_and_query}", self.host);
-        let mut req = at(&self.host)
-            .get(&url)?
-            .header("Cookie", self.web_cookie.as_deref().unwrap_or(&self.cookie))
-            .header("Accept", "application/json, text/plain, */*")
-            .header("X-Requested-With", "XMLHttpRequest");
+        let mut headers = vec![
+            hdr("Cookie", self.web_cookie.as_deref().unwrap_or(&self.cookie)),
+            hdr("Accept", "application/json, text/plain, */*"),
+            hdr("X-Requested-With", "XMLHttpRequest"),
+        ];
         if let Some(t) = &self.token {
-            req = req.header("Authorization", &format!("Bearer {t}"));
+            headers.push(("Authorization", format!("Bearer {t}")));
         }
         if let Some(t) = &self.tenant {
-            req = req.header("Tenant-Id", t);
+            headers.push(hdr("Tenant-Id", t));
         }
-        let resp = req.call().map_err(|e| anyhow!("{}", net(&e)))?;
+        let resp = at(&self.host).within(Method::Get, &url, &headers, Payload::Empty).map_err(|e| anyhow!("{}", net(&e)))?;
         let status = resp.status().as_u16();
         if !(200..300).contains(&status) {
             // WebUntis says why in a small JSON body
@@ -1028,7 +1033,7 @@ pub struct Mobile {
 fn rpc_intern(host: &str, school: &str, method: &str, params: Value) -> Result<Value> {
     let url = rpc_url(host, school).replace("jsonrpc.do", "jsonrpc_intern.do");
     let body = json!({ "id": "rahmen", "method": method, "params": [params], "jsonrpc": "2.0" });
-    let resp = at(host).post(&url)?.header("Content-Type", "application/json").send_json(&body).map_err(|e| { let e = net(&e); anyhow!(tr!("{host} unreachable: {e}", "{host} nicht erreichbar: {e}")) })?;
+    let resp = at(host).within(Method::Post, &url, &[hdr("Content-Type", "application/json")], Payload::Json(&body)).map_err(|e| { let e = net(&e); anyhow!(tr!("{host} unreachable: {e}", "{host} nicht erreichbar: {e}")) })?;
     let v: Value = resp.into_body().read_json().map_err(|e| anyhow!(tr!("Could not read the answer from {host}: {e}", "Antwort von {host} unverständlich: {e}")))?;
     if let Some(err) = v.get("error") {
         let code = err.get("code").and_then(|c| c.as_i64()).unwrap_or(0);
@@ -1357,6 +1362,7 @@ mod tests {
         assert!(c.get("https://Neilo.WebUntis.com/WebUntis/api/token/new").is_ok());
         for other in ["https://attacker.example/WebUntis/jsonrpc.do", "https://neilo.webuntis.com.attacker.example/", "https://user@neilo.webuntis.com/", "https://mobile.webuntis.com/ms/schoolquery2"] {
             assert!(c.post(other).is_err(), "{other}");
+            assert!(c.within(Method::Post, other, &[], Payload::Empty).is_err(), "{other}");
         }
         // a server field with a user part reaches nothing
         assert!(at("kid@neilo.webuntis.com").post("https://kid@neilo.webuntis.com/").is_err());
