@@ -921,7 +921,7 @@ mod tests {
     fn github_live() {
         use crate::sources::{github, registry::Client};
         let repos: Vec<String> = std::env::var("GITHUB_REPOS").unwrap_or_default().split_whitespace().map(str::to_string).collect();
-        let activity = github::fetch(&Client::new(&github::DEF), &std::env::var("GITHUB_TOKEN").unwrap(), &repos, now()).unwrap();
+        let activity = github::fetch(&Client::new(&github::DEF, &serde_json::Map::new()), &std::env::var("GITHUB_TOKEN").unwrap(), &repos, now()).unwrap();
         println!("{activity:?}");
         let db = db();
         let png = crate::pages::tile_preview(&Sched::new(&db), &crate::panels::Hung::flat(&crate::panels::E1002), &github::tile(&activity, now())).unwrap();

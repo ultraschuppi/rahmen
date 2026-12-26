@@ -132,7 +132,7 @@ fn same_56(a: Ipv6Addr, b: Ipv6Addr) -> bool {
     a[..7] == b[..7]
 }
 
-type Lookup = fn(&str) -> std::io::Result<Vec<SocketAddr>>;
+pub(crate) type Lookup = fn(&str) -> std::io::Result<Vec<SocketAddr>>;
 
 /// The resolver that drops addresses beyond the reach.
 #[derive(Debug)]
@@ -199,6 +199,18 @@ impl Resolver for Guard {
 /// would check the proxy instead of the target) and with the guard.
 pub fn agent_for(url: &str, redirects: u32) -> ureq::Agent {
     with_guard(Guard { reach: reach_of(url), lookup: None, class: class_here }, redirects, 25)
+}
+
+/// For callers that follow redirects themselves (`registry::Client`): none here, and every
+/// connection within `reach`, checked on the addresses the name resolves to.
+pub fn agent_at(reach: Reach, timeout_s: u64) -> ureq::Agent {
+    with_guard(Guard { reach, lookup: None, class: class_here }, 0, timeout_s)
+}
+
+/// `agent_at` with another name lookup and class of addresses, for tests elsewhere.
+#[cfg(test)]
+pub(crate) fn agent_test(reach: Reach, lookup: Lookup, class: fn(IpAddr) -> Reach) -> ureq::Agent {
+    with_guard(Guard { reach, lookup: Some(lookup), class }, 0, 5)
 }
 
 /// The agent for an address from outside: public addresses only, whatever its name.
