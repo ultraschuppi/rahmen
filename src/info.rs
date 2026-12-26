@@ -1336,26 +1336,59 @@ fn timetable_two(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, today: &DayD
     y + h
 }
 
+/// The column's tiles, in order (#68). Each is drawn by `col_tile`; the household's own list
+/// (`display.column`) comes later.
+pub const DEFAULT_COLUMN: [&str; 4] = ["rahmen.weather", "rahmen.timetable", "rahmen.homework", "rahmen.calendar"];
+
 fn draw_quarter(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, u32)]) {
     // from loose to tight: the first packing that leaves the calendar room wins
     let clean = pen.img.clone();
     for (i, dn) in DENSE.iter().enumerate() {
-        if quarter_at(pen, ink, d, cols, *dn) || i + 1 == DENSE.len() {
+        if quarter_at(pen, ink, d, cols, &DEFAULT_COLUMN, *dn) || i + 1 == DENSE.len() {
             break;
         }
         *pen.img = clean.clone();
     }
 }
 
-/// The tiles at one packing; false when the calendar did not get a line for each section.
-/// `cols`: one column for everything, or two (weather and timetable, then the rest).
-fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, u32)], dn: Dense) -> bool {
-    let pad = 28.0;
-    let battery_h = if d.weather.battery.is_some() { 30.0 } else { 0.0 };
-    // left edge, width, top and bottom of a column's tiles
-    let inner = |r: (u32, u32, u32, u32)| (r.0 as f32 + pad + 4.0, r.2 as f32 - 2.0 * pad - 4.0, r.1 as f32 + pad, (r.1 + r.3) as f32 - pad - battery_h);
-    let (x, w, top, _) = inner(cols[0]);
-    let gap = dn.gap;
+/// What every tile of the column is drawn from: the day and how tightly it is packed.
+struct Col<'a> {
+    d: &'a DayData,
+    dn: Dense,
+    /// The morning picture (not the afternoon's or the evening's).
+    morning: bool,
+}
+
+/// Where a tile goes: left edge, width, top, and the bottom it has to stay above.
+#[derive(Clone, Copy)]
+struct Place {
+    x: f32,
+    w: f32,
+    y: f32,
+    bottom: f32,
+}
+
+/// A drawn tile: where the next one starts (the gap included), and whether it got the room
+/// it wants (false makes `draw_quarter` try a tighter packing).
+struct Drawn {
+    next: f32,
+    fits: bool,
+}
+
+/// Draws the tile `key` at `p`; None when it has nothing to show in this picture.
+fn col_tile(pen: &mut Pen, ink: &Inks, c: &Col, key: &str, p: Place) -> Option<Drawn> {
+    match key {
+        "rahmen.weather" => Some(weather_tile(pen, ink, c, p)),
+        "rahmen.timetable" => Some(Drawn { next: day_timetable(pen, ink, c, p) + c.dn.gap, fits: true }),
+        "rahmen.homework" => homework_tile(pen, ink, c, p),
+        "rahmen.calendar" => Some(calendar_tile(pen, ink, c, p)),
+        _ => None,
+    }
+}
+
+/// Date and weather, with the next hours underneath.
+fn weather_tile(pen: &mut Pen, ink: &Inks, c: &Col, p: Place) -> Drawn {
+    let (d, dn) = (c.d, c.dn);
     let mut weather = d.weather.clone();
     if !dn.hours {
         weather.hours.clear();
@@ -1370,20 +1403,15 @@ fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, u3
         }
         _ => {}
     }
-    let mut y = top;
-    let morning = !d.afternoon;
     // afternoon: tomorrow's weather rides along in the weather line, not in a row of its own
-    if !morning && !d.evening {
+    if !c.morning && !d.evening {
         if let Some(t) = d.tomorrow.as_deref() {
             let (line, temp, next) = (&weather.line, t.weather.temp, &t.weather.line);
             weather.line = trh!("{line} · tomorrow {temp}° {next}", "{line} · morgen {temp}° {next}");
         }
     }
-    let school = d.kids.iter().any(|k| !k.lessons.is_empty());
-
-    // date and weather, with the next hours underneath
     let th = 150.0 + weather_extra(&weather);
-    let (ix, iy, iw) = tile(pen, ink, x, y, w, th);
+    let (ix, iy, iw) = tile(pen, ink, p.x, p.y, p.w, th);
     // the evening's weather is tomorrow's
     let head = if d.evening {
         let day = short_date(d.date + chrono::Duration::days(1));
@@ -1393,87 +1421,73 @@ fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, u3
     };
     let dw = pen.text_fit(true, 50.0, ix, iy + 48.0, iw - 150.0, ink.black, &head);
     weather_body(pen, ink, &weather, ix, iy, iw, dw);
-    y += th + gap;
+    Drawn { next: p.y + th + dn.gap, fits: true }
+}
 
-    // the timetable. Morning: today's on a school day, else the next day's (a free day before
-    // a school day). Afternoon: today's and the next school day's, one row each.
+/// The timetable. Morning: today's on a school day, else the next day's (a free day before a
+/// school day). Afternoon: today's and the next school day's, one row each. Evening: the next
+/// school day's alone. Returns the bottom of the tile.
+fn day_timetable(pen: &mut Pen, ink: &Inks, c: &Col, p: Place) -> f32 {
+    let (d, dn, morning) = (c.d, c.dn, c.morning);
+    let (x, y, w) = (p.x, p.y, p.w);
+    let school = d.kids.iter().any(|k| !k.lessons.is_empty());
     let tomorrow = d.tomorrow.as_deref();
     let next_school = d.next_school.as_deref();
-    // Evening: the next school day's alone. Returns where the next tile goes.
-    let timetable = |pen: &mut Pen, x: f32, y: f32, w: f32| -> f32 {
     if !morning && !d.evening && school && next_school.is_some() {
-        timetable_two(pen, ink, x, y, w, d, next_school.unwrap(), dn) + gap
-    } else {
-        // a plain "Stundenplan" says nothing the blocks do not: only another day gets a title
-        let tomorrow_title = |date: NaiveDate| {
-            let day = short_date(date);
-            trh!("Tomorrow, {day}", "Morgen, {day}")
-        };
-        let (title, src): (Option<String>, &DayData) = match (tomorrow, next_school) {
-            _ if morning && school => (None, d),
-            (Some(t), _) if morning && t.kids.iter().any(|k| !k.lessons.is_empty()) => (Some(tomorrow_title(t.date)), t),
-            (_, Some(n)) if !morning => {
-                let tm = Some(n.date) == tomorrow.map(|t| t.date);
-                let day = short_date(n.date);
-                (if tm && d.evening { None } else if tm { Some(tomorrow_title(n.date)) } else { Some(trh!("Timetable {day}", "Stundenplan {day}")) }, n)
-            }
-            _ => (None, d),
-        };
-        timetable_tile(pen, ink, x, y, w, title.as_deref(), src, dn) + gap
+        return timetable_two(pen, ink, x, y, w, d, next_school.unwrap(), dn);
     }
+    // a plain "Stundenplan" says nothing the blocks do not: only another day gets a title
+    let tomorrow_title = |date: NaiveDate| {
+        let day = short_date(date);
+        trh!("Tomorrow, {day}", "Morgen, {day}")
     };
-
-    // One column: the rest goes on below. Two: the timetable stays under the weather if it fits
-    // there, else it heads the second column; the rest follows in the second column.
-    let mut left_fits = true;
-    let (x, w, bottom) = match cols.get(1) {
-        None => {
-            y = timetable(pen, x, y, w);
-            (x, w, inner(cols[0]).3)
+    let (title, src): (Option<String>, &DayData) = match (tomorrow, next_school) {
+        _ if morning && school => (None, d),
+        (Some(t), _) if morning && t.kids.iter().any(|k| !k.lessons.is_empty()) => (Some(tomorrow_title(t.date)), t),
+        (_, Some(n)) if !morning => {
+            let tm = Some(n.date) == tomorrow.map(|t| t.date);
+            let day = short_date(n.date);
+            (if tm && d.evening { None } else if tm { Some(tomorrow_title(n.date)) } else { Some(trh!("Timetable {day}", "Stundenplan {day}")) }, n)
         }
-        Some(c) => {
-            let (cx, cw, ct, cb) = inner(*c);
-            // the battery sits under the second column, not the first
-            let left_bottom = (cols[0].1 + cols[0].3) as f32 - pad;
-            let before = pen.img.clone();
-            if timetable(pen, x, y, w) - gap <= left_bottom {
-                y = ct;
-            } else {
-                *pen.img = before;
-                left_fits = y - gap <= left_bottom;
-                y = timetable(pen, cx, ct, cw);
-            }
-            (cx, cw, cb)
-        }
+        _ => (None, d),
     };
+    timetable_tile(pen, ink, x, y, w, title.as_deref(), src, dn)
+}
 
-    if !morning {
-        let hw: Vec<(&str, &str)> = d.kids.iter().flat_map(|k| k.homework.iter().map(move |h| (k.name.as_str(), h.as_str()))).collect();
-        // tight: the first few, then one line with how many more
-        let more = hw.len().saturating_sub(dn.homework);
-        let hw: Vec<(&str, &str)> = hw.into_iter().take(dn.homework).collect();
-        let h = NO_TITLE_H + (hw.len().max(1) + (more > 0) as usize) as f32 * 44.0 + 36.0;
-        let (ix, iy, iw) = tile(pen, ink, x, y, w, h);
-        let mut ty = iy + NO_TITLE_H;
-        if hw.is_empty() {
-            pen.text(false, 28.0, ix, ty + 34.0, ink.black, &trh!("no homework", "keine"));
-        }
-        for (name, text) in hw {
-            pen.ring((ix + 12.0) as i32, (ty + 24.0) as i32, 13, 3, ink.black, ink.white);
-            let nw = pen.text(true, 28.0, ix + 36.0, ty + 34.0, ink.black, name) + 10.0;
-            pen.text_fit(false, 28.0, ix + 36.0 + nw, ty + 34.0, iw - 36.0 - nw, ink.black, text);
-            ty += 44.0;
-        }
-        if more > 0 {
-            pen.text(false, 26.0, ix + 36.0, ty + 34.0, ink.black, &trh!("+ {more} more", "+ {more} weitere"));
-        }
-        y += h + gap;
+/// The children's homework, in the afternoon and evening; tight, the first few and a line
+/// with how many more.
+fn homework_tile(pen: &mut Pen, ink: &Inks, c: &Col, p: Place) -> Option<Drawn> {
+    if c.morning {
+        return None;
     }
+    let hw: Vec<(&str, &str)> = c.d.kids.iter().flat_map(|k| k.homework.iter().map(move |h| (k.name.as_str(), h.as_str()))).collect();
+    let more = hw.len().saturating_sub(c.dn.homework);
+    let hw: Vec<(&str, &str)> = hw.into_iter().take(c.dn.homework).collect();
+    let h = NO_TITLE_H + (hw.len().max(1) + (more > 0) as usize) as f32 * 44.0 + 36.0;
+    let (ix, iy, iw) = tile(pen, ink, p.x, p.y, p.w, h);
+    let mut ty = iy + NO_TITLE_H;
+    if hw.is_empty() {
+        pen.text(false, 28.0, ix, ty + 34.0, ink.black, &trh!("no homework", "keine"));
+    }
+    for (name, text) in hw {
+        pen.ring((ix + 12.0) as i32, (ty + 24.0) as i32, 13, 3, ink.black, ink.white);
+        let nw = pen.text(true, 28.0, ix + 36.0, ty + 34.0, ink.black, name) + 10.0;
+        pen.text_fit(false, 28.0, ix + 36.0 + nw, ty + 34.0, iw - 36.0 - nw, ink.black, text);
+        ty += 44.0;
+    }
+    if more > 0 {
+        pen.text(false, 26.0, ix + 36.0, ty + 34.0, ink.black, &trh!("+ {more} more", "+ {more} weitere"));
+    }
+    Some(Drawn { next: p.y + h + c.dn.gap, fits: true })
+}
 
-    // the adults' appointments: today's in the morning, in the afternoon today's and
-    // tomorrow's; then multi-day entries of the coming days (away on business, a class trip)
+/// The adults' appointments: today's in the morning, in the afternoon today's and tomorrow's;
+/// then multi-day entries of the coming days (away on business, a class trip). It takes the
+/// room down to `p.bottom` and does not fit when that leaves it fewer than two or three entries.
+fn calendar_tile(pen: &mut Pen, ink: &Inks, c: &Col, p: Place) -> Drawn {
+    let (d, morning) = (c.d, c.morning);
     let ev = |e: &Event| Line(ink.blue, e.time.clone(), e.text.clone());
-    let next: Vec<&Event> = tomorrow.map(|t| t.events.iter().collect()).unwrap_or_default();
+    let next: Vec<&Event> = d.tomorrow.as_deref().map(|t| t.events.iter().collect()).unwrap_or_default();
     let mut sections: Vec<Section> = vec![Section { kind: Sec::Today, title: trh!("Today", "Heute"), lines: d.events.iter().map(ev).collect() }];
     if !morning {
         let day = short_date(d.date + chrono::Duration::days(1));
@@ -1490,10 +1504,62 @@ fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, u3
     let entries: usize = filled.iter().map(|s| s.lines.len()).sum();
     let want = entries.min(3).max(n);
     let heads = if n > 1 { n } else { filled.iter().filter(|s| s.always_head()).count() };
-    let fits = left_fits && TILE_FRAME + want.max(1) as f32 * LINE_H + heads as f32 * HEAD_H <= bottom - y;
-    sections_tile(pen, ink, x, y, w, sections, drop, bottom - y);
+    let room = p.bottom - p.y;
+    let fits = TILE_FRAME + want.max(1) as f32 * LINE_H + heads as f32 * HEAD_H <= room;
+    let next = sections_tile(pen, ink, p.x, p.y, p.w, sections, drop, room);
+    Drawn { next, fits }
+}
+
+/// The tiles at one packing; false when one of them did not get the room it wants.
+/// `cols`: one column for everything, or two: the first tile and, if it fits under it, the
+/// second in the first column, the rest in the second.
+fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, u32)], keys: &[&str], dn: Dense) -> bool {
+    let pad = 28.0;
+    let battery_h = if d.weather.battery.is_some() { 30.0 } else { 0.0 };
+    // left edge, width, top and bottom of a column's tiles
+    let inner = |r: (u32, u32, u32, u32)| (r.0 as f32 + pad + 4.0, r.2 as f32 - 2.0 * pad - 4.0, r.1 as f32 + pad, (r.1 + r.3) as f32 - pad - battery_h);
+    let c = Col { d, dn, morning: !d.afternoon };
+    let (x, w, top, bottom) = inner(cols[0]);
+    let mut at = Place { x, w, y: top, bottom };
+    let mut fits = true;
+    let mut keys = keys.iter();
+    let draw = |pen: &mut Pen, key: &str, at: &mut Place, fits: &mut bool| {
+        if let Some(t) = col_tile(pen, ink, &c, key, *at) {
+            at.y = t.next;
+            *fits &= t.fits;
+        }
+    };
+    if let Some(c2) = cols.get(1) {
+        // the battery sits under the second column, not the first
+        at.bottom = (cols[0].1 + cols[0].3) as f32 - pad;
+        if let Some(k) = keys.next() {
+            draw(pen, k, &mut at, &mut fits);
+        }
+        let (cx, cw, ct, cb) = inner(*c2);
+        let second = Place { x: cx, w: cw, y: ct, bottom: cb };
+        if let Some(k) = keys.next() {
+            let before = pen.img.clone();
+            let (mut left, mut left_fits) = (at, fits);
+            draw(pen, k, &mut left, &mut left_fits);
+            if left.y - dn.gap > left.bottom {
+                // too long under the first: it heads the second column, the first tile is alone
+                *pen.img = before;
+                fits &= at.y - dn.gap <= at.bottom;
+                at = second;
+                draw(pen, k, &mut at, &mut fits);
+            } else {
+                fits = left_fits;
+                at = second;
+            }
+        } else {
+            at = second;
+        }
+    }
+    for k in keys {
+        draw(pen, k, &mut at, &mut fits);
+    }
     if let Some(p) = d.weather.battery {
-        battery(pen, ink, x + w - 4.0, bottom + 8.0, p);
+        battery(pen, ink, at.x + at.w - 4.0, at.bottom + 8.0, p);
     }
     fits
 }
@@ -1581,6 +1647,69 @@ mod preview {
                 let out = dir.join(format!("rahmen-preview-long-{}-{lang}.jpg", if afternoon { "afternoon" } else { "morning" }));
                 std::fs::write(&out, r.sim_jpeg).unwrap();
                 println!("{}", out.display());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod golden {
+    use super::*;
+
+    /// Writes the column and the strip for many made-up days as PNGs into `RAHMEN_GOLDEN`,
+    /// to compare two builds pixel for pixel before a change that should not alter the picture:
+    /// `RAHMEN_GOLDEN=dir cargo test --release golden_renders -- --ignored`
+    #[test]
+    #[ignore]
+    fn golden_renders() {
+        let dir = std::path::PathBuf::from(std::env::var_os("RAHMEN_GOLDEN").expect("RAHMEN_GOLDEN"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let photo = dir.join("photo.jpg");
+        image::RgbImage::from_fn(1600, 1200, |x, y| image::Rgb([(x / 7) as u8, (y / 5) as u8, 150])).save(&photo).unwrap();
+        let wide = Display { mount: "landscape".into(), ..Display::default() };
+        let upright = Display { mount: "portrait_ccw".into(), ..Display::default() };
+        let date = NaiveDate::from_ymd_opt(2027, 1, 12).unwrap();
+        let friday = NaiveDate::from_ymd_opt(2027, 1, 15).unwrap();
+        let crowd = |d: &mut DayData| {
+            for i in 0..9 {
+                d.events.push(Event { time: format!("{}:00", 8 + i), text: format!("Termin {i} mit einem recht langen Text") });
+            }
+            if let Some(t) = d.tomorrow.as_mut() {
+                for i in 0..7 {
+                    t.events.push(Event { time: format!("{}:30", 8 + i), text: format!("Morgen {i}") });
+                }
+            }
+            for i in 0..5 {
+                d.spans.push(Span { who: "Alex".into(), text: format!("Reise {i}"), from: d.date, to: d.date + chrono::Duration::days(2 + i) });
+            }
+            for k in &mut d.kids {
+                k.homework = (0..5).map(|i| format!("Aufgabe {i}")).collect();
+            }
+        };
+        for lang in ["en", "de"] {
+            crate::i18n::set_household(lang);
+            let mut n = 0;
+            for day in [date, friday] {
+                for school in [true, false] {
+                    for (afternoon, evening) in [(false, false), (true, false), (true, true)] {
+                        for crowded in [false, true] {
+                            for battery in [false, true] {
+                                let mut d = placeholder(day, afternoon, school).evening(evening);
+                                if crowded {
+                                    crowd(&mut d);
+                                }
+                                if battery {
+                                    d.weather.battery = Some(Battery { pct: 15, days: 2, charging: false });
+                                }
+                                for (layout, disp) in [(Layout::Quarter, &wide), (Layout::Strip, &upright)] {
+                                    let r = render(layout, &d, &PhotoIn { path: &photo, crop: None, caption: None }, disp, &Tone::default()).unwrap();
+                                    std::fs::write(dir.join(format!("{lang}-{n:03}.png")), r.png).unwrap();
+                                    n += 1;
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
