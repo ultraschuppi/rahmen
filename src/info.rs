@@ -1686,26 +1686,69 @@ mod golden {
                 k.homework = (0..5).map(|i| format!("Aufgabe {i}")).collect();
             }
         };
+        // the weather tile in full: ski resorts, the second place, two holidays
+        let rich = |d: &mut DayData| {
+            let w = &mut d.weather;
+            w.ski = vec![("Feldberg".into(), "40 cm Berg · 10 cm Tal · Lifte 12/14".into()), ("Belchen".into(), "25 cm Berg · Lifte 3/4".into())];
+            w.away = Some(Away { place: "Sölden".into(), sky: Sky::Snow, temp: -4, line: "Schneefall, 30 cm".into() });
+            let trip = |title: &str| TripView {
+                title: title.into(),
+                when: "noch 9 Tage".into(),
+                weather: Some((Sky::Snow, "Sa 2.1.: -8 bis -2° Schnee".into())),
+                ski: vec![("Sölden".into(), "130 cm Berg · 20 cm Tal".into())],
+                todo: vec!["Skipässe kaufen".into()],
+            };
+            w.trips = vec![trip("Skiurlaub Sölden"), trip("Ostern Gardasee")];
+        };
+        // nobody at school: the timetable says so
+        let no_kids = |d: &mut DayData| {
+            d.kids.clear();
+            if let Some(t) = d.tomorrow.as_mut() {
+                t.kids.clear();
+            }
+            d.next_school = None;
+        };
+        // many children with notes: upright, the timetable moves to the second column
+        let many_kids = |d: &mut DayData| {
+            let more = |kids: &mut Vec<Kid>| {
+                let base = kids.clone();
+                for (i, k) in base.into_iter().enumerate() {
+                    kids.push(Kid { name: format!("{}{}", k.name, i + 2), note: Some((Status::Cancelled, "ab der 3. Stunde frei, Ausflug ins Museum mit der ganzen Klasse".into())), ..k });
+                }
+            };
+            more(&mut d.kids);
+            if let Some(t) = d.tomorrow.as_mut() {
+                more(&mut t.kids);
+            }
+            if let Some(n) = d.next_school.as_mut() {
+                more(&mut n.kids);
+            }
+        };
         for lang in ["en", "de"] {
             crate::i18n::set_household(lang);
             let mut n = 0;
             for day in [date, friday] {
-                for school in [true, false] {
-                    for (afternoon, evening) in [(false, false), (true, false), (true, true)] {
-                        for crowded in [false, true] {
-                            for battery in [false, true] {
-                                let mut d = placeholder(day, afternoon, school).evening(evening);
-                                if crowded {
-                                    crowd(&mut d);
-                                }
-                                if battery {
-                                    d.weather.battery = Some(Battery { pct: 15, days: 2, charging: false });
-                                }
-                                for (layout, disp) in [(Layout::Quarter, &wide), (Layout::Strip, &upright)] {
-                                    let r = render(layout, &d, &PhotoIn { path: &photo, crop: None, caption: None }, disp, &Tone::default()).unwrap();
-                                    std::fs::write(dir.join(format!("{lang}-{n:03}.png")), r.png).unwrap();
-                                    n += 1;
-                                }
+                for (afternoon, evening) in [(false, false), (true, false), (true, true)] {
+                    for variant in 0..5 {
+                        for battery in [false, true] {
+                            if battery && variant > 1 {
+                                continue;
+                            }
+                            let mut d = placeholder(day, afternoon, true).evening(evening);
+                            match variant {
+                                1 => crowd(&mut d),
+                                2 => rich(&mut d),
+                                3 => no_kids(&mut d),
+                                4 => many_kids(&mut d),
+                                _ => {}
+                            }
+                            if battery {
+                                d.weather.battery = Some(Battery { pct: 15, days: 2, charging: false });
+                            }
+                            for (layout, disp) in [(Layout::Quarter, &wide), (Layout::Strip, &upright)] {
+                                let r = render(layout, &d, &PhotoIn { path: &photo, crop: None, caption: None }, disp, &Tone::default()).unwrap();
+                                std::fs::write(dir.join(format!("{lang}-{n:03}.png")), r.png).unwrap();
+                                n += 1;
                             }
                         }
                     }
