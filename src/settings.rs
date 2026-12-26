@@ -326,11 +326,30 @@ pub struct Calendar {
     /// by its name, address or entries, as calendars saved before this field were.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waste: Option<bool>,
+    /// Only between the server and the web app, never stored: which stored link a masked
+    /// `url` ("calendar.google.com/••••") stands for (`sources::cal_key` of it).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub key: String,
 }
 
 impl Default for Calendar {
     fn default() -> Self {
-        Calendar { name: String::new(), url: String::new(), multiday: true, waste: None }
+        Calendar { name: String::new(), url: String::new(), multiday: true, waste: None, key: String::new() }
+    }
+}
+
+impl Calendar {
+    /// The stored link a calendar from the web app stands for: the one with its `key`, when
+    /// the web app sent back its mask unchanged. None when `url` is no mask; an empty link for
+    /// a mask that stands for nothing stored.
+    pub fn stored_link(&self, stored: &[Calendar]) -> Option<String> {
+        let sent = self.url.trim();
+        let is_mask = sent.strip_suffix(PASSWORD_MASK).and_then(|h| h.strip_suffix('/')).is_some_and(|h| !h.is_empty() && !h.contains('/'));
+        if !is_mask {
+            return None;
+        }
+        let old = stored.iter().find(|o| !self.key.is_empty() && crate::sources::cal_key(&o.url) == self.key && crate::sources::registry::link_mask(o.url.trim()) == sent);
+        Some(old.map(|o| o.url.clone()).unwrap_or_default())
     }
 }
 
@@ -495,9 +514,14 @@ impl Info {
             .min_by_key(|((from, _), _)| *from)
             .map(|(_, t)| t)
     }
-    /// A copy for the web app: passwords replaced by the mask.
+    /// A copy for the web app: passwords replaced by the mask, calendar links by their host
+    /// and the mask (a secret address is a password).
     pub fn masked(&self) -> Info {
         let mut i = self.clone();
+        for c in i.calendars.iter_mut().filter(|c| !c.url.trim().is_empty()) {
+            c.key = crate::sources::cal_key(&c.url);
+            c.url = crate::sources::registry::link_mask(c.url.trim());
+        }
         for k in &mut i.untis.kids {
             if !k.password.is_empty() {
                 k.password = PASSWORD_MASK.into();
@@ -505,8 +529,14 @@ impl Info {
         }
         i
     }
-    /// Takes the stored passwords back where the web app sent the mask.
+    /// Takes the stored passwords and calendar links back where the web app sent the mask.
     pub fn unmask(&mut self, stored: &Info) {
+        for c in &mut self.calendars {
+            if let Some(url) = c.stored_link(&stored.calendars) {
+                c.url = url;
+            }
+            c.key.clear();
+        }
         for k in &mut self.untis.kids {
             if k.password == PASSWORD_MASK {
                 // same user and school; else the same user alone (the school may have been retyped).
@@ -558,6 +588,36 @@ mod stored_passwords {
         // another server never gets it, whatever else matches
         assert_eq!(sent("attacker.example", "gym"), "");
         assert_eq!(sent("", "gym"), "");
+    }
+
+    /// Calendar links go to the web app as host and mask, and come back as stored: each by its
+    /// own key, also when another calendar on the same host was removed before it.
+    #[test]
+    fn calendar_links_are_masked_and_kept() {
+        let cal = |name: &str, url: &str| Calendar { name: name.into(), url: url.into(), ..Default::default() };
+        let mut stored = Info::default();
+        stored.calendars = vec![cal("Mum", "https://calendar.google.com/calendar/ical/a/private-1/basic.ics"), cal("Dad", "https://calendar.google.com/calendar/ical/b/private-2/basic.ics"), cal("Bins", "https://u:pw@cloud.example.org/x.ics")];
+        let shown = stored.masked();
+        let text = serde_json::to_string(&shown).unwrap();
+        assert!(!text.contains("private-") && !text.contains("pw@") && !text.contains("/x.ics"), "{text}");
+        assert_eq!(shown.calendars[0].url, format!("calendar.google.com/{PASSWORD_MASK}"));
+        assert_eq!(shown.calendars[2].url, format!("cloud.example.org/{PASSWORD_MASK}"));
+        // sent back as shown, Mum removed and Dad renamed: Dad keeps his own link
+        let mut sent: Info = serde_json::from_str(&text).unwrap();
+        sent.calendars.remove(0);
+        sent.calendars[0].name = "Papa".into();
+        sent.calendars.push(cal("New", "https://example.net/new.ics"));
+        sent.unmask(&stored);
+        let urls: Vec<&str> = sent.calendars.iter().map(|c| c.url.as_str()).collect();
+        assert_eq!(urls, [stored.calendars[1].url.as_str(), stored.calendars[2].url.as_str(), "https://example.net/new.ics"]);
+        assert!(sent.calendars.iter().all(|c| c.key.is_empty()));
+        assert!(!serde_json::to_string(&sent).unwrap().contains("\"key\""));
+        // a mask with another key or host stands for nothing; a real address is taken as typed
+        let mut wrong = shown.clone();
+        wrong.calendars[0].key = crate::sources::cal_key(&stored.calendars[2].url);
+        wrong.calendars[1].url = format!("evil.example/{PASSWORD_MASK}");
+        wrong.unmask(&stored);
+        assert_eq!((wrong.calendars[0].url.as_str(), wrong.calendars[1].url.as_str()), ("", ""));
     }
 
     #[test]

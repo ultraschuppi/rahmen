@@ -1579,7 +1579,7 @@ infoPages.kalender = () => infoPage({
         <label class="switch small"><span>${t('Multi-day events under “The next days”', 'Mehrtägige Termine unter „Die nächsten Tage“')}<br><span class="muted">${t('such as business trips or school trips, so nobody forgets them', 'etwa Dienstreisen oder Klassenfahrten, damit sie niemand vergisst')}</span></span><input type="checkbox" data-cm="${i}" ${c.multiday !== false ? 'checked' : ''}></label>
         <div class="row"><button data-ctest="${i}">${t('Test connection', 'Verbindung testen')}</button><span class="small muted grow" id="ctest${i}"></span></div></div>`).join('')}
       <button id="cadd">${t('＋ Calendar', '＋ Kalender')}</button>
-      <p class="small muted">${t('Google Calendar: the calendar’s settings › “Integrate calendar” › copy the <b>secret address in iCal format</b>. The address is secret like a password and stays on this server.', 'Google Kalender: Einstellungen des Kalenders › „Kalender integrieren“ › <b>Privatadresse im iCal-Format</b> kopieren. Die Adresse ist geheim wie ein Passwort und bleibt auf diesem Server.')}</p>
+      <p class="small muted">${t('Google Calendar: the calendar’s settings › “Integrate calendar” › copy the <b>secret address in iCal format</b>. The address is secret like a password and stays on this server: once saved, only its host shows here. To change it, paste the new one over it.', 'Google Kalender: Einstellungen des Kalenders › „Kalender integrieren“ › <b>Privatadresse im iCal-Format</b> kopieren. Die Adresse ist geheim wie ein Passwort und bleibt auf diesem Server: Gespeichert ist hier nur noch ihr Server zu sehen. Zum Ändern die neue darüber einfügen.')}</p>
     </section>
     <section class="card"><h2>${t('Waste collection calendar', 'Abfuhrkalender')}</h2>
       <label class="field">${t('Collection service', 'Abfuhrdienst')}<select id="wprov"></select></label>
@@ -1597,6 +1597,8 @@ infoPages.kalender = () => infoPage({
   wire: (ctx) => {
     const info = ctx.s.info;
     $$('[data-c]').forEach((i) => i.onchange = () => { info.calendars[i.dataset.i][i.dataset.c] = i.value.trim(); ctx.touch(); });
+    // a stored link shows as its host and dots: focusing it selects all, so pasting replaces it
+    $$('[data-c="url"]').forEach((i) => i.onfocus = () => { if (i.value.endsWith('••••••••')) i.select(); });
     $$('[data-cdel]').forEach((b) => b.onclick = () => { info.calendars.splice(b.dataset.cdel, 1); ctx.redraw(); });
     $$('[data-cm]').forEach((i) => i.onchange = () => { info.calendars[i.dataset.cm].multiday = i.checked; ctx.touch(); });
     $('#cadd').onclick = () => { info.calendars.push({ name: '', url: '', multiday: true }); ctx.redraw(); };
@@ -1604,7 +1606,7 @@ infoPages.kalender = () => infoPage({
       const c = info.calendars[b.dataset.ctest]; const out = $('#ctest' + b.dataset.ctest);
       if (!c.url.trim()) { out.textContent = t('Address missing', 'Adresse fehlt'); out.style.color = 'var(--red)'; return; }
       b.disabled = true; out.textContent = t('Fetching …', 'Hole …'); out.style.color = '';
-      try { const r = await api('/api/info/calendar-test', { method: 'POST', json: { url: c.url } }); out.textContent = r.message; out.style.color = r.ok ? 'var(--green)' : 'var(--red)'; } catch (e) { out.textContent = e.message; out.style.color = 'var(--red)'; }
+      try { const r = await api('/api/info/calendar-test', { method: 'POST', json: { url: c.url, key: c.key || '' } }); out.textContent = r.message; out.style.color = r.ok ? 'var(--green)' : 'var(--red)'; } catch (e) { out.textContent = e.message; out.style.color = 'var(--red)'; }
       b.disabled = false;
     });
     $$('[data-cw]').forEach((i) => i.onchange = () => {

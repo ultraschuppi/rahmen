@@ -706,6 +706,14 @@ pub(crate) fn save_settings(st: &Shared, mut s: Settings) -> Result<(), ApiError
     s.info.calendars = cals
         .into_iter()
         .filter(|c| !c.url.trim().is_empty())
+        // each link once: the waste search may add one that is stored already
+        .fold(Vec::<crate::settings::Calendar>::new(), |mut v, c| {
+            if !v.iter().any(|o| o.url.trim() == c.url.trim()) {
+                v.push(c);
+            }
+            v
+        })
+        .into_iter()
         .enumerate()
         .map(|(i, mut c)| {
             c.url = c.url.trim().to_string();
@@ -858,6 +866,9 @@ pub struct UntisTestBody {
 #[derive(Deserialize)]
 pub struct UrlBody {
     pub url: String,
+    /// With a masked `url`: which stored calendar (`Calendar::key`).
+    #[serde(default)]
+    pub key: String,
 }
 
 /// Fetches a calendar feed with the address from the form and says what it holds.
@@ -865,7 +876,14 @@ pub async fn info_calendar_test(State(st): State<Shared>, Json(b): Json<UrlBody>
     let st2 = st.clone();
     let r = blocking(move || {
         let sc = Sched::new(&st2.db);
-        sources::calendar_test(&b.url, sc.tz)
+        // the mask stands for the stored link it was shown for, never for another
+        let sent = crate::settings::Calendar { url: b.url.clone(), key: b.key.clone(), ..Default::default() };
+        let url = match sent.stored_link(&sc.s.info.calendars) {
+            Some(u) if u.is_empty() => return Err(anyhow::anyhow!(tr!("This calendar is no longer stored. Paste its link again.", "Dieser Kalender ist nicht mehr gespeichert. Bitte den Link neu einfügen."))),
+            Some(u) => u,
+            None => b.url.clone(),
+        };
+        sources::calendar_test(&url, sc.tz)
     })
     .await?;
     match r {
