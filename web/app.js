@@ -1302,7 +1302,8 @@ routes.infos = async (arg) => {
       ${hubRow('#/infos/kalender', t('Calendars and waste collection', 'Kalender und Abfuhr'), errLine((x) => x.source === 'calendar', cals.length ? cals.map((c) => c.name).join(', ') : t('No calendar', 'Kein Kalender')), state(cals.length > 0, (x) => x.source === 'calendar'))}
       ${hubRow('#/infos/schule', t('School', 'Schule'), errLine((x) => x.source === 'untis', kids.length ? t(`${kids.map((k) => k.name).join(', ')} · fetched at ${info.untis.fetch_time}`, `${kids.map((k) => k.name).join(', ')} · Abruf ${info.untis.fetch_time}`) : t('No child set up', 'Kein Kind eingerichtet')), state(kids.length > 0, (x) => x.source === 'untis'))}
       ${(data.source_defs || []).map((d) => hubRow(`#/infos/${d.id}`, d.name, errLine((x) => x.source === d.id, d.configured ? d.summary : t('Not set up', 'Nicht eingerichtet')), state(d.configured, (x) => x.source === d.id))).join('')}
-      ${hubRow('#/kacheln', t('Tiles', 'Kacheln'), t('Your own information for the pages of a small panel', 'Eigene Informationen für die Seiten eines kleinen Panels'), 'none')}
+      ${hubRow('#/infos/spalte', upright ? t('Tiles below the picture', 'Kacheln unter dem Bild') : t('Column next to the picture', 'Spalte neben dem Bild'), (s.display.column || []).length ? t(`Your order · ${s.display.column.length} tiles`, `Eigene Reihenfolge · ${s.display.column.length} Kacheln`) : t('Weather, timetable, homework, calendar', 'Wetter, Stundenplan, Hausaufgaben, Kalender'), 'none')}
+      ${hubRow('#/kacheln', t('Tiles', 'Kacheln'), t('Your own information for the frame’s column and the small panels’ pages', 'Eigene Informationen für die Spalte des Rahmens und die Seiten der kleinen Panels'), 'none')}
     </section>`;
   $$('[data-pv]').forEach((b) => b.onclick = () => { $$('[data-pv]').forEach((x) => x.classList.toggle('on', x === b)); $('#pv').src = preview(b.dataset.pv); });
   $('#infol').onchange = async (e) => {
@@ -1486,6 +1487,55 @@ infoPages.ski = () => {
 
 // Kalender und Abfuhr
 let wasteProvider = ''; // the collection service chosen last, kept across redraws
+// The large frame's column (#68): which tiles, in which order, and which stay when space runs out.
+const COLUMN_OWN = () => [
+  ['rahmen.weather', t('Weather', 'Wetter'), t('date, the next hours, second place, ski resorts, holidays, bins', 'Datum, die nächsten Stunden, zweiter Ort, Skigebiete, Urlaube, Abfuhr')],
+  ['rahmen.timetable', t('Timetable', 'Stundenplan'), t('per child; in the afternoon also the next school day', 'je Kind; nachmittags auch der nächste Schultag')],
+  ['rahmen.homework', t('Homework', 'Hausaufgaben'), t('afternoons and evenings', 'nachmittags und abends')],
+  ['rahmen.calendar', t('Calendar', 'Kalender'), t('today, tomorrow and the next days; takes the room that is left', 'heute, morgen und die nächsten Tage; nimmt den Platz, der bleibt')],
+];
+infoPages.spalte = async () => {
+  const [{ tiles }, first] = await Promise.all([op('tiles_list'), api('/api/settings')]);
+  const upright = (first.frame_mount || '').startsWith('portrait');
+  // the panels' day tiles say what the calendar says already
+  const outside = tiles.filter((x) => !COLUMN_OWN().some(([k]) => k === x.key) && !['rahmen.today', 'rahmen.tomorrow'].includes(x.key));
+  const name = (key) => { const o = COLUMN_OWN().find(([k]) => k === key); if (o) return o[1]; const x = tiles.find((y) => y.key === key); return x ? x.label : key; };
+  const note = (key) => { const o = COLUMN_OWN().find(([k]) => k === key); return o ? o[2] : (tiles.some((y) => y.key === key) ? key : t(`${key} · not delivered yet, left out until then`, `${key} · noch nicht geliefert, bis dahin weggelassen`)); };
+  return infoPage({
+    title: upright ? t('Tiles below the picture', 'Kacheln unter dem Bild') : t('Column next to the picture', 'Spalte neben dem Bild'),
+    intro: t('What the large frame shows beside the photo (upright: below it), from top to bottom. When space runs out, everything moves closer first; then tiles go from the bottom up, except the ones you keep.', 'Was der große Rahmen neben dem Foto zeigt (hochkant: darunter), von oben nach unten. Wird es eng, rückt erst alles zusammen; dann fallen Kacheln von unten weg, außer denen, die du festhältst.'),
+    body: ({ s, dirty }) => {
+      // the preview is a full picture on the server: only of what is saved, on loading and after saving
+      const col = s.display.column && s.display.column.length ? s.display.column : COLUMN_OWN().map(([key]) => ({ key, keep: true }));
+      const rows = col.map((c, i) => `<div class="stack" style="gap:4px" data-ci="${i}">
+          <div class="row"><b class="grow">${esc(name(c.key))}</b>
+            <button class="icon" data-up="${i}" ${i === 0 ? 'disabled' : ''} aria-label="${t('Up', 'Hoch')}">↑</button>
+            <button class="icon" data-down="${i}" ${i + 1 === col.length ? 'disabled' : ''} aria-label="${t('Down', 'Runter')}">↓</button>
+            <button class="icon" data-cdrop="${i}" ${col.length === 1 ? 'disabled' : ''} aria-label="${t('Remove', 'Entfernen')}">✕</button></div>
+          <div class="small muted">${esc(note(c.key))}</div>
+          <label class="switch small"><span>${t('Keep when space runs out', 'Festhalten, wenn es eng wird')}</span><input type="checkbox" data-keep="${i}" ${c.keep ? 'checked' : ''}></label></div>`).join('<hr>');
+      const missing = COLUMN_OWN().filter(([k]) => !col.some((c) => c.key === k)).map(([k, l]) => [k, l]).concat(outside.filter((x) => !col.some((c) => c.key === x.key)).map((x) => [x.key, `${x.label} (${x.key})`]));
+      return `<section class="card stack">${rows}
+        ${col.length < 12 && missing.length ? `<select id="cadd"><option value="">${t('Add a tile …', 'Kachel hinzufügen …')}</option>${missing.map(([k, l]) => `<option value="${esc(k)}">${esc(l)}</option>`).join('')}</select>` : ''}
+        <button id="creset">${t('Back to weather, timetable, homework, calendar', 'Zurück zu Wetter, Stundenplan, Hausaufgaben, Kalender')}</button></section>
+        <section class="card tight stack"><b class="small">${t('How it looks this afternoon', 'So sieht es heute Nachmittag aus')}</b>${!dirty ? `<div class="frame ${upright ? 'portrait' : 'landscape'}"><img id="cpv" alt="${t('Preview', 'Vorschau')}" src="/info-preview?layout=${upright ? 'strip' : 'quarter'}&when=afternoon&t=${Date.now()}"></div>` : `<p class="small muted">${t('Save to see it.', 'Speichern, um es zu sehen.')}</p>`}</section>`;
+    },
+    wire: (ctx) => {
+      const d = ctx.s.display;
+      // the first change turns the column's own four into a list of the household's
+      const list = () => { if (!d.column || !d.column.length) d.column = COLUMN_OWN().map(([key]) => ({ key, keep: true })); return d.column; };
+      const change = (f) => () => { f(list()); ctx.redraw(); };
+      $$('[data-up]').forEach((b) => b.onclick = change((l) => { const i = +b.dataset.up; [l[i - 1], l[i]] = [l[i], l[i - 1]]; }));
+      $$('[data-down]').forEach((b) => b.onclick = change((l) => { const i = +b.dataset.down; [l[i + 1], l[i]] = [l[i], l[i + 1]]; }));
+      $$('[data-cdrop]').forEach((b) => b.onclick = change((l) => l.splice(+b.dataset.cdrop, 1)));
+      $$('[data-keep]').forEach((b) => b.onchange = change((l) => { l[+b.dataset.keep].keep = b.checked; }));
+      if ($('#cadd')) $('#cadd').onchange = (e) => { if (!e.target.value) return; list().push({ key: e.target.value, keep: false }); ctx.redraw(); };
+      // no list is the column's own four; the photo alone is "Never" on the Info page
+      $('#creset').onclick = () => { d.column = []; ctx.redraw(); };
+    },
+  });
+};
+
 // A source that describes itself (src/sources/registry.rs): its page is drawn from its fields.
 async function sourcePage(id) {
   const d = ((await api('/api/settings')).source_defs || []).find((x) => x.id === id);

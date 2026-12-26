@@ -299,6 +299,49 @@ pub struct DayData {
     pub next_school: Option<Box<DayData>>,
     /// The next day, as far as the sources know it (its own `tomorrow` is None).
     pub tomorrow: Option<Box<DayData>>,
+    /// The household's tiles for the column, in order (#68); empty: `DEFAULT_COLUMN`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub column: Vec<ColTile>,
+    /// For the age of a tile from outside ("from 14:05").
+    #[serde(skip)]
+    pub tz: chrono_tz::Tz,
+    /// The picture's time (its slot), for whether a tile from outside counts as old; that
+    /// goes into the render key as `stale_from`.
+    #[serde(skip)]
+    pub at: i64,
+    /// Tiles from outside that are old at `at`, with the time of their last delivery.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stale_from: Vec<(String, i64)>,
+}
+
+/// A tile of the column: one of the column's own (`rahmen.weather` …), or any other tile with
+/// what it holds right now (None: nothing delivered yet, it is left out).
+#[derive(Clone, Debug)]
+pub struct ColTile {
+    pub key: String,
+    /// Never dropped when space runs out.
+    pub keep: bool,
+    pub tile: Option<crate::tiles::Tile>,
+}
+
+/// For the render key: what the tile shows at the picture's time, not when it was last
+/// delivered, so an identical delivery keeps the prepared picture and a tile turning old
+/// makes a new one (with its "from …").
+impl Serialize for ColTile {
+    fn serialize<S: serde::Serializer>(&self, se: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut st = se.serialize_struct("ColTile", 3)?;
+        st.serialize_field("key", &self.key)?;
+        st.serialize_field("keep", &self.keep)?;
+        st.serialize_field("shows", &self.tile.as_ref().map(|t| (&t.label, &t.body, &t.summary)))?;
+        st.end()
+    }
+}
+
+impl ColTile {
+    pub fn own(key: &str) -> bool {
+        DEFAULT_COLUMN.contains(&key)
+    }
 }
 
 impl DayData {
@@ -321,18 +364,30 @@ impl DayData {
         self
     }
 
+    /// Whether a tile of the column has something to say; the weather alone goes on the photo.
     pub fn has_content(&self) -> bool {
+        self.entries().iter().any(|e| self.says(e))
+    }
+
+    fn says(&self, e: &ColTile) -> bool {
         let lessons = |d: &DayData| d.kids.iter().any(|k| !k.lessons.is_empty());
         let next = self.tomorrow.as_deref();
-        !self.spans.is_empty()
-            || if self.afternoon {
-                self.kids.iter().any(|k| !k.homework.is_empty())
-                    || !self.events.is_empty()
-                    || next.is_some_and(|t| lessons(t) || !t.events.is_empty())
-                    || self.next_school.as_deref().is_some_and(lessons)
-            } else {
-                lessons(self) || !self.events.is_empty() || next.is_some_and(lessons)
-            }
+        match e.key.as_str() {
+            "rahmen.weather" => false,
+            "rahmen.timetable" if self.afternoon => next.is_some_and(lessons) || self.next_school.as_deref().is_some_and(lessons),
+            "rahmen.timetable" => lessons(self) || next.is_some_and(lessons),
+            "rahmen.homework" => self.afternoon && self.kids.iter().any(|k| !k.homework.is_empty()),
+            "rahmen.calendar" => !self.spans.is_empty() || !self.events.is_empty() || (self.afternoon && next.is_some_and(|t| !t.events.is_empty())),
+            _ => e.tile.is_some(),
+        }
+    }
+
+    /// The column's tiles: the household's, else the column's own four, all kept.
+    pub fn entries(&self) -> Vec<ColTile> {
+        if !self.column.is_empty() {
+            return self.column.clone();
+        }
+        DEFAULT_COLUMN.iter().map(|k| ColTile { key: k.to_string(), keep: true, tile: None }).collect()
     }
 }
 
@@ -470,6 +525,10 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
             tomorrow: None,
             spans: vec![],
             next_school: None,
+            column: vec![],
+            tz: chrono_tz::UTC,
+            at: 0,
+            stale_from: vec![],
         })
     };
     let d = |n: i64| date + chrono::Duration::days(n);
@@ -478,7 +537,7 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
         Span { who: "Ben".into(), text: trh!("School trip Lake Constance", "Klassenfahrt Bodensee"), from: d(3), to: d(5) },
     ];
     let next_school = tomorrow.kids.iter().any(|k| !k.lessons.is_empty()).then(|| tomorrow.clone());
-    DayData { date, weather, kids, events, afternoon, evening: false, spans, next_school, tomorrow: Some(tomorrow) }
+    DayData { date, weather, kids, events, afternoon, evening: false, spans, next_school, tomorrow: Some(tomorrow), column: vec![], tz: chrono_tz::UTC, at: 0, stale_from: vec![] }
 }
 
 // -- drawing primitives ----------------------------------------------------------------
@@ -1193,6 +1252,9 @@ fn cal_min_h(n: usize, flagged: usize) -> f32 {
     TILE_FRAME + n.max(1) as f32 * LINE_H + if n > 1 { n as f32 * HEAD_H } else { flagged.min(1) as f32 * HEAD_H }
 }
 
+/// The least a listed calendar gets, also when tiles below it want the room: a heading and a line.
+const CAL_MIN: f32 = TILE_FRAME + LINE_H + HEAD_H;
+
 /// Which section of the calendar tile.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Sec {
@@ -1336,18 +1398,39 @@ fn timetable_two(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, today: &DayD
     y + h
 }
 
-/// The column's tiles, in order (#68). Each is drawn by `col_tile`; the household's own list
-/// (`display.column`) comes later.
+/// The column's own tiles, in their order: what the column shows unless the household chose
+/// its own list (#68).
 pub const DEFAULT_COLUMN: [&str; 4] = ["rahmen.weather", "rahmen.timetable", "rahmen.homework", "rahmen.calendar"];
 
+/// From loose to tight: the first packing where every tile gets its room wins. When even the
+/// tightest does not do, tiles go from the bottom of the list up, except the kept ones; when
+/// that does not do either, everything kept at the tightest packing.
 fn draw_quarter(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, u32)]) {
-    // from loose to tight: the first packing that leaves the calendar room wins
+    let morning = !d.afternoon;
+    // tiles with nothing to show in this picture take no place, also not in the strip's rule
+    let all: Vec<ColTile> = d.entries().into_iter().filter(|e| shows(morning, e)).collect();
+    let droppable: Vec<usize> = (0..all.len()).rev().filter(|&i| !all[i].keep).collect();
     let clean = pen.img.clone();
-    for (i, dn) in DENSE.iter().enumerate() {
-        if quarter_at(pen, ink, d, cols, &DEFAULT_COLUMN, *dn) || i + 1 == DENSE.len() {
-            break;
+    for drops in 0..=droppable.len() {
+        let shown: Vec<&ColTile> = all.iter().enumerate().filter(|(i, _)| !droppable[..drops].contains(i)).map(|(_, e)| e).collect();
+        for dn in DENSE {
+            if quarter_at(pen, ink, d, cols, &shown, dn) {
+                return;
+            }
+            *pen.img = clean.clone();
         }
-        *pen.img = clean.clone();
+    }
+    let kept: Vec<&ColTile> = all.iter().filter(|e| e.keep).collect();
+    quarter_at(pen, ink, d, cols, &kept, DENSE[DENSE.len() - 1]);
+}
+
+/// Whether a tile is drawn in this picture at all: homework not in the morning, a tile from
+/// outside once it was delivered.
+fn shows(morning: bool, e: &ColTile) -> bool {
+    match e.key.as_str() {
+        "rahmen.homework" => !morning,
+        k if ColTile::own(k) => true,
+        _ => e.tile.is_some(),
     }
 }
 
@@ -1375,15 +1458,47 @@ struct Drawn {
     fits: bool,
 }
 
-/// Draws the tile `key` at `p`; None when it has nothing to show in this picture.
-fn col_tile(pen: &mut Pen, ink: &Inks, c: &Col, key: &str, p: Place) -> Option<Drawn> {
-    match key {
+impl Drawn {
+    /// A tile that ends at `end`: fits when that is above the bottom.
+    fn ending(end: f32, p: Place, c: &Col) -> Drawn {
+        Drawn { next: end + c.dn.gap, fits: end <= p.bottom }
+    }
+}
+
+/// Draws a tile at `p`; None when it has nothing to show in this picture.
+fn col_tile(pen: &mut Pen, ink: &Inks, c: &Col, e: &ColTile, p: Place) -> Option<Drawn> {
+    match e.key.as_str() {
         "rahmen.weather" => Some(weather_tile(pen, ink, c, p)),
-        "rahmen.timetable" => Some(Drawn { next: day_timetable(pen, ink, c, p) + c.dn.gap, fits: true }),
+        "rahmen.timetable" => Some(Drawn::ending(day_timetable(pen, ink, c, p), p, c)),
         "rahmen.homework" => homework_tile(pen, ink, c, p),
         "rahmen.calendar" => Some(calendar_tile(pen, ink, c, p)),
-        _ => None,
+        _ => e.tile.as_ref().map(|t| outside_tile(pen, ink, c, t, p)),
     }
+}
+
+/// A tile from a source or a script, drawn as a small panel draws it, at the column's width.
+fn outside_tile(pen: &mut Pen, ink: &Inks, c: &Col, t: &crate::tiles::Tile, p: Place) -> Drawn {
+    let lk = crate::inks::Look {
+        black: ink.black,
+        white: ink.white,
+        good: ink.green,
+        warn: ink.yellow,
+        bad: ink.red,
+        busy: ink.blue,
+        accent: ink.blue,
+        stale: ink.red,
+        good_fill: crate::inks::Fill::Solid,
+        warn_fill: crate::inks::Fill::Solid,
+        bad_fill: crate::inks::Fill::Solid,
+        busy_fill: crate::inks::Fill::Solid,
+    };
+    let now = c.d.at;
+    let iw = p.w - 48.0;
+    let inner = crate::board::column_height(pen, t, iw as i32, now);
+    let h = inner as f32 + 24.0;
+    let (ix, iy, iw) = tile(pen, ink, p.x, p.y, p.w, h);
+    crate::board::draw_in_column(pen, &lk, t, (ix as i32, (iy - 12.0) as i32, iw as i32, inner), now, c.d.tz);
+    Drawn::ending(p.y + h, p, c)
 }
 
 /// Date and weather, with the next hours underneath.
@@ -1421,7 +1536,7 @@ fn weather_tile(pen: &mut Pen, ink: &Inks, c: &Col, p: Place) -> Drawn {
     };
     let dw = pen.text_fit(true, 50.0, ix, iy + 48.0, iw - 150.0, ink.black, &head);
     weather_body(pen, ink, &weather, ix, iy, iw, dw);
-    Drawn { next: p.y + th + dn.gap, fits: true }
+    Drawn::ending(p.y + th, p, c)
 }
 
 /// The timetable. Morning: today's on a school day, else the next day's (a free day before a
@@ -1478,7 +1593,7 @@ fn homework_tile(pen: &mut Pen, ink: &Inks, c: &Col, p: Place) -> Option<Drawn> 
     if more > 0 {
         pen.text(false, 26.0, ix + 36.0, ty + 34.0, ink.black, &trh!("+ {more} more", "+ {more} weitere"));
     }
-    Some(Drawn { next: p.y + h + c.dn.gap, fits: true })
+    Some(Drawn::ending(p.y + h, p, c))
 }
 
 /// The adults' appointments: today's in the morning, in the afternoon today's and tomorrow's;
@@ -1506,14 +1621,14 @@ fn calendar_tile(pen: &mut Pen, ink: &Inks, c: &Col, p: Place) -> Drawn {
     let heads = if n > 1 { n } else { filled.iter().filter(|s| s.always_head()).count() };
     let room = p.bottom - p.y;
     let fits = TILE_FRAME + want.max(1) as f32 * LINE_H + heads as f32 * HEAD_H <= room;
-    let next = sections_tile(pen, ink, p.x, p.y, p.w, sections, drop, room);
-    Drawn { next, fits }
+    let end = sections_tile(pen, ink, p.x, p.y, p.w, sections, drop, room);
+    Drawn { next: end + c.dn.gap, fits }
 }
 
 /// The tiles at one packing; false when one of them did not get the room it wants.
 /// `cols`: one column for everything, or two: the first tile and, if it fits under it, the
 /// second in the first column, the rest in the second.
-fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, u32)], keys: &[&str], dn: Dense) -> bool {
+fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, u32)], tiles: &[&ColTile], dn: Dense) -> bool {
     let pad = 28.0;
     let battery_h = if d.weather.battery.is_some() { 30.0 } else { 0.0 };
     // left edge, width, top and bottom of a column's tiles
@@ -1522,46 +1637,74 @@ fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, u3
     let (x, w, top, bottom) = inner(cols[0]);
     let mut at = Place { x, w, y: top, bottom };
     let mut fits = true;
-    let mut keys = keys.iter();
-    let draw = |pen: &mut Pen, key: &str, at: &mut Place, fits: &mut bool| {
-        if let Some(t) = col_tile(pen, ink, &c, key, *at) {
+    // the calendar takes what is left, minus what the tiles after it in its column need, but
+    // keeps a heading and a line; the column's own tiles fit themselves into the room, one from
+    // outside is drawn only where it fits whole
+    let draw = |pen: &mut Pen, i: usize, at: &mut Place, fits: &mut bool, rest: &[&ColTile]| {
+        let mut p = *at;
+        if tiles[i].key == "rahmen.calendar" {
+            let reserve = if rest.is_empty() { 0.0 } else { measure(ink, &c, rest, p) };
+            p.bottom = (p.bottom - reserve).max(p.y + CAL_MIN).min(at.bottom);
+        } else if tiles[i].tile.is_some() {
+            let h = measure(ink, &c, &[tiles[i]], p);
+            if h > 0.0 && p.y + h - dn.gap > p.bottom {
+                *fits = false;
+                return;
+            }
+        }
+        if let Some(t) = col_tile(pen, ink, &c, tiles[i], p) {
             at.y = t.next;
             *fits &= t.fits;
         }
     };
+    let mut i = 0;
     if let Some(c2) = cols.get(1) {
         // the battery sits under the second column, not the first
         at.bottom = (cols[0].1 + cols[0].3) as f32 - pad;
-        if let Some(k) = keys.next() {
-            draw(pen, k, &mut at, &mut fits);
+        if i < tiles.len() {
+            draw(pen, i, &mut at, &mut fits, &[]);
+            i += 1;
         }
         let (cx, cw, ct, cb) = inner(*c2);
         let second = Place { x: cx, w: cw, y: ct, bottom: cb };
-        if let Some(k) = keys.next() {
-            let before = pen.img.clone();
-            let (mut left, mut left_fits) = (at, fits);
-            draw(pen, k, &mut left, &mut left_fits);
-            if left.y - dn.gap > left.bottom {
+        if i < tiles.len() {
+            let h = measure(ink, &c, &[tiles[i]], at);
+            if at.y + h - dn.gap <= at.bottom {
+                draw(pen, i, &mut at, &mut fits, &[]);
+                at = second;
+            } else {
                 // too long under the first: it heads the second column, the first tile is alone
-                *pen.img = before;
                 fits &= at.y - dn.gap <= at.bottom;
                 at = second;
-                draw(pen, k, &mut at, &mut fits);
-            } else {
-                fits = left_fits;
-                at = second;
+                draw(pen, i, &mut at, &mut fits, &tiles[i + 1..]);
             }
+            i += 1;
         } else {
             at = second;
         }
     }
-    for k in keys {
-        draw(pen, k, &mut at, &mut fits);
+    while i < tiles.len() {
+        draw(pen, i, &mut at, &mut fits, &tiles[i + 1..]);
+        i += 1;
     }
     if let Some(p) = d.weather.battery {
         battery(pen, ink, at.x + at.w - 4.0, at.bottom + 8.0, p);
     }
     fits
+}
+
+/// How much room `tiles` take one below the other from `p` on, the gaps included: drawn on a
+/// picture of one pixel (the pen clips, the sizes are the same).
+fn measure(ink: &Inks, c: &Col, tiles: &[&ColTile], p: Place) -> f32 {
+    let mut scratch = RgbImage::new(1, 1);
+    let mut sp = Pen::new(&mut scratch);
+    let mut at = Place { bottom: f32::MAX, ..p };
+    for e in tiles {
+        if let Some(t) = col_tile(&mut sp, ink, c, e, at) {
+            at.y = t.next;
+        }
+    }
+    at.y - p.y
 }
 
 #[cfg(test)]
@@ -1653,6 +1796,158 @@ mod preview {
 }
 
 #[cfg(test)]
+mod column {
+    use super::*;
+    use crate::tiles::{own, Body, Line as TLine, Tile};
+
+    fn list_tile(key: &str, n: usize) -> Tile {
+        own(key, format!("List {key}"), Body::List { lines: (0..n).map(|i| TLine::Plain(format!("line {i}"))).collect() }, 0)
+    }
+    fn ct(key: &str, keep: bool, tile: Option<Tile>) -> ColTile {
+        ColTile { key: key.into(), keep, tile }
+    }
+    fn picture(d: &DayData) -> Vec<u8> {
+        let disp = Display { mount: "landscape".into(), ..Display::default() };
+        let photo = std::env::temp_dir().join("rahmen-column-test.jpg");
+        if !photo.exists() {
+            image::RgbImage::from_pixel(400, 300, image::Rgb([90, 120, 150])).save(&photo).unwrap();
+        }
+        render(Layout::Quarter, d, &PhotoIn { path: &photo, crop: None, caption: None }, &disp, &Tone::default()).unwrap().png
+    }
+
+    /// Only what the list holds makes the column appear: the calendar taken out, appointments
+    /// alone do not; a delivered tile from outside does.
+    #[test]
+    fn content_is_what_the_list_shows() {
+        let date = NaiveDate::from_ymd_opt(2027, 1, 16).unwrap(); // a Saturday: no lessons
+        let mut d = placeholder(date, false, false);
+        d.tomorrow.as_mut().unwrap().kids.clear();
+        assert!(d.has_content(), "appointments, with the column's own four");
+        d.column = vec![ct("rahmen.weather", true, None), ct("rahmen.timetable", true, None)];
+        assert!(!d.has_content());
+        d.column.push(ct("solar", false, None));
+        assert!(!d.has_content(), "not delivered yet");
+        d.column[2].tile = Some(list_tile("solar", 2));
+        assert!(d.has_content());
+    }
+
+    /// Too much for the column: tiles go from the bottom up, the kept ones stay.
+    #[test]
+    fn tiles_drop_from_the_bottom_kept_ones_stay() {
+        crate::i18n::set_household("en");
+        let date = NaiveDate::from_ymd_opt(2027, 1, 12).unwrap();
+        let base = placeholder(date, true, true);
+        let with = |extra: &[(&str, bool)]| {
+            let mut d = base.clone();
+            d.column = vec![ct("rahmen.weather", true, None), ct("rahmen.calendar", true, None)];
+            d.column.extend(extra.iter().map(|(k, keep)| ct(k, *keep, Some(list_tile(k, 8)))));
+            picture(&d)
+        };
+        let all = with(&[("a", false), ("b", false), ("c", false), ("d", false), ("e", false)]);
+        let fewer: Vec<Vec<u8>> = (0..5).map(|n| with(&[("a", false), ("b", false), ("c", false), ("d", false), ("e", false)][..n])).collect();
+        let k = fewer.iter().position(|p| *p == all).expect("the full list drops some");
+        assert!(k > 0 && k < 5, "{k} tiles stay");
+        // keeping the last one: it stays, tiles above it go instead
+        let kept = with(&[("a", false), ("b", false), ("c", false), ("d", false), ("e", true)]);
+        let above = [("a", false), ("b", false), ("c", false), ("d", false)];
+        let m = (0..4).position(|m| kept == with(&[&above[..m], &[("e", true)]].concat())).expect("e stays, some above go");
+        assert_eq!(m + 1, k, "as many as before");
+    }
+
+    /// The calendar keeps a heading and a line, also under kept tiles that want all the room.
+    #[test]
+    fn the_calendar_does_not_vanish() {
+        crate::i18n::set_household("en");
+        let date = NaiveDate::from_ymd_opt(2027, 1, 12).unwrap();
+        let mut d = placeholder(date, true, true);
+        let big: Vec<ColTile> = (0..4).map(|i| ct(&format!("big{i}"), true, Some(list_tile(&format!("big{i}"), 8)))).collect();
+        d.column = [vec![ct("rahmen.weather", true, None), ct("rahmen.calendar", true, None)], big].concat();
+        let with = picture(&d);
+        d.events.clear();
+        d.spans.clear();
+        if let Some(t) = d.tomorrow.as_mut() {
+            t.events.clear();
+        }
+        assert_ne!(with, picture(&d), "the appointments are drawn");
+    }
+
+    /// The render key follows what a tile shows, not when it was delivered.
+    #[test]
+    fn the_key_follows_what_a_tile_shows() {
+        let key = |t: Tile| serde_json::to_string(&ct("solar", false, Some(t))).unwrap();
+        let mut a = list_tile("solar", 2);
+        let first = key(a.clone());
+        a.updated += 60;
+        a.changed += 60;
+        assert_eq!(key(a.clone()), first, "the same again");
+        a.label = "Solar".into();
+        assert_ne!(key(a), first);
+        assert_ne!(key(list_tile("solar", 3)), first);
+    }
+
+    /// A tile of the household's after the calendar gets its room: the calendar shrinks.
+    #[test]
+    fn the_calendar_leaves_room_below_it() {
+        crate::i18n::set_household("en");
+        let date = NaiveDate::from_ymd_opt(2027, 1, 12).unwrap();
+        let mut d = placeholder(date, true, true);
+        for i in 0..20 {
+            d.events.push(Event { time: format!("{}:00", 8 + i % 12), text: format!("Appointment {i}") });
+        }
+        d.column = vec![ct("rahmen.weather", true, None), ct("rahmen.calendar", true, None), ct("solar", true, Some(list_tile("solar", 3)))];
+        let entries = d.entries();
+        let tiles: Vec<&ColTile> = entries.iter().collect();
+        let mut img = RgbImage::new(2560, 1440);
+        let mut pen = Pen::new(&mut img);
+        let ink = Inks::of(&Tone::default());
+        let fits = DENSE.iter().any(|dn| quarter_at(&mut pen, &ink, &d, &Layout::Quarter.columns(), &tiles, *dn));
+        assert!(fits, "everything fits: the calendar shortened for the tile below it");
+    }
+}
+
+#[cfg(test)]
+mod preview_column {
+    use super::*;
+    use crate::tiles::{own, Body, Cell, Good, Line as TLine, Row, State};
+
+    /// The household's own column with tiles from outside (#68), morning and afternoon, wide
+    /// and upright, into the temp folder: `cargo test --release preview_column -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn preview_column() {
+        crate::i18n::set_household("de");
+        let dir = std::env::temp_dir();
+        let photo = dir.join("rahmen-preview-photo.jpg");
+        image::RgbImage::from_fn(1600, 1200, |x, y| image::Rgb([(x / 7) as u8, (y / 5) as u8, 150])).save(&photo).unwrap();
+        let cell = |v: &str| Cell { state: None, value: v.into() };
+        let row = |t: &str, c: &[&str]| TLine::Row(Row { text: t.into(), cells: c.iter().map(|v| cell(v)).collect(), indent: 0, head: false });
+        let github = own("rahmen.github", "GitHub, 24 h".into(), Body::List { lines: vec![row("", &["Issues", "PRs", "Komm."]), row("rahmen", &["3", "5", "12"]), row("remora", &["", "2", "4"])] }, 0);
+        let solar = own("solar.today", "Solar heute".into(), Body::Number { value: 14.2, unit: "kWh".into(), good: Good::Up, history: vec![9.0, 11.5, 6.2, 13.0, 14.2], state: None }, 0);
+        let backup = own("backup", "Backup".into(), Body::Status { state: State::Ok, text: "heute 03:12, 41 GB".into() }, 0);
+        let date = NaiveDate::from_ymd_opt(2027, 1, 12).unwrap();
+        for afternoon in [false, true] {
+            let mut d = placeholder(date, afternoon, true);
+            d.column = vec![
+                ColTile { key: "rahmen.weather".into(), keep: true, tile: None },
+                ColTile { key: "rahmen.timetable".into(), keep: true, tile: None },
+                ColTile { key: "solar.today".into(), keep: false, tile: Some(solar.clone()) },
+                ColTile { key: "rahmen.calendar".into(), keep: true, tile: None },
+                ColTile { key: "rahmen.github".into(), keep: false, tile: Some(github.clone()) },
+                ColTile { key: "backup".into(), keep: false, tile: Some(backup.clone()) },
+            ];
+            let when = if afternoon { "afternoon" } else { "morning" };
+            for (layout, mount, name) in [(Layout::Quarter, "landscape", "wide"), (Layout::Strip, "portrait_ccw", "upright")] {
+                let disp = Display { mount: mount.into(), ..Display::default() };
+                let r = render(layout, &d, &PhotoIn { path: &photo, crop: None, caption: None }, &disp, &Tone::default()).unwrap();
+                let out = dir.join(format!("rahmen-column-{name}-{when}.jpg"));
+                std::fs::write(&out, r.sim_jpeg).unwrap();
+                println!("{}", out.display());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod golden {
     use super::*;
 
@@ -1686,26 +1981,69 @@ mod golden {
                 k.homework = (0..5).map(|i| format!("Aufgabe {i}")).collect();
             }
         };
+        // the weather tile in full: ski resorts, the second place, two holidays
+        let rich = |d: &mut DayData| {
+            let w = &mut d.weather;
+            w.ski = vec![("Feldberg".into(), "40 cm Berg · 10 cm Tal · Lifte 12/14".into()), ("Belchen".into(), "25 cm Berg · Lifte 3/4".into())];
+            w.away = Some(Away { place: "Sölden".into(), sky: Sky::Snow, temp: -4, line: "Schneefall, 30 cm".into() });
+            let trip = |title: &str| TripView {
+                title: title.into(),
+                when: "noch 9 Tage".into(),
+                weather: Some((Sky::Snow, "Sa 2.1.: -8 bis -2° Schnee".into())),
+                ski: vec![("Sölden".into(), "130 cm Berg · 20 cm Tal".into())],
+                todo: vec!["Skipässe kaufen".into()],
+            };
+            w.trips = vec![trip("Skiurlaub Sölden"), trip("Ostern Gardasee")];
+        };
+        // nobody at school: the timetable says so
+        let no_kids = |d: &mut DayData| {
+            d.kids.clear();
+            if let Some(t) = d.tomorrow.as_mut() {
+                t.kids.clear();
+            }
+            d.next_school = None;
+        };
+        // many children with notes: upright, the timetable moves to the second column
+        let many_kids = |d: &mut DayData| {
+            let more = |kids: &mut Vec<Kid>| {
+                let base = kids.clone();
+                for (i, k) in base.into_iter().enumerate() {
+                    kids.push(Kid { name: format!("{}{}", k.name, i + 2), note: Some((Status::Cancelled, "ab der 3. Stunde frei, Ausflug ins Museum mit der ganzen Klasse".into())), ..k });
+                }
+            };
+            more(&mut d.kids);
+            if let Some(t) = d.tomorrow.as_mut() {
+                more(&mut t.kids);
+            }
+            if let Some(n) = d.next_school.as_mut() {
+                more(&mut n.kids);
+            }
+        };
         for lang in ["en", "de"] {
             crate::i18n::set_household(lang);
             let mut n = 0;
             for day in [date, friday] {
-                for school in [true, false] {
-                    for (afternoon, evening) in [(false, false), (true, false), (true, true)] {
-                        for crowded in [false, true] {
-                            for battery in [false, true] {
-                                let mut d = placeholder(day, afternoon, school).evening(evening);
-                                if crowded {
-                                    crowd(&mut d);
-                                }
-                                if battery {
-                                    d.weather.battery = Some(Battery { pct: 15, days: 2, charging: false });
-                                }
-                                for (layout, disp) in [(Layout::Quarter, &wide), (Layout::Strip, &upright)] {
-                                    let r = render(layout, &d, &PhotoIn { path: &photo, crop: None, caption: None }, disp, &Tone::default()).unwrap();
-                                    std::fs::write(dir.join(format!("{lang}-{n:03}.png")), r.png).unwrap();
-                                    n += 1;
-                                }
+                for (afternoon, evening) in [(false, false), (true, false), (true, true)] {
+                    for variant in 0..5 {
+                        for battery in [false, true] {
+                            if battery && variant > 1 {
+                                continue;
+                            }
+                            let mut d = placeholder(day, afternoon, true).evening(evening);
+                            match variant {
+                                1 => crowd(&mut d),
+                                2 => rich(&mut d),
+                                3 => no_kids(&mut d),
+                                4 => many_kids(&mut d),
+                                _ => {}
+                            }
+                            if battery {
+                                d.weather.battery = Some(Battery { pct: 15, days: 2, charging: false });
+                            }
+                            for (layout, disp) in [(Layout::Quarter, &wide), (Layout::Strip, &upright)] {
+                                let r = render(layout, &d, &PhotoIn { path: &photo, crop: None, caption: None }, disp, &Tone::default()).unwrap();
+                                std::fs::write(dir.join(format!("{lang}-{n:03}.png")), r.png).unwrap();
+                                n += 1;
                             }
                         }
                     }

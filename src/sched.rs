@@ -442,7 +442,12 @@ impl<'a> Sched<'a> {
     /// while nothing is set up (or a fixed layout is being looked at on a weekend).
     pub fn slot_data(&self, slot: &SlotAt, date: NaiveDate, forced: bool) -> info::DayData {
         let afternoon = !slot.first_of_day;
-        sources::day_data(self.db, &self.s, date, afternoon, slot.evening).unwrap_or_else(|| info::placeholder(date, afternoon, forced).evening(slot.evening))
+        let mut d = sources::day_data(self.db, &self.s, date, afternoon, slot.evening).unwrap_or_else(|| info::placeholder(date, afternoon, forced).evening(slot.evening));
+        d.column = sources::column(self.db, &self.s);
+        d.tz = self.tz;
+        d.at = slot.ts;
+        d.stale_from = d.column.iter().filter_map(|c| c.tile.as_ref()).filter(|t| t.stale(slot.ts)).map(|t| (t.key.clone(), t.updated)).collect();
+        d
     }
 
     pub fn render_slot(&self, paths: &Paths, slot: &SlotAt, p: &Photo, layout: info::Layout) -> Result<render::Rendered> {

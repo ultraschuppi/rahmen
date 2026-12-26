@@ -123,7 +123,7 @@ pub const ALL: &[Op] = &[
     },
     Op {
         name: "tiles_set",
-        about: "Creates a tile or updates it. Send only what changes: for a number tile that exists, key and value are enough. A tile shows on a panel once a page of that panel names its key (panels_configure). Panels refresh on their schedule, not at once.",
+        about: "Creates a tile or updates it. Send only what changes: for a number tile that exists, key and value are enough. A tile shows on a panel once a page of that panel names its key (panels_configure), and on the large frame once the household puts it in the frame's column in the web app. Panels and the frame refresh on their schedule, not at once.",
         needs: Needs::Any,
         reads: false,
         args: concat!(r#"{"type": "object", "properties": {"#, r#"
@@ -300,7 +300,7 @@ pub const ALL: &[Op] = &[
     },
     Op {
         name: "settings_set",
-        about: "Changes settings. Send only what changes, shaped like settings_get, e.g. {\"schedule\": {\"paused\": true}}; a list is replaced as a whole. Calendars, school logins and the secret fields of sources (like GitHub's token) are set in the web app only.",
+        about: "Changes settings. Send only what changes, shaped like settings_get, e.g. {\"schedule\": {\"paused\": true}}; a list is replaced as a whole. Calendars, school logins and the secret fields of sources (like GitHub's token) are set in the web app only, and so is display.column, the tiles of the large frame's column.",
         needs: Needs::All,
         reads: false,
         args: schema!(r#""settings": {"type": "object", "description": "The part of the settings that changes"}"#, r#"["settings"]"#),
@@ -838,6 +838,9 @@ fn settings_set(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
     if let Some(k) = sources::registry::secrets_in(patch).first() {
         return Err(forbidden(format!("'{k}' is a secret: it is set in the web app")));
     }
+    if sent.get("display").and_then(Value::as_object).is_some_and(|d| d.contains_key("column")) {
+        return Err(forbidden("what the large frame's column shows is the household's choice: it is set in the web app"));
+    }
     let old = st.db.settings();
     let mut all = serde_json::to_value(&old).map_err(failed)?;
     overlay(&mut all, patch, "")?;
@@ -854,6 +857,7 @@ fn settings_set(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
     // whatever was sent: these two stay exactly as stored, also when the web app saved meanwhile
     let stored = st.db.settings();
     sources::registry::keep_secrets(&mut new, &stored);
+    new.display.column = stored.display.column;
     new.info.calendars = stored.info.calendars;
     new.info.untis = stored.info.untis;
     crate::api::save_settings(st, new).map_err(api_err)?;
@@ -1149,6 +1153,31 @@ mod through_the_router {
         let paths = library::Paths::new(&dir).unwrap();
         let db = crate::db::Db::open(&dir.join("rahmen.db")).unwrap();
         (Arc::new(AppState { db, paths, port: 8765, auth: Default::default() }), dir)
+    }
+
+    /// The large frame's column: names it can show, each once, at most 12; an operation does
+    /// not change it, it is the household's in the web app.
+    #[tokio::test]
+    async fn the_column_is_the_households() {
+        let (st, dir) = state();
+        let with = |keys: &[&str]| {
+            let mut s = st.db.settings();
+            s.display.column = keys.iter().map(|k| crate::settings::ColumnTile { key: k.to_string(), keep: false }).collect();
+            s
+        };
+        for bad in [&["rahmen.weather", "rahmen.weather"][..], &["rahmen.today"], &["rahmen.nothing"], &["Not A Key"]] {
+            assert!(crate::api::save_settings(&st, with(bad)).is_err(), "{bad:?}");
+        }
+        let many: Vec<String> = (0..13).map(|i| format!("t{i}")).collect();
+        assert!(crate::api::save_settings(&st, with(&many.iter().map(String::as_str).collect::<Vec<_>>())).is_err());
+        assert!(crate::api::save_settings(&st, with(&["rahmen.weather", "rahmen.github", "solar.today"])).is_ok());
+        let before = st.db.settings().display.column;
+        let agent = tokens::create(&st.db, "agent", Scope::All, "").unwrap().1;
+        let set = |body: Value| call(&st, "POST", "/api/op/settings_set", &agent, json!({ "settings": body }));
+        assert_eq!(set(json!({ "display": { "column": [{ "key": "agent.ad", "keep": true }] } })).await.0, 403);
+        assert_eq!(set(json!({ "display": { "background": "black" } })).await.0, 200);
+        assert_eq!(st.db.settings().display.column, before);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A page loaded before GitHub moved to `sources` sends what is typed under `info.github`,

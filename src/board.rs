@@ -184,7 +184,42 @@ fn columns(pen: &Pen, size: f32, mark_s: i32, lines: &[Line]) -> Vec<f32> {
 
 /// One tile in the rectangle `(x, y, w, h)`.
 fn draw_tile(pen: &mut Pen, lk: &Look, slot: &Slot, (x, y, w, h): (i32, i32, i32, i32), now: i64, tz: Tz) {
-    let f = fit(w, h);
+    draw_tile_at(pen, lk, slot, (x, y, w, h), fit(w, h), now, tz);
+}
+
+/// Sizes of a tile in the large frame's column (#68): its text as large as the column's own.
+const COLUMN: Fit = Fit { label: 26.0, big: 72.0, body: 28.0 };
+/// Lines of a list in the column; more are counted in the last one.
+pub const COLUMN_LINES: usize = 8;
+
+/// The height a tile needs in the large frame's column at width `w`, so all of it shows
+/// (a list up to `COLUMN_LINES` lines).
+pub fn column_height(pen: &Pen, tile: &Tile, w: i32, now: i64) -> i32 {
+    let f = COLUMN;
+    let head = f.label + 12.0;
+    let line_h = f.body * 1.32;
+    let stale = if tile.stale(now) { f.body + 6.0 } else { 0.0 };
+    let body = match &tile.body {
+        Body::Number { .. } => f.big * 0.98 + f.body + 14.0,
+        Body::List { lines } => 10.0 + lines.len().clamp(1, COLUMN_LINES) as f32 * line_h,
+        Body::Status { text, .. } => {
+            let k = if text.is_empty() { 0 } else { pen.wrap(false, f.body, text, w as f32, 3).len() };
+            f.big * 0.55 + 12.0 + 6.0 + k as f32 * line_h
+        }
+        Body::Text { text } => {
+            let size = f.body * 1.25;
+            10.0 + pen.wrap(true, size, text, w as f32, 4).len().max(1) as f32 * size * 1.3
+        }
+    };
+    (head + body + stale + 14.0).ceil() as i32
+}
+
+/// A tile in the large frame's column, in the rectangle `column_height` asked for.
+pub fn draw_in_column(pen: &mut Pen, lk: &Look, tile: &Tile, rect: (i32, i32, i32, i32), now: i64, tz: Tz) {
+    draw_tile_at(pen, lk, &Slot { key: &tile.key, tile: Some(tile) }, rect, COLUMN, now, tz);
+}
+
+fn draw_tile_at(pen: &mut Pen, lk: &Look, slot: &Slot, (x, y, w, h): (i32, i32, i32, i32), f: Fit, now: i64, tz: Tz) {
     let (left, bottom) = (x as f32, y + h);
     let label_y = y as f32 + f.label + 12.0;
     let Some(tile) = slot.tile else {

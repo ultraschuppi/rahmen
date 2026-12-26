@@ -105,6 +105,17 @@ pub struct Display {
     pub test_pattern: bool,
     /// Information next to the photo: auto | none | band | column | thirds (landscape panels only).
     pub info_layout: String,
+    /// The column's tiles in order (#68); empty: its own four (weather, timetable, homework,
+    /// calendar), all kept.
+    pub column: Vec<ColumnTile>,
+}
+
+/// A tile in the large frame's column: its key, and whether it stays when space runs out.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct ColumnTile {
+    pub key: String,
+    #[serde(default)]
+    pub keep: bool,
 }
 
 impl Default for Display {
@@ -115,6 +126,7 @@ impl Default for Display {
             background: "white".into(),
             test_pattern: false,
             info_layout: "auto".into(),
+            column: vec![],
         }
     }
 }
