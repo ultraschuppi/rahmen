@@ -833,7 +833,8 @@ mod examples {
             let d = crate::info::placeholder(date, false, true);
             let h = crate::info::placeholder(date, true, true);
             let waste = vec![("Restmüll".to_string(), date + chrono::Duration::days(1)), ("Wertstoff".to_string(), date + chrono::Duration::days(6)), ("Papier".to_string(), date + chrono::Duration::days(9))];
-            let fam = crate::tiles::of_the_sources(&d, Some(&h), &waste, 1_798_000_000, crate::i18n::Lang::De);
+            let kids: Vec<crate::sources::KidDay> = d.kids.iter().zip(&h.kids).map(|(k, hk)| crate::sources::KidDay { kid: crate::info::Kid { homework: hk.homework.clone(), ..k.clone() }, date, data: true }).collect();
+            let fam = crate::tiles::of_the_sources(&d.weather.trips, &kids, &waste, date, 1_798_000_000, crate::i18n::Lang::De);
             let pick = |k: &str| fam.iter().find(|t| t.key == k).unwrap();
             let s6 = crate::inks::SPECTRA6.look();
             let tz = chrono_tz::Europe::Berlin;

@@ -16,10 +16,10 @@ else. Under **Settings › Frame › Pages and schedule** you switch it to *Its 
 
 The server brings tiles of its own from the Info tab, each once its source is set up there:
 - `rahmen.weather`, `rahmen.today`, `rahmen.tomorrow`;
-- `rahmen.waste`: the next pickup of every bin;
+- `rahmen.waste`: the next pickup of every bin; from noon on, today's pickup counts as done;
 - `rahmen.trip`: the next holiday with its countdown, weather, snow and due reminders;
-- `rahmen.homework`: what is due next time, per child;
-- `rahmen.timetable.<child>`: one per child, with the child's name in small letters (`rahmen.timetable.mia`). It shows today's note first, then the lessons with cancelled and changed ones marked; on a day without lessons, those of the next school day;
+- `rahmen.homework`: what is due on each child's next school day, at any time of day (the large frame's column shows homework only in the afternoon);
+- `rahmen.timetable.<child>`: one per child, with the child's name in small letters (`rahmen.timetable.mia`; a second child of the same name gets `-2`). It shows the note first, then the lessons by their period numbers, cancelled and changed ones marked. On a day without lessons it shows that child's next school day, and from 18:00 on the next day's;
 - `rahmen.github`. All others you fill yourself under **Info › Tiles**, or let a script or an
 assistant fill them.
 
