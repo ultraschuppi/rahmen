@@ -169,10 +169,7 @@ impl Client {
             let status = resp.status();
             if status.is_redirection() {
                 let to = resp.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or_default();
-                let next = joined(&at, to).ok_or_else(|| {
-                    let from = super::host_of(&at);
-                    anyhow::anyhow!(tr!("{from} sends on to an address that is none", "{from} leitet an eine Adresse weiter, die keine ist"))
-                })?;
+                let next = next_hop(&at, to)?;
                 if super::host_of(&next) != super::host_of(&at) {
                     self.moved.borrow_mut().push((super::host_of(&at).to_string(), super::host_of(&next).to_string()));
                 }
@@ -239,6 +236,17 @@ fn link_host(url: &str) -> Option<String> {
     let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
     let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
     (!host.is_empty() && !host.contains(['@', '\\'])).then(|| host.to_ascii_lowercase())
+}
+
+/// Where a redirect from `at` to `location` leads, if rahmen goes there: an address, and never
+/// from https to plain http (a path the server chose may hold the link's key).
+fn next_hop(at: &str, location: &str) -> Result<String> {
+    let from = super::host_of(at);
+    let next = joined(at, location).ok_or_else(|| anyhow::anyhow!(tr!("{from} sends on to an address that is none", "{from} leitet an eine Adresse weiter, die keine ist")))?;
+    if at.starts_with("https://") && !next.starts_with("https://") {
+        bail!(tr!("{from} sends on to an unencrypted address, which rahmen does not follow", "{from} leitet an eine unverschlüsselte Adresse weiter, der rahmen nicht folgt"));
+    }
+    Ok(next)
 }
 
 /// A redirect's target from where it came from: an address of its own, or a path on the same.
@@ -370,7 +378,10 @@ pub fn unmask(s: &mut Settings, stored: &Settings) {
 fn unmask_one(def: &Def, v: &mut Value, stored: Option<&Value>) {
     for k in secrets(def) {
         let sent = v.get(k).and_then(Value::as_str).unwrap_or_default();
-        if !sent.contains(PASSWORD_MASK) {
+        // only a mask as the web app shows one: the bare mask, or a host and the mask; a real
+        // value that happens to hold the dots is a value
+        let is_mask = sent == PASSWORD_MASK || sent.strip_suffix(PASSWORD_MASK).and_then(|h| h.strip_suffix('/')).is_some_and(|h| !h.is_empty() && !h.contains('/'));
+        if !is_mask {
             continue;
         }
         // the mask sent back as it was shown keeps what is stored; any other mask is nothing
@@ -635,8 +646,13 @@ mod tests {
     /// A one-request HTTP server on 127.0.0.1 that answers with `answer` and tells whether
     /// it was asked.
     fn serve(answer: String) -> (u16, std::sync::mpsc::Receiver<()>) {
+        serve_on("127.0.0.1", answer)
+    }
+
+    /// `serve` on another address.
+    fn serve_on(ip: &str, answer: String) -> (u16, std::sync::mpsc::Receiver<()>) {
         use std::io::{Read, Write};
-        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let l = std::net::TcpListener::bind((ip, 0)).unwrap();
         let port = l.local_addr().unwrap().port();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -689,12 +705,17 @@ mod tests {
         assert_eq!(c.read(&format!("http://cal.example.com:{port}/secret/x.ics")).unwrap(), "BEGIN:VCALENDAR");
         assert_eq!(c.moved(), [(format!("cal.example.com:{port}"), format!("p42-caldav.example.net:{target}"))]);
         // sent on into the home network: refused, and the home server is never asked
-        let (inside, asked) = serve(ok("private"));
+        let (inside, asked) = serve_on("127.0.0.2", ok("private"));
         let (port, _) = serve(redirect("302 Found", &format!("http://127.0.0.2:{inside}/admin")));
         let c = links(&format!("http://cal.example.com:{port}/x.ics"));
         let e = c.read(&format!("http://cal.example.com:{port}/x.ics")).unwrap_err().to_string();
         assert!(e.contains("127.0.0.2"), "{e}");
         assert!(asked.recv_timeout(std::time::Duration::from_millis(300)).is_err());
+        // https never hands on to plain http; on to https, or http to http, is fine
+        assert!(next_hop("https://cal.example.com/x.ics", "http://p1.example.net/x.ics").is_err());
+        assert!(next_hop("https://cal.example.com/x.ics", "//p1.example.net/x.ics").is_ok_and(|u| u.starts_with("https://")));
+        assert!(next_hop("https://cal.example.com/x.ics", "https://p1.example.net/x.ics").is_ok());
+        assert!(next_hop("http://cal.example.com/x.ics", "http://p1.example.net/x.ics").is_ok());
         // a host that is not the source's own is not reached at all
         let c = links("http://cal.example.com/x.ics");
         assert!(c.read("http://other.example.com/x.ics").is_err());
@@ -733,6 +754,10 @@ mod tests {
         let mut forged = json!({ "url": format!("other.example.com/{PASSWORD_MASK}") });
         unmask_one(&LINKS, &mut forged, Some(&stored));
         assert_eq!(forged["url"], "");
+        // a real value with the dots in it is a value, not a mask
+        let mut dotted = json!({ "url": format!("https://a.example/{PASSWORD_MASK}") });
+        unmask_one(&LINKS, &mut dotted, Some(&stored));
+        assert_eq!(dotted["url"], format!("https://a.example/{PASSWORD_MASK}"));
         // the operations never see or set a link
         assert_eq!(secrets(&LINKS).collect::<Vec<_>>(), ["url"]);
         // only http(s) addresses are links, without a user before the host

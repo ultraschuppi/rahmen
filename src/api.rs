@@ -783,13 +783,17 @@ pub(crate) fn save_settings(st: &Shared, mut s: Settings) -> Result<(), ApiError
             // another place or model: the cached forecast is for the old one
             st.db.cache_retain(sources::WEATHER, &[]);
         }
-        // new sources have no cache yet: fetch them now, in the background
-        let st2 = st.clone();
-        std::thread::spawn(move || {
-            let sc = Sched::new(&st2.db);
-            sources::refresh(&st2.db, &sc.s, sc.tz, false);
-            sc.prepare_ahead(&st2.paths);
-        });
+        // new sources have no cache yet: fetch them now, in the background (not in tests: no
+        // network, and nothing that outlives the test's folder)
+        #[cfg(not(test))]
+        {
+            let st2 = st.clone();
+            std::thread::spawn(move || {
+                let sc = Sched::new(&st2.db);
+                sources::refresh(&st2.db, &sc.s, sc.tz, false);
+                sc.prepare_ahead(&st2.paths);
+            });
+        }
     }
     Ok(())
 }
