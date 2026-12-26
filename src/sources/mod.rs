@@ -44,18 +44,6 @@ const UNTIS_REPEAT_H: i64 = 4;
 /// After a failed fetch, try again this much later.
 const RETRY_S: i64 = 15 * 60;
 
-/// Without the guard: only the WebUntis school search still uses it (#68). Like the guarded
-/// agents it ignores a proxy from the environment.
-pub fn agent() -> ureq::Agent {
-    ureq::config::Config::builder()
-        .proxy(None)
-        .timeout_global(Some(std::time::Duration::from_secs(25)))
-        .http_status_as_error(false) // WebUntis sends its JSON errors with a 404
-        .user_agent(concat!("rahmen/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .new_agent()
-}
-
 /// The host of an address, for messages: path and query can hold a secret (calendar links).
 pub fn host_of(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
