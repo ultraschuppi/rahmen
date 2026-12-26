@@ -677,6 +677,7 @@ pub(crate) fn save_settings(st: &Shared, mut s: Settings) -> Result<(), ApiError
     // they only come back for the server they are stored for
     s.info.untis.kids.iter_mut().for_each(sources::untis::tidy);
     s.info.unmask(&known);
+    s.info.take_calendar_links(&known).map_err(|e| bad(&e))?;
     sources::registry::unmask(&mut s, &stored);
     sources::registry::tidy(&mut s).map_err(|e| bad(&e))?;
     // the large frame's column (#68): known shapes of keys, each once, not more than a column holds
@@ -706,14 +707,6 @@ pub(crate) fn save_settings(st: &Shared, mut s: Settings) -> Result<(), ApiError
     s.info.calendars = cals
         .into_iter()
         .filter(|c| !c.url.trim().is_empty())
-        // each link once: the waste search may add one that is stored already
-        .fold(Vec::<crate::settings::Calendar>::new(), |mut v, c| {
-            if !v.iter().any(|o| o.url.trim() == c.url.trim()) {
-                v.push(c);
-            }
-            v
-        })
-        .into_iter()
         .enumerate()
         .map(|(i, mut c)| {
             c.url = c.url.trim().to_string();
@@ -879,15 +872,24 @@ pub async fn info_calendar_test(State(st): State<Shared>, Json(b): Json<UrlBody>
         // the mask stands for the stored link it was shown for, never for another
         let sent = crate::settings::Calendar { url: b.url.clone(), key: b.key.clone(), ..Default::default() };
         let url = match sent.stored_link(&sc.s.info.calendars) {
-            Some(u) if u.is_empty() => return Err(anyhow::anyhow!(tr!("This calendar is no longer stored. Paste its link again.", "Dieser Kalender ist nicht mehr gespeichert. Bitte den Link neu einfügen."))),
+            // a page from before the masks, or one older than the calendars
+            Some(_) if b.key.is_empty() => return Err(anyhow::anyhow!(tr!("Reload the page, then test again.", "Bitte die Seite neu laden, dann noch einmal testen."))),
+            Some(u) if u.is_empty() => {
+                return Err(anyhow::anyhow!(tr!(
+                    "This calendar was changed elsewhere. Reload the page.",
+                    "Dieser Kalender wurde anderswo geändert. Bitte die Seite neu laden."
+                )))
+            }
             Some(u) => u,
-            None => b.url.clone(),
+            None => b.url.trim().to_string(),
         };
-        sources::calendar_test(&url, sc.tz)
+        // a link pasted in full that is stored already: the page cannot see it behind the masks
+        let stored = !b.url.trim().is_empty() && sc.s.info.calendars.iter().any(|c| sources::ical::address(&c.url) == sources::ical::address(&b.url));
+        sources::calendar_test(&url, sc.tz).map(|msg| (msg, stored))
     })
     .await?;
     match r {
-        Ok(msg) => Ok(Json(json!({ "ok": true, "message": msg })).into_response()),
+        Ok((msg, stored)) => Ok(Json(json!({ "ok": true, "message": msg, "stored": stored })).into_response()),
         Err(e) => Ok(Json(json!({ "ok": false, "message": e.to_string() })).into_response()),
     }
 }
@@ -1410,8 +1412,14 @@ pub async fn info_waste_streets(State(st): State<Shared>, Json(b): Json<WasteBod
 
 /// The iCal link for one address, to be added as a calendar.
 pub async fn info_waste_feed(State(st): State<Shared>, Json(b): Json<WasteBody>) -> R {
-    let r = blocking(move || sources::waste::provider(&b.provider).and_then(|p| sources::waste::feed(&st.db, p, &b.town, &b.street, &b.number))).await?;
-    r.map(|url| Json(json!({ "url": url })).into_response()).map_err(|e| bad(&e.to_string()))
+    let r = blocking(move || {
+        let url = sources::waste::provider(&b.provider).and_then(|p| sources::waste::feed(&st.db, p, &b.town, &b.street, &b.number))?;
+        // the page sees stored links as masks only, so the server says whether it has this one
+        let stored = st.db.settings().info.calendars.iter().any(|c| c.url.trim() == url);
+        Ok::<_, anyhow::Error>((url, stored))
+    })
+    .await?;
+    r.map(|(url, stored)| Json(json!({ "url": url, "stored": stored })).into_response()).map_err(|e| bad(&e.to_string()))
 }
 
 #[derive(Deserialize)]
