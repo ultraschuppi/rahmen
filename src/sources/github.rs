@@ -4,9 +4,70 @@
 
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
-use crate::settings::Github;
+use super::registry::{self, Client, Def, Field, Kind};
+use crate::tiles::{self, Body, Cell, Line, Row, Tile};
+
+pub const DEF: Def = Def {
+    id: "github",
+    name: ("GitHub", "GitHub"),
+    intro: (
+        "Counts what went on in your repositories in the last 24 hours: issues, pull requests and comments. Fetched hourly. The result is the tile “GitHub, 24 h” (<code>rahmen.github</code>), which you put on a page of a small panel; the large frame does not show it.",
+        "Zählt, was in den letzten 24 Stunden in deinen Repositorys los war: Issues, Pull Requests und Kommentare. Abruf stündlich. Das Ergebnis ist die Kachel „GitHub, 24 h“ (<code>rahmen.github</code>), die du auf eine Seite eines kleinen Panels legst; der große Rahmen zeigt sie nicht.",
+    ),
+    fields: &[
+        Field {
+            key: "token",
+            label: ("Access token", "Zugriffstoken"),
+            help: (
+                "Create it on GitHub under Settings › Developer settings › Fine-grained tokens: read-only, with “Metadata” for the repositories you want counted. It stays on this server and is only sent to GitHub. Empty the field to switch this off.",
+                "Auf GitHub unter Settings › Developer settings › Fine-grained tokens anlegen: nur lesend, mit „Metadata“ für die Repositorys, die gezählt werden sollen. Er bleibt auf diesem Server und geht nur an GitHub. Feld leeren schaltet das ab.",
+            ),
+            kind: Kind::Secret,
+            placeholder: "github_pat_…",
+        },
+        Field {
+            key: "repos",
+            label: ("Repositories, one per line", "Repositorys, eines pro Zeile"),
+            help: (
+                "Leave empty for all repositories of your own (archived ones excepted). Other people’s projects are named here; then only the ones listed count.",
+                "Leer lassen für alle eigenen Repositorys (außer archivierten). Fremde Projekte trägst du hier ein; dann zählen nur die genannten.",
+            ),
+            kind: Kind::Lines,
+            placeholder: "owner/name",
+        },
+    ],
+    hosts: &["api.github.com"],
+    every: 60 * 60,
+    configured: |m| !registry::text(m, "token").is_empty(),
+    tidy,
+    fetch: |c, m, now| Ok(serde_json::to_value(fetch(c, registry::text(m, "token"), &registry::lines(m, "repos"), now)?)?),
+    summary: |m, l| {
+        let repos = registry::lines(m, "repos");
+        if repos.is_empty() { tr_in!(l, "All your repositories", "Alle eigenen Repositorys") } else { repos.join(", ") }
+    },
+    status: |v, l| {
+        let a: Vec<Activity> = serde_json::from_value(v.clone()).unwrap_or_default();
+        match (a.len(), a.iter().map(Activity::total).sum::<u32>()) {
+            (0, _) => tr_in!(l, "nothing in the last 24 hours", "nichts in den letzten 24 Stunden"),
+            (1, n) => tr_in!(l, "{n} events in 1 repository in the last 24 hours", "{n} Ereignisse in 1 Repository in den letzten 24 Stunden"),
+            (r, n) => tr_in!(l, "{n} events in {r} repositories in the last 24 hours", "{n} Ereignisse in {r} Repositorys in den letzten 24 Stunden"),
+        }
+    },
+    tiles: |_, v, at| serde_json::from_value::<Vec<Activity>>(v.clone()).map(|a| vec![tile(&a, at)]).unwrap_or_default(),
+};
+
+/// Repository names as `owner/name`, each once (GitHub does not tell upper from lower case).
+fn tidy(m: &mut Map<String, Value>) -> Result<(), String> {
+    let mut seen = std::collections::HashSet::new();
+    let repos: Vec<String> = registry::lines(m, "repos").iter().map(|r| tidy_repo(r)).filter(|r| !r.is_empty() && seen.insert(r.to_lowercase())).collect();
+    if let Some(r) = repos.iter().find(|r| !valid_repo(r)) {
+        return Err(tr!("“{r}”: a repository is written owner/name.", "„{r}“: Ein Repository schreibt sich owner/name."));
+    }
+    m.insert("repos".into(), serde_json::json!(repos));
+    Ok(())
+}
 
 const API: &str = "https://api.github.com";
 /// The time the counts look back.
@@ -51,22 +112,9 @@ pub fn tidy_repo(r: &str) -> String {
     r.trim_end_matches('/').trim_end_matches(".git").to_string()
 }
 
-/// One agent for a whole fetch (one connection for all its requests). It follows no redirect:
-/// a renamed repository answers 301, and the request sent on would go without the token.
-fn agent() -> ureq::Agent {
-    ureq::config::Config::builder()
-        .timeout_global(Some(std::time::Duration::from_secs(25)))
-        .http_status_as_error(false)
-        .max_redirects(0)
-        .max_redirects_will_error(false)
-        .user_agent(concat!("rahmen/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .new_agent()
-}
-
-fn get(agent: &ureq::Agent, path: &str, token: &str, what: &str) -> Result<Value> {
-    let mut resp = agent
-        .get(&format!("{API}{path}"))
+fn get(c: &Client, path: &str, token: &str, what: &str) -> Result<Value> {
+    let mut resp = c
+        .get(&format!("{API}{path}"))?
         .header("Authorization", &format!("Bearer {}", token.trim()))
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
@@ -85,8 +133,8 @@ fn get(agent: &ureq::Agent, path: &str, token: &str, what: &str) -> Result<Value
 }
 
 /// The repositories the token's user owns, without archived ones.
-fn own_repos(agent: &ureq::Agent, token: &str) -> Result<Vec<String>> {
-    let v = get(agent, &format!("/user/repos?affiliation=owner&sort=pushed&per_page={MAX_REPOS}"), token, "GitHub")?;
+fn own_repos(c: &Client, token: &str) -> Result<Vec<String>> {
+    let v = get(c, &format!("/user/repos?affiliation=owner&sort=pushed&per_page={MAX_REPOS}"), token, "GitHub")?;
     let list = v.as_array().ok_or_else(|| anyhow!(tr!("unexpected answer from GitHub", "unerwartete Antwort von GitHub")))?;
     Ok(list.iter().filter(|r| r["archived"] != true).filter_map(|r| r["full_name"].as_str()).filter(|n| valid_repo(n)).map(str::to_string).collect())
 }
@@ -111,10 +159,9 @@ fn count(events: &[Value], since: &str, a: &mut Activity) -> bool {
 
 /// The activity since `now - 24 h` of the repositories set up, the busiest first; quiet ones
 /// are left out.
-pub fn fetch(g: &Github, now: i64) -> Result<Vec<Activity>> {
+pub fn fetch(c: &Client, token: &str, repos: &[String], now: i64) -> Result<Vec<Activity>> {
     let since = chrono::DateTime::from_timestamp(now - HOURS * 3600, 0).unwrap_or_default().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-    let agent = agent();
-    let repos = if g.repos.is_empty() { own_repos(&agent, &g.token)? } else { g.repos.clone() };
+    let repos = if repos.is_empty() { own_repos(c, token)? } else { repos.to_vec() };
     let mut out = vec![];
     for repo in repos {
         if !valid_repo(&repo) {
@@ -122,7 +169,7 @@ pub fn fetch(g: &Github, now: i64) -> Result<Vec<Activity>> {
         }
         let mut a = Activity { repo: repo.clone(), ..Default::default() };
         for page in 1..=PAGES {
-            let v = get(&agent, &format!("/repos/{repo}/events?per_page=100&page={page}"), &g.token, &repo)?;
+            let v = get(c, &format!("/repos/{repo}/events?per_page=100&page={page}"), token, &repo)?;
             let events = v.as_array().map(Vec::as_slice).unwrap_or_default();
             if !count(events, &since, &mut a) || events.len() < 100 {
                 break;
@@ -134,6 +181,35 @@ pub fn fetch(g: &Github, now: i64) -> Result<Vec<Activity>> {
     }
     out.sort_by(|a, b| b.total().cmp(&a.total()).then_with(|| a.repo.cmp(&b.repo)));
     Ok(out)
+}
+
+/// How long the GitHub tile counts as fresh: its source is fetched every hour.
+const GITHUB_VALID_MIN: i64 = 180;
+
+/// `rahmen.github`: a line per repository with something going on, its issues, pull requests
+/// and comments of the last 24 hours as columns under a line naming them. Empty when all is quiet.
+pub fn tile(activity: &[Activity], at: i64) -> Tile {
+    let cell = |value: String| Cell { state: None, value };
+    let count = |n: u32| cell(if n > 0 { n.to_string() } else { String::new() });
+    // the owner only where the repositories have more than one
+    let one_owner = activity.windows(2).all(|w| w[0].repo.split('/').next() == w[1].repo.split('/').next());
+    let name = |a: &Activity| if one_owner { a.name().to_string() } else { a.repo.clone() };
+    let mut lines = vec![];
+    if !activity.is_empty() {
+        let heads = [trh!("Issues", "Issues"), trh!("PRs", "PRs"), trh!("Comm.", "Komm.")];
+        lines.push(Line::Row(Row { text: String::new(), cells: heads.into_iter().map(cell).collect(), indent: 0, head: false }));
+    }
+    for a in activity.iter().take(tiles::MAX_LINES - 1) {
+        let mut cells = vec![count(a.issues), count(a.pulls), count(a.comments)];
+        while cells.last().is_some_and(|c| c.value.is_empty()) {
+            cells.pop();
+        }
+        lines.push(Line::Row(Row { text: name(a), cells, indent: 0, head: false }));
+    }
+    let mut tile = tiles::own("rahmen.github", trh!("GitHub, 24 h", "GitHub, 24 h"), Body::List { lines }, at);
+    tile.summary = tiles::short(&activity.iter().take(3).map(|a| format!("{} {}", name(a), a.total())).collect::<Vec<_>>().join(", "), tiles::MAX_SUMMARY);
+    tile.valid_minutes = Some(GITHUB_VALID_MIN);
+    tile
 }
 
 #[cfg(test)]
