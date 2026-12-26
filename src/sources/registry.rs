@@ -33,6 +33,12 @@ pub enum Kind {
     /// Like a password: masked towards the web app, never through the operations, and only
     /// ever sent to the source's `hosts`.
     Secret,
+    /// An address the household entered (a calendar's link): its host is one the source may
+    /// reach (`Hosts::Links`). Kept from the operations like a secret, since only the household
+    /// may aim the server somewhere, and shown to the web app as its host and a mask, since
+    /// such links often carry their own key.
+    #[allow(dead_code)] // no source has one yet
+    Link,
     /// A list of lines.
     Lines,
 }
@@ -42,6 +48,7 @@ impl Kind {
         match self {
             Kind::Text => "text",
             Kind::Secret => "secret",
+            Kind::Link => "link",
             Kind::Lines => "lines",
         }
     }
@@ -62,8 +69,8 @@ pub struct Def {
     /// What it does, for its page in the web app (may hold simple markup).
     pub intro: Text,
     pub fields: &'static [Field],
-    /// The only hosts `Client` lets it reach, over https.
-    pub hosts: &'static [&'static str],
+    /// The only hosts `Client` lets it reach.
+    pub hosts: Hosts,
     /// Seconds between fetches.
     pub every: i64,
     /// Whether it is set up well enough to fetch.
@@ -79,51 +86,187 @@ pub struct Def {
     pub tiles: fn(&Map<String, Value>, &Value, i64) -> Vec<Tile>,
 }
 
+/// Where a source may go.
+pub enum Hosts {
+    /// These, over https, and a redirect only to one of them.
+    Fixed(&'static [&'static str]),
+    /// The hosts of its `Link` fields as they are set at the time of a fetch, over http or
+    /// https; a plain GET may be sent on to another host (calendar services hand over to
+    /// their servers and CDNs), always within the reach of the address as entered.
+    #[allow(dead_code)] // no source has one yet
+    Links,
+}
+
 pub fn find(id: &str) -> Option<&'static Def> {
     ALL.iter().copied().find(|d| d.id == id)
 }
 
 /// How long one fetch of a source may take in all; later requests are refused.
 pub const BUDGET: std::time::Duration = std::time::Duration::from_secs(120);
+/// Redirects `Client::read` follows.
+const HOPS: usize = 4;
+/// The most a response may hold.
+const BODY_MAX: u64 = 32 * 1024 * 1024;
 
-/// The only way a source reaches the network: https to one of its hosts, no redirects (a
-/// request sent on would carry its secrets elsewhere), one connection for a whole fetch, and
-/// no request once its time budget is spent.
+/// The only way a source reaches the network:
+/// - only its hosts (`Hosts`), worked out once when the fetch starts, from the code or from
+///   what the household entered;
+/// - every connection through the guard, with the reach of the address as entered and
+///   checked on what its name resolves to, so a public name never leads into the home
+///   network, also not by a redirect;
+/// - `get` and `post` follow no redirect: whatever they carry (a token, a password) goes to
+///   the address named and nowhere else. `read` is a plain GET that follows a few, each hop
+///   checked again;
+/// - no request once its time budget is spent.
 pub struct Client {
-    hosts: &'static [&'static str],
-    agent: ureq::Agent,
+    hosts: Vec<String>,
+    fixed: bool,
     until: std::time::Instant,
+    /// Where `read` was sent on to another host: (from, to), for the server's log.
+    moved: std::cell::RefCell<Vec<(String, String)>>,
+    #[cfg(test)]
+    test: Option<(super::guard::Lookup, fn(std::net::IpAddr) -> super::guard::Reach)>,
 }
 
 impl Client {
-    pub fn new(def: &Def) -> Client {
-        let agent = ureq::config::Config::builder()
-            .timeout_global(Some(std::time::Duration::from_secs(25)))
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .max_redirects_will_error(false)
-            .user_agent(concat!("rahmen/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .new_agent();
-        Client { hosts: def.hosts, agent, until: std::time::Instant::now() + BUDGET }
+    /// For one fetch of `def` with these settings.
+    pub fn new(def: &Def, m: &Map<String, Value>) -> Client {
+        let (hosts, fixed) = match def.hosts {
+            Hosts::Fixed(h) => (h.iter().map(|x| x.to_string()).collect(), true),
+            Hosts::Links => (def.fields.iter().filter(|f| f.kind == Kind::Link).map(|f| text(m, f.key)).filter(|u| !u.is_empty()).filter_map(link_host).collect(), false),
+        };
+        Client {
+            hosts,
+            fixed,
+            until: std::time::Instant::now() + BUDGET,
+            moved: Default::default(),
+            #[cfg(test)]
+            test: None,
+        }
     }
 
+    /// A request that may carry a secret: to `url` only, no redirect followed.
     pub fn get(&self, url: &str) -> Result<ureq::RequestBuilder<ureq::typestate::WithoutBody>> {
-        if !self.allowed(url) {
-            bail!("{} is not this source's to reach", super::host_of(url));
+        Ok(self.agent(url)?.get(url))
+    }
+
+    /// Like `get`, with a body.
+    #[allow(dead_code)] // no source posts yet
+    pub fn post(&self, url: &str) -> Result<ureq::RequestBuilder<ureq::typestate::WithBody>> {
+        Ok(self.agent(url)?.post(url))
+    }
+
+    /// A plain GET with nothing of ours but the address: follows up to four redirects, each
+    /// judged by the reach of `url` as entered; a source with fixed hosts stays on them.
+    /// Its body as text, so a caller can only hand on what it makes of it.
+    #[allow(dead_code)] // no source reads this way yet
+    pub fn read(&self, url: &str) -> Result<String> {
+        let agent = self.agent(url)?;
+        let mut at = url.to_string();
+        for _ in 0..=HOPS {
+            self.check(&at, url)?;
+            let mut resp = agent.get(&at).call().map_err(|e| anyhow::anyhow!(super::guard::explain(&e)))?;
+            let status = resp.status();
+            if status.is_redirection() {
+                let to = resp.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or_default();
+                let next = next_hop(&at, to)?;
+                if super::host_of(&next) != super::host_of(&at) {
+                    self.moved.borrow_mut().push((super::host_of(&at).to_string(), super::host_of(&next).to_string()));
+                }
+                at = next;
+                continue;
+            }
+            if !status.is_success() {
+                let (status, from) = (status.as_u16(), super::host_of(&at));
+                bail!(tr!("HTTP {status} from {from}", "HTTP {status} von {from}"));
+            }
+            return Ok(resp.body_mut().with_config().limit(BODY_MAX).read_to_string()?);
+        }
+        let from = super::host_of(url);
+        bail!(tr!("too many redirects from {from}", "zu viele Weiterleitungen von {from}"))
+    }
+
+    /// Where `read` was sent on to another host during this fetch.
+    pub fn moved(&self) -> Vec<(String, String)> {
+        self.moved.borrow().clone()
+    }
+
+    /// The agent for a request to `url`: one of the hosts, within the budget, no redirects.
+    fn agent(&self, url: &str) -> Result<ureq::Agent> {
+        self.check(url, url)?;
+        Ok(self.agent_at(super::guard::reach_of(url)))
+    }
+
+    fn agent_at(&self, reach: super::guard::Reach) -> ureq::Agent {
+        #[cfg(test)]
+        if let Some((lookup, class)) = self.test {
+            return super::guard::agent_test(reach, lookup, class);
+        }
+        super::guard::agent_at(reach, 25)
+    }
+
+    /// `at` may be asked for in a fetch that started at `first`: the first address and every
+    /// hop of a source with fixed hosts must be one of them; and the time is not up.
+    fn check(&self, at: &str, first: &str) -> Result<()> {
+        let ok = if at == first || self.fixed { self.allowed(at) } else { link_host(at).is_some() };
+        if !ok {
+            bail!("{} is not this source's to reach", super::host_of(at));
         }
         if std::time::Instant::now() >= self.until {
             let secs = BUDGET.as_secs();
             bail!(tr!("took longer than {secs} s, stopped", "dauerte länger als {secs} s, abgebrochen"));
         }
-        Ok(self.agent.get(url))
+        Ok(())
     }
 
     fn allowed(&self, url: &str) -> bool {
-        let Some(rest) = url.strip_prefix("https://") else { return false };
-        let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
-        self.hosts.contains(&host)
+        let host = if self.fixed {
+            let Some(rest) = url.strip_prefix("https://") else { return false };
+            Some(rest.split(['/', '?', '#']).next().unwrap_or_default().to_string())
+        } else {
+            link_host(url)
+        };
+        host.is_some_and(|h| self.hosts.contains(&h))
     }
+}
+
+/// The host (with its port, if any) of an http or https address, as `Client` compares them;
+/// None for anything else, or with a user name before the host.
+fn link_host(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))?;
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    (!host.is_empty() && !host.contains(['@', '\\'])).then(|| host.to_ascii_lowercase())
+}
+
+/// Where a redirect from `at` to `location` leads, if rahmen goes there: an address, and never
+/// from https to plain http (a path the server chose may hold the link's key).
+fn next_hop(at: &str, location: &str) -> Result<String> {
+    let from = super::host_of(at);
+    let next = joined(at, location).ok_or_else(|| anyhow::anyhow!(tr!("{from} sends on to an address that is none", "{from} leitet an eine Adresse weiter, die keine ist")))?;
+    if at.starts_with("https://") && !next.starts_with("https://") {
+        bail!(tr!("{from} sends on to an unencrypted address, which rahmen does not follow", "{from} leitet an eine unverschlüsselte Adresse weiter, der rahmen nicht folgt"));
+    }
+    Ok(next)
+}
+
+/// A redirect's target from where it came from: an address of its own, or a path on the same.
+fn joined(at: &str, to: &str) -> Option<String> {
+    if to.starts_with("http://") || to.starts_with("https://") {
+        return link_host(to).map(|_| to.to_string());
+    }
+    let scheme_end = at.find("://")? + 3;
+    let origin_end = at[scheme_end..].find(['/', '?', '#']).map_or(at.len(), |i| scheme_end + i);
+    if let Some(rest) = to.strip_prefix("//") {
+        let next = format!("{}{rest}", &at[..scheme_end]);
+        return link_host(&next).map(|_| next);
+    }
+    if to.starts_with('/') {
+        return Some(format!("{}{to}", &at[..origin_end]));
+    }
+    // relative to the current path
+    let path_end = at[..at.find(['?', '#']).unwrap_or(at.len())].rfind('/').filter(|i| *i >= origin_end).map_or(at.len(), |i| i + 1);
+    let base = if path_end == at.len() && !at[origin_end..].contains('/') { format!("{}/", &at[..origin_end]) } else { at[..path_end].to_string() };
+    Some(format!("{base}{to}"))
 }
 
 /// A source's settings, always an object (empty when never set up).
@@ -150,7 +293,7 @@ fn shaped(def: &Def, v: &Value) -> Map<String, Value> {
     for f in def.fields {
         let got = v.get(f.key);
         let value = match f.kind {
-            Kind::Text | Kind::Secret => json!(got.and_then(Value::as_str).unwrap_or_default().trim()),
+            Kind::Text | Kind::Secret | Kind::Link => json!(got.and_then(Value::as_str).unwrap_or_default().trim()),
             Kind::Lines => {
                 let items: Vec<&str> = match got {
                     Some(Value::Array(a)) => a.iter().filter_map(Value::as_str).collect(),
@@ -171,14 +314,28 @@ pub fn tidy(s: &mut Settings) -> Result<(), String> {
     for (id, v) in s.sources.iter_mut() {
         let Some(def) = find(id) else { continue };
         let mut m = shaped(def, v);
+        for f in def.fields.iter().filter(|f| f.kind == Kind::Link) {
+            let u = text(&m, f.key);
+            if !u.is_empty() && link_host(u).is_none() {
+                let label = pick(f.label, crate::i18n::lang());
+                return Err(tr!("{label}: an address starting with https:// or http://", "{label}: eine Adresse, die mit https:// oder http:// beginnt"));
+            }
+        }
         (def.tidy)(&mut m)?;
         *v = Value::Object(m);
     }
     Ok(())
 }
 
+/// Fields the operations never see or set: secrets, and links (only the household aims the
+/// server somewhere).
 fn secrets(def: &Def) -> impl Iterator<Item = &'static str> {
-    def.fields.iter().filter(|f| f.kind == Kind::Secret).map(|f| f.key)
+    def.fields.iter().filter(|f| matches!(f.kind, Kind::Secret | Kind::Link)).map(|f| f.key)
+}
+
+/// How the web app sees a stored link: its host and the mask ("calendar.google.com/••••").
+pub fn link_mask(url: &str) -> String {
+    format!("{}/{PASSWORD_MASK}", super::host_of(url))
 }
 
 /// For the web app: every secret that is set replaced by the mask; sources this server does
@@ -186,11 +343,18 @@ fn secrets(def: &Def) -> impl Iterator<Item = &'static str> {
 pub fn mask(s: &mut Settings) {
     s.sources.retain(|id, _| find(id).is_some());
     for (id, v) in s.sources.iter_mut() {
-        let Some(def) = find(id) else { continue };
-        for k in secrets(def) {
-            if v.get(k).and_then(Value::as_str).is_some_and(|x| !x.is_empty()) {
-                v[k] = json!(PASSWORD_MASK);
-            }
+        if let Some(def) = find(id) {
+            mask_one(def, v);
+        }
+    }
+}
+
+fn mask_one(def: &Def, v: &mut Value) {
+    for f in def.fields.iter().filter(|f| matches!(f.kind, Kind::Secret | Kind::Link)) {
+        match v.get(f.key).and_then(Value::as_str) {
+            Some(x) if !x.is_empty() && f.kind == Kind::Link => v[f.key] = json!(link_mask(x)),
+            Some(x) if !x.is_empty() => v[f.key] = json!(PASSWORD_MASK),
+            _ => {}
         }
     }
 }
@@ -205,12 +369,25 @@ pub fn unmask(s: &mut Settings, stored: &Settings) {
         }
     }
     for (id, v) in s.sources.iter_mut() {
-        let Some(def) = find(id) else { continue };
-        for k in secrets(def) {
-            if v.get(k).and_then(Value::as_str) == Some(PASSWORD_MASK) {
-                v[k] = stored.sources.get(id).and_then(|o| o.get(k)).cloned().unwrap_or(json!(""));
-            }
+        if let Some(def) = find(id) {
+            unmask_one(def, v, stored.sources.get(id));
         }
+    }
+}
+
+fn unmask_one(def: &Def, v: &mut Value, stored: Option<&Value>) {
+    for k in secrets(def) {
+        let sent = v.get(k).and_then(Value::as_str).unwrap_or_default();
+        // only a mask as the web app shows one: the bare mask, or a host and the mask; a real
+        // value that happens to hold the dots is a value
+        let is_mask = sent == PASSWORD_MASK || sent.strip_suffix(PASSWORD_MASK).and_then(|h| h.strip_suffix('/')).is_some_and(|h| !h.is_empty() && !h.contains('/'));
+        if !is_mask {
+            continue;
+        }
+        // the mask sent back as it was shown keeps what is stored; any other mask is nothing
+        let old = stored.and_then(|o| o.get(k)).and_then(Value::as_str).unwrap_or_default();
+        let shown = if def.fields.iter().any(|f| f.key == k && f.kind == Kind::Link) && !old.is_empty() { link_mask(old) } else { PASSWORD_MASK.to_string() };
+        v[k] = json!(if sent == shown { old } else { "" });
     }
 }
 
@@ -282,7 +459,11 @@ pub fn refresh(db: &Db, s: &Settings, force: bool) {
         db.cache_retain(def.id, &keep);
         let Some(k) = keep.first() else { continue };
         if super::stale(db, def.id, k, def.every, force) {
-            let got = (def.fetch)(&Client::new(def), &m, now()).and_then(|v| Ok(serde_json::to_string(&v)?));
+            let client = Client::new(def, &m);
+            let got = (def.fetch)(&client, &m, now()).and_then(|v| Ok(serde_json::to_string(&v)?));
+            for (from, to) in client.moved() {
+                tracing::info!("{}: {from} sends on to {to}", def.id);
+            }
             super::note(db, def.id, k, pick(def.name, crate::i18n::household()), got);
         }
     }
@@ -416,7 +597,7 @@ mod tests {
 
     #[test]
     fn a_client_reaches_its_hosts_alone() {
-        let c = Client::new(&super::super::github::DEF);
+        let c = Client::new(&super::super::github::DEF, &Map::new());
         assert!(c.allowed("https://api.github.com/repos/a/b/events"));
         for bad in [
             "http://api.github.com/x",
@@ -434,7 +615,167 @@ mod tests {
         }
         assert!(c.get("https://evil.example/").is_err());
         // once the budget is spent, nothing more
-        let spent = Client { until: std::time::Instant::now(), ..Client::new(&super::super::github::DEF) };
+        let spent = Client { until: std::time::Instant::now(), ..Client::new(&super::super::github::DEF, &Map::new()) };
         assert!(spent.get("https://api.github.com/x").is_err());
+        // a fixed source's redirect stays on its hosts
+        assert!(c.check("https://api.github.com/other", "https://api.github.com/x").is_ok());
+        assert!(c.check("https://evil.example/x", "https://api.github.com/x").is_err());
+    }
+
+    /// A source of links, as calendars will be.
+    static LINKS: Def = Def {
+        id: "links",
+        name: ("Links", "Links"),
+        intro: ("", ""),
+        fields: &[Field { key: "url", label: ("Link", "Link"), help: ("", ""), kind: Kind::Link, placeholder: "" }],
+        hosts: Hosts::Links,
+        every: 60,
+        configured: |_| true,
+        tidy: |_| Ok(()),
+        fetch: |_, _, _| Ok(Value::Null),
+        summary: |_, _| String::new(),
+        status: |_, _| String::new(),
+        tiles: |_, _, _| vec![],
+    };
+
+    fn links(url: &str) -> Client {
+        let m = json!({ "url": url }).as_object().unwrap().clone();
+        Client { test: Some((to_loopback, test_class)), ..Client::new(&LINKS, &m) }
+    }
+
+    /// A one-request HTTP server on 127.0.0.1 that answers with `answer` and tells whether
+    /// it was asked.
+    fn serve(answer: String) -> (u16, std::sync::mpsc::Receiver<()>) {
+        serve_on("127.0.0.1", answer)
+    }
+
+    /// `serve` on another address.
+    fn serve_on(ip: &str, answer: String) -> (u16, std::sync::mpsc::Receiver<()>) {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind((ip, 0)).unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = l.accept() {
+                // the whole request, its body too, so the answer is not cut off by a reset
+                let mut got = Vec::new();
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = s.read(&mut buf) {
+                    got.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&got).to_ascii_lowercase();
+                    let Some(end) = text.find("\r\n\r\n") else { if n == 0 { break } else { continue } };
+                    let len = text.lines().find_map(|l| l.strip_prefix("content-length:")).and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(0);
+                    if n == 0 || got.len() >= end + 4 + len {
+                        break;
+                    }
+                }
+                let _ = tx.send(());
+                let _ = s.write_all(answer.as_bytes());
+            }
+        });
+        (port, rx)
+    }
+
+    fn redirect(status: &str, to: &str) -> String {
+        format!("HTTP/1.1 {status}\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    }
+
+    fn ok(body: &str) -> String {
+        format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
+    }
+
+    /// Every name is 127.0.0.1 (public in these tests), as a rebinding name would be.
+    fn to_loopback(at: &str) -> std::io::Result<Vec<std::net::SocketAddr>> {
+        let port = at.rsplit_once(':').and_then(|(_, p)| p.parse().ok()).unwrap_or(80);
+        Ok(vec![std::net::SocketAddr::new([127, 0, 0, 1].into(), port)])
+    }
+
+    /// 127.0.0.1 counts as public here, 127.0.0.2 as the home network.
+    fn test_class(a: std::net::IpAddr) -> super::super::guard::Reach {
+        use super::super::guard::{class, Reach};
+        if a == std::net::IpAddr::from([127, 0, 0, 1]) { Reach::Public } else { class(a).max(Reach::Home) }
+    }
+
+    #[test]
+    fn a_link_is_followed_across_hosts_but_never_home() {
+        // sent on to another public host: followed, and noted for the log
+        let (target, _) = serve(ok("BEGIN:VCALENDAR"));
+        let (port, _) = serve(redirect("302 Found", &format!("http://p42-caldav.example.net:{target}/x.ics")));
+        let c = links(&format!("http://cal.example.com:{port}/secret/x.ics"));
+        assert_eq!(c.read(&format!("http://cal.example.com:{port}/secret/x.ics")).unwrap(), "BEGIN:VCALENDAR");
+        assert_eq!(c.moved(), [(format!("cal.example.com:{port}"), format!("p42-caldav.example.net:{target}"))]);
+        // sent on into the home network: refused, and the home server is never asked
+        let (inside, asked) = serve_on("127.0.0.2", ok("private"));
+        let (port, _) = serve(redirect("302 Found", &format!("http://127.0.0.2:{inside}/admin")));
+        let c = links(&format!("http://cal.example.com:{port}/x.ics"));
+        let e = c.read(&format!("http://cal.example.com:{port}/x.ics")).unwrap_err().to_string();
+        assert!(e.contains("127.0.0.2"), "{e}");
+        assert!(asked.recv_timeout(std::time::Duration::from_millis(300)).is_err());
+        // https never hands on to plain http; on to https, or http to http, is fine
+        assert!(next_hop("https://cal.example.com/x.ics", "http://p1.example.net/x.ics").is_err());
+        assert!(next_hop("https://cal.example.com/x.ics", "//p1.example.net/x.ics").is_ok_and(|u| u.starts_with("https://")));
+        assert!(next_hop("https://cal.example.com/x.ics", "https://p1.example.net/x.ics").is_ok());
+        assert!(next_hop("http://cal.example.com/x.ics", "http://p1.example.net/x.ics").is_ok());
+        // a host that is not the source's own is not reached at all
+        let c = links("http://cal.example.com/x.ics");
+        assert!(c.read("http://other.example.com/x.ics").is_err());
+        // nor anything but http(s), nor with a user before the host
+        assert!(c.read("file:///etc/passwd").is_err());
+        assert!(links("http://user@cal.example.com/x.ics").read("http://user@cal.example.com/x.ics").is_err());
+    }
+
+    #[test]
+    fn a_request_with_a_secret_follows_no_redirect() {
+        let (target, asked) = serve(ok("thanks"));
+        let (port, _) = serve(redirect("307 Temporary Redirect", &format!("http://elsewhere.example.com:{target}/")));
+        let url = format!("http://cal.example.com:{port}/login");
+        let c = links(&url);
+        let resp = c.post(&url).unwrap().send("password=sesame").unwrap();
+        assert_eq!(resp.status().as_u16(), 307);
+        let (port, _) = serve(redirect("302 Found", &format!("http://elsewhere.example.com:{target}/")));
+        let url = format!("http://cal.example.com:{port}/api");
+        let resp = links(&url).get(&url).unwrap().header("Authorization", "Bearer sesame").call().unwrap();
+        assert_eq!(resp.status().as_u16(), 302);
+        assert!(asked.recv_timeout(std::time::Duration::from_millis(300)).is_err(), "nothing went on");
+    }
+
+    #[test]
+    fn links_are_masked_kept_and_never_the_agents() {
+        let stored = json!({ "url": "https://calendar.example.com/ical/abc/private-key/basic.ics" });
+        let mut shown = stored.clone();
+        mask_one(&LINKS, &mut shown);
+        assert_eq!(shown["url"], format!("calendar.example.com/{PASSWORD_MASK}"));
+        // sent back as shown: the stored link stays; a new one replaces it; another mask is nothing
+        unmask_one(&LINKS, &mut shown, Some(&stored));
+        assert_eq!(shown, stored);
+        let mut new = json!({ "url": "https://other.example.com/x.ics" });
+        unmask_one(&LINKS, &mut new, Some(&stored));
+        assert_eq!(new["url"], "https://other.example.com/x.ics");
+        let mut forged = json!({ "url": format!("other.example.com/{PASSWORD_MASK}") });
+        unmask_one(&LINKS, &mut forged, Some(&stored));
+        assert_eq!(forged["url"], "");
+        // a real value with the dots in it is a value, not a mask
+        let mut dotted = json!({ "url": format!("https://a.example/{PASSWORD_MASK}") });
+        unmask_one(&LINKS, &mut dotted, Some(&stored));
+        assert_eq!(dotted["url"], format!("https://a.example/{PASSWORD_MASK}"));
+        // the operations never see or set a link
+        assert_eq!(secrets(&LINKS).collect::<Vec<_>>(), ["url"]);
+        // only http(s) addresses are links, without a user before the host
+        assert_eq!(link_host("https://Cal.Example.com:8443/x?y"), Some("cal.example.com:8443".into()));
+        for bad in ["ftp://a/b", "https://u@a/b", "https://", "a.example/x", "https://a\\@b/"] {
+            assert!(link_host(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn redirect_targets_are_read_like_a_browser() {
+        let at = "https://a.example/cal/x.ics?k=1";
+        assert_eq!(joined(at, "https://b.example/y").as_deref(), Some("https://b.example/y"));
+        assert_eq!(joined(at, "//c.example/z").as_deref(), Some("https://c.example/z"));
+        assert_eq!(joined(at, "/top").as_deref(), Some("https://a.example/top"));
+        assert_eq!(joined(at, "next.ics").as_deref(), Some("https://a.example/cal/next.ics"));
+        assert_eq!(joined("https://a.example", "x").as_deref(), Some("https://a.example/x"));
+        assert!(joined(at, "file:///etc/passwd").is_some_and(|u| link_host(&u).is_some_and(|h| h == "a.example")));
+        assert!(joined(at, "//u@evil.example/").is_none());
     }
 }

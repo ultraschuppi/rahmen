@@ -6,7 +6,7 @@ use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::registry::{self, Client, Def, Field, Kind};
+use super::registry::{self, Client, Def, Field, Hosts, Kind};
 use crate::tiles::{self, Body, Cell, Line, Row, Tile};
 
 pub const DEF: Def = Def {
@@ -38,7 +38,7 @@ pub const DEF: Def = Def {
             placeholder: "owner/name",
         },
     ],
-    hosts: &["api.github.com"],
+    hosts: Hosts::Fixed(&["api.github.com"]),
     every: 60 * 60,
     configured: |m| !registry::text(m, "token").is_empty(),
     tidy,
