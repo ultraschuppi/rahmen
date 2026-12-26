@@ -305,16 +305,37 @@ pub struct DayData {
     /// For the age of a tile from outside ("from 14:05").
     #[serde(skip)]
     pub tz: chrono_tz::Tz,
+    /// The picture's time (its slot), for whether a tile from outside counts as old; that
+    /// goes into the render key as `stale_from`.
+    #[serde(skip)]
+    pub at: i64,
+    /// Tiles from outside that are old at `at`, with the time of their last delivery.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub stale_from: Vec<(String, i64)>,
 }
 
 /// A tile of the column: one of the column's own (`rahmen.weather` …), or any other tile with
 /// what it holds right now (None: nothing delivered yet, it is left out).
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug)]
 pub struct ColTile {
     pub key: String,
     /// Never dropped when space runs out.
     pub keep: bool,
     pub tile: Option<crate::tiles::Tile>,
+}
+
+/// For the render key: what the tile shows at the picture's time, not when it was last
+/// delivered, so an identical delivery keeps the prepared picture and a tile turning old
+/// makes a new one (with its "from …").
+impl Serialize for ColTile {
+    fn serialize<S: serde::Serializer>(&self, se: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut st = se.serialize_struct("ColTile", 3)?;
+        st.serialize_field("key", &self.key)?;
+        st.serialize_field("keep", &self.keep)?;
+        st.serialize_field("shows", &self.tile.as_ref().map(|t| (&t.label, &t.body, &t.summary)))?;
+        st.end()
+    }
 }
 
 impl ColTile {
@@ -506,6 +527,8 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
             next_school: None,
             column: vec![],
             tz: chrono_tz::UTC,
+            at: 0,
+            stale_from: vec![],
         })
     };
     let d = |n: i64| date + chrono::Duration::days(n);
@@ -514,7 +537,7 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
         Span { who: "Ben".into(), text: trh!("School trip Lake Constance", "Klassenfahrt Bodensee"), from: d(3), to: d(5) },
     ];
     let next_school = tomorrow.kids.iter().any(|k| !k.lessons.is_empty()).then(|| tomorrow.clone());
-    DayData { date, weather, kids, events, afternoon, evening: false, spans, next_school, tomorrow: Some(tomorrow), column: vec![], tz: chrono_tz::UTC }
+    DayData { date, weather, kids, events, afternoon, evening: false, spans, next_school, tomorrow: Some(tomorrow), column: vec![], tz: chrono_tz::UTC, at: 0, stale_from: vec![] }
 }
 
 // -- drawing primitives ----------------------------------------------------------------
@@ -1229,6 +1252,9 @@ fn cal_min_h(n: usize, flagged: usize) -> f32 {
     TILE_FRAME + n.max(1) as f32 * LINE_H + if n > 1 { n as f32 * HEAD_H } else { flagged.min(1) as f32 * HEAD_H }
 }
 
+/// The least a listed calendar gets, also when tiles below it want the room: a heading and a line.
+const CAL_MIN: f32 = TILE_FRAME + LINE_H + HEAD_H;
+
 /// Which section of the calendar tile.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Sec {
@@ -1466,7 +1492,7 @@ fn outside_tile(pen: &mut Pen, ink: &Inks, c: &Col, t: &crate::tiles::Tile, p: P
         bad_fill: crate::inks::Fill::Solid,
         busy_fill: crate::inks::Fill::Solid,
     };
-    let now = crate::db::now();
+    let now = c.d.at;
     let iw = p.w - 48.0;
     let inner = crate::board::column_height(pen, t, iw as i32, now);
     let h = inner as f32 + 24.0;
@@ -1611,11 +1637,20 @@ fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, u3
     let (x, w, top, bottom) = inner(cols[0]);
     let mut at = Place { x, w, y: top, bottom };
     let mut fits = true;
-    // the calendar takes what is left, minus what the tiles after it in its column need
+    // the calendar takes what is left, minus what the tiles after it in its column need, but
+    // keeps a heading and a line; the column's own tiles fit themselves into the room, one from
+    // outside is drawn only where it fits whole
     let draw = |pen: &mut Pen, i: usize, at: &mut Place, fits: &mut bool, rest: &[&ColTile]| {
         let mut p = *at;
-        if tiles[i].key == "rahmen.calendar" && !rest.is_empty() {
-            p.bottom -= measure(pen, ink, &c, rest, p);
+        if tiles[i].key == "rahmen.calendar" {
+            let reserve = if rest.is_empty() { 0.0 } else { measure(ink, &c, rest, p) };
+            p.bottom = (p.bottom - reserve).max(p.y + CAL_MIN).min(at.bottom);
+        } else if tiles[i].tile.is_some() {
+            let h = measure(ink, &c, &[tiles[i]], p);
+            if h > 0.0 && p.y + h - dn.gap > p.bottom {
+                *fits = false;
+                return;
+            }
         }
         if let Some(t) = col_tile(pen, ink, &c, tiles[i], p) {
             at.y = t.next;
@@ -1633,18 +1668,15 @@ fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, u3
         let (cx, cw, ct, cb) = inner(*c2);
         let second = Place { x: cx, w: cw, y: ct, bottom: cb };
         if i < tiles.len() {
-            let before = pen.img.clone();
-            let (mut left, mut left_fits) = (at, fits);
-            draw(pen, i, &mut left, &mut left_fits, &[]);
-            if left.y - dn.gap > left.bottom {
+            let h = measure(ink, &c, &[tiles[i]], at);
+            if at.y + h - dn.gap <= at.bottom {
+                draw(pen, i, &mut at, &mut fits, &[]);
+                at = second;
+            } else {
                 // too long under the first: it heads the second column, the first tile is alone
-                *pen.img = before;
                 fits &= at.y - dn.gap <= at.bottom;
                 at = second;
                 draw(pen, i, &mut at, &mut fits, &tiles[i + 1..]);
-            } else {
-                fits = left_fits;
-                at = second;
             }
             i += 1;
         } else {
@@ -1662,9 +1694,9 @@ fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, u3
 }
 
 /// How much room `tiles` take one below the other from `p` on, the gaps included: drawn on a
-/// copy of the picture, which is then thrown away.
-fn measure(pen: &mut Pen, ink: &Inks, c: &Col, tiles: &[&ColTile], p: Place) -> f32 {
-    let mut scratch = pen.img.clone();
+/// picture of one pixel (the pen clips, the sizes are the same).
+fn measure(ink: &Inks, c: &Col, tiles: &[&ColTile], p: Place) -> f32 {
+    let mut scratch = RgbImage::new(1, 1);
     let mut sp = Pen::new(&mut scratch);
     let mut at = Place { bottom: f32::MAX, ..p };
     for e in tiles {
@@ -1820,6 +1852,37 @@ mod column {
         let above = [("a", false), ("b", false), ("c", false), ("d", false)];
         let m = (0..4).position(|m| kept == with(&[&above[..m], &[("e", true)]].concat())).expect("e stays, some above go");
         assert_eq!(m + 1, k, "as many as before");
+    }
+
+    /// The calendar keeps a heading and a line, also under kept tiles that want all the room.
+    #[test]
+    fn the_calendar_does_not_vanish() {
+        crate::i18n::set_household("en");
+        let date = NaiveDate::from_ymd_opt(2027, 1, 12).unwrap();
+        let mut d = placeholder(date, true, true);
+        let big: Vec<ColTile> = (0..4).map(|i| ct(&format!("big{i}"), true, Some(list_tile(&format!("big{i}"), 8)))).collect();
+        d.column = [vec![ct("rahmen.weather", true, None), ct("rahmen.calendar", true, None)], big].concat();
+        let with = picture(&d);
+        d.events.clear();
+        d.spans.clear();
+        if let Some(t) = d.tomorrow.as_mut() {
+            t.events.clear();
+        }
+        assert_ne!(with, picture(&d), "the appointments are drawn");
+    }
+
+    /// The render key follows what a tile shows, not when it was delivered.
+    #[test]
+    fn the_key_follows_what_a_tile_shows() {
+        let key = |t: Tile| serde_json::to_string(&ct("solar", false, Some(t))).unwrap();
+        let mut a = list_tile("solar", 2);
+        let first = key(a.clone());
+        a.updated += 60;
+        a.changed += 60;
+        assert_eq!(key(a.clone()), first, "the same again");
+        a.label = "Solar".into();
+        assert_ne!(key(a), first);
+        assert_ne!(key(list_tile("solar", 3)), first);
     }
 
     /// A tile of the household's after the calendar gets its room: the calendar shrinks.

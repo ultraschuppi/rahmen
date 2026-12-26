@@ -18,6 +18,8 @@ The server brings tiles of its own from the Info tab (`rahmen.weather`, `rahmen.
 `rahmen.tomorrow`, and `rahmen.github` once GitHub is set up there). All others you fill yourself under **Info › Tiles**, or let a script or an
 assistant fill them.
 
+The same tiles can stand in the large frame's column: you list them under **Info › Column next to the picture** (see [Information beside the picture](information.md)). A key you list before anyone has delivered it stays empty until then. The first token with scope `tiles` whose prefix allows that key may create it, and the tile then belongs to that token.
+
 ## On mains power
 
 A switch on the same page, for panels with rahmen's firmware: the panel looks every minute and

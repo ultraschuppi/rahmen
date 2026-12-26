@@ -655,6 +655,17 @@ pub async fn settings_put(State(st): State<Shared>, Json(s): Json<Settings>) -> 
 /// Tiles the large frame's column may list; more would not fit anyway.
 const MAX_COLUMN: usize = 12;
 
+/// A key the column can show: its own four, a source's tile (`rahmen.github`), or a tile
+/// someone may still deliver; never another of the server's own (`rahmen.today` is the
+/// calendar's business).
+fn column_key(k: &str) -> bool {
+    match k.strip_prefix(crate::tiles::BUILT_IN) {
+        _ if crate::info::ColTile::own(k) => true,
+        Some(rest) => sources::registry::ALL.iter().any(|d| rest == d.id || rest.starts_with(&format!("{}.", d.id))),
+        None => crate::tiles::valid_key(k),
+    }
+}
+
 /// Checks and stores the settings and starts what follows from the change. Runs on a blocking
 /// thread: names of schools and calendars may need the network.
 pub(crate) fn save_settings(st: &Shared, mut s: Settings) -> Result<(), ApiError> {
@@ -672,9 +683,9 @@ pub(crate) fn save_settings(st: &Shared, mut s: Settings) -> Result<(), ApiError
     let col = &mut s.display.column;
     col.iter_mut().for_each(|c| c.key = c.key.trim().to_string());
     let mut seen = std::collections::HashSet::new();
-    if let Some(c) = col.iter().find(|c| !crate::tiles::valid_key(&c.key) || !seen.insert(c.key.clone())) {
+    if let Some(c) = col.iter().find(|c| !column_key(&c.key) || !seen.insert(c.key.clone())) {
         let k = &c.key;
-        return Err(bad(&tr!("Column: “{k}” is not a tile name, or there twice.", "Spalte: „{k}“ ist kein Kachelname oder doppelt.")));
+        return Err(bad(&tr!("Column: “{k}” is not a tile that can show there, or there twice.", "Spalte: „{k}“ ist keine Kachel, die dort stehen kann, oder doppelt.")));
     }
     if col.len() > MAX_COLUMN {
         return Err(bad(&tr!("Column: at most {MAX_COLUMN} tiles.", "Spalte: höchstens {MAX_COLUMN} Kacheln.")));

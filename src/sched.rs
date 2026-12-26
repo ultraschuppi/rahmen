@@ -445,6 +445,8 @@ impl<'a> Sched<'a> {
         let mut d = sources::day_data(self.db, &self.s, date, afternoon, slot.evening).unwrap_or_else(|| info::placeholder(date, afternoon, forced).evening(slot.evening));
         d.column = sources::column(self.db, &self.s);
         d.tz = self.tz;
+        d.at = slot.ts;
+        d.stale_from = d.column.iter().filter_map(|c| c.tile.as_ref()).filter(|t| t.stale(slot.ts)).map(|t| (t.key.clone(), t.updated)).collect();
         d
     }
 

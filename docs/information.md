@@ -13,7 +13,9 @@ By default the column shows weather, timetable, homework and calendar. Under **I
 - tiles from sources such as GitHub;
 - tiles your scripts fill (see [Pages and tiles](pages.md)).
 
-When space runs out, everything first moves closer together. Then tiles go from the bottom of the list up, except those you keep. A tile from a script appears once it has been delivered.
+When space runs out, everything first moves closer together. Then tiles go from the bottom of the list up, except those you keep. The calendar always keeps at least a heading and a line. A tile from a script appears once it has been delivered.
+
+What you take out of the list no longer shows: without the calendar, appointments stay off the frame; without the timetable, lessons do. Only the household chooses the list, in the web app; access tokens and assistants cannot change it.
 
 ## What you can add
 

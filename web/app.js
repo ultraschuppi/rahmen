@@ -1303,7 +1303,7 @@ routes.infos = async (arg) => {
       ${hubRow('#/infos/schule', t('School', 'Schule'), errLine((x) => x.source === 'untis', kids.length ? t(`${kids.map((k) => k.name).join(', ')} · fetched at ${info.untis.fetch_time}`, `${kids.map((k) => k.name).join(', ')} · Abruf ${info.untis.fetch_time}`) : t('No child set up', 'Kein Kind eingerichtet')), state(kids.length > 0, (x) => x.source === 'untis'))}
       ${(data.source_defs || []).map((d) => hubRow(`#/infos/${d.id}`, d.name, errLine((x) => x.source === d.id, d.configured ? d.summary : t('Not set up', 'Nicht eingerichtet')), state(d.configured, (x) => x.source === d.id))).join('')}
       ${hubRow('#/infos/spalte', upright ? t('Tiles below the picture', 'Kacheln unter dem Bild') : t('Column next to the picture', 'Spalte neben dem Bild'), (s.display.column || []).length ? t(`Your order · ${s.display.column.length} tiles`, `Eigene Reihenfolge · ${s.display.column.length} Kacheln`) : t('Weather, timetable, homework, calendar', 'Wetter, Stundenplan, Hausaufgaben, Kalender'), 'none')}
-      ${hubRow('#/kacheln', t('Tiles', 'Kacheln'), t('Your own information for the pages of a small panel', 'Eigene Informationen für die Seiten eines kleinen Panels'), 'none')}
+      ${hubRow('#/kacheln', t('Tiles', 'Kacheln'), t('Your own information for the frame’s column and the small panels’ pages', 'Eigene Informationen für die Spalte des Rahmens und die Seiten der kleinen Panels'), 'none')}
     </section>`;
   $$('[data-pv]').forEach((b) => b.onclick = () => { $$('[data-pv]').forEach((x) => x.classList.toggle('on', x === b)); $('#pv').src = preview(b.dataset.pv); });
   $('#infol').onchange = async (e) => {
@@ -1504,7 +1504,8 @@ infoPages.spalte = async () => {
   return infoPage({
     title: upright ? t('Tiles below the picture', 'Kacheln unter dem Bild') : t('Column next to the picture', 'Spalte neben dem Bild'),
     intro: t('What the large frame shows beside the photo (upright: below it), from top to bottom. When space runs out, everything moves closer first; then tiles go from the bottom up, except the ones you keep.', 'Was der große Rahmen neben dem Foto zeigt (hochkant: darunter), von oben nach unten. Wird es eng, rückt erst alles zusammen; dann fallen Kacheln von unten weg, außer denen, die du festhältst.'),
-    body: ({ s }) => {
+    body: ({ s, dirty }) => {
+      // the preview is a full picture on the server: only of what is saved, on loading and after saving
       const col = s.display.column && s.display.column.length ? s.display.column : COLUMN_OWN().map(([key]) => ({ key, keep: true }));
       const rows = col.map((c, i) => `<div class="stack" style="gap:4px" data-ci="${i}">
           <div class="row"><b class="grow">${esc(name(c.key))}</b>
@@ -1517,7 +1518,7 @@ infoPages.spalte = async () => {
       return `<section class="card stack">${rows}
         ${col.length < 12 && missing.length ? `<select id="cadd"><option value="">${t('Add a tile …', 'Kachel hinzufügen …')}</option>${missing.map(([k, l]) => `<option value="${esc(k)}">${esc(l)}</option>`).join('')}</select>` : ''}
         <button id="creset">${t('Back to weather, timetable, homework, calendar', 'Zurück zu Wetter, Stundenplan, Hausaufgaben, Kalender')}</button></section>
-        <section class="card tight stack"><b class="small">${t('After saving', 'Nach dem Speichern')}</b><div class="frame ${upright ? 'portrait' : 'landscape'}"><img id="cpv" alt="${t('Preview', 'Vorschau')}" src="/info-preview?layout=${upright ? 'strip' : 'quarter'}&when=afternoon&t=${Date.now()}"></div></section>`;
+        <section class="card tight stack"><b class="small">${t('How it looks this afternoon', 'So sieht es heute Nachmittag aus')}</b>${!dirty ? `<div class="frame ${upright ? 'portrait' : 'landscape'}"><img id="cpv" alt="${t('Preview', 'Vorschau')}" src="/info-preview?layout=${upright ? 'strip' : 'quarter'}&when=afternoon&t=${Date.now()}"></div>` : `<p class="small muted">${t('Save to see it.', 'Speichern, um es zu sehen.')}</p>`}</section>`;
     },
     wire: (ctx) => {
       const d = ctx.s.display;

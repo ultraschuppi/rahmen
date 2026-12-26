@@ -878,7 +878,7 @@ fn one_day(db: &Db, s: &Settings, date: NaiveDate, afternoon: bool, with_homewor
             kid_for_day(&k.name, d.as_ref(), date, due, i18n::household())
         })
         .collect();
-    DayData { date, weather: weather_for(db, s, date, afternoon), kids, events: events_for(db, s, date), afternoon, evening: false, spans: vec![], next_school: None, tomorrow: None, column: vec![], tz: chrono_tz::UTC }
+    DayData { date, weather: weather_for(db, s, date, afternoon), kids, events: events_for(db, s, date), afternoon, evening: false, spans: vec![], next_school: None, tomorrow: None, column: vec![], tz: chrono_tz::UTC, at: 0, stale_from: vec![] }
 }
 
 /// How far ahead "Die nächsten Tage" looks.
