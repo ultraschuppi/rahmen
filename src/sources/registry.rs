@@ -97,6 +97,51 @@ pub enum Hosts {
     Links,
 }
 
+/// One of the sources that came before the registry (weather, holidays, …), fetched through the
+/// same `Client`. Their settings stay under `info.*`, their pages, status lines and tiles stay
+/// their own; what moves here is where they may go and how they are fetched (#68).
+pub struct Feed {
+    /// Its cache source.
+    pub source: &'static str,
+    /// The only hosts it may reach, over https.
+    pub hosts: &'static [&'static str],
+    /// What to fetch for these settings on this day.
+    pub instances: fn(&Settings, chrono::NaiveDate) -> Vec<Instance>,
+    /// One instance's data, as the cache keeps it (JSON).
+    pub fetch: fn(&Client, &Map<String, Value>) -> Result<String>,
+    /// After the instances are known: what of its cache to drop (None: keep everything).
+    pub prune: Option<fn(&Db, &[String])>,
+}
+
+/// One thing a feed fetches: a forecast, a year of holidays.
+pub struct Instance {
+    /// Its cache key, the same as before the registry.
+    pub key: String,
+    /// For the log and the status list.
+    pub label: String,
+    /// Seconds between fetches.
+    pub every: i64,
+    pub config: Map<String, Value>,
+}
+
+/// Fetches what of `feed` is due.
+pub fn refresh_feed(db: &Db, feed: &Feed, s: &Settings, today: chrono::NaiveDate, force: bool) {
+    let list = (feed.instances)(s, today);
+    if let Some(prune) = feed.prune {
+        prune(db, &list.iter().map(|i| i.key.clone()).collect::<Vec<_>>());
+    }
+    for i in list {
+        if super::stale(db, feed.source, &i.key, i.every, force) {
+            let client = Client::fixed(feed.hosts);
+            let got = (feed.fetch)(&client, &i.config);
+            for (from, to) in client.moved() {
+                tracing::info!("{}: {from} sends on to {to}", feed.source);
+            }
+            super::note(db, feed.source, &i.key, &i.label, got);
+        }
+    }
+}
+
 pub fn find(id: &str) -> Option<&'static Def> {
     ALL.iter().copied().find(|d| d.id == id)
 }
@@ -145,6 +190,18 @@ impl Client {
         }
     }
 
+    /// For fixed hosts that belong to no `Def`: a feed, or a search in the web app.
+    pub fn fixed(hosts: &'static [&'static str]) -> Client {
+        Client {
+            hosts: hosts.iter().map(|x| x.to_string()).collect(),
+            fixed: true,
+            until: std::time::Instant::now() + BUDGET,
+            moved: Default::default(),
+            #[cfg(test)]
+            test: None,
+        }
+    }
+
     /// A request that may carry a secret: to `url` only, no redirect followed.
     pub fn get(&self, url: &str) -> Result<ureq::RequestBuilder<ureq::typestate::WithoutBody>> {
         Ok(self.agent(url)?.get(url))
@@ -159,7 +216,6 @@ impl Client {
     /// A plain GET with nothing of ours but the address: follows up to four redirects, each
     /// judged by the reach of `url` as entered; a source with fixed hosts stays on them.
     /// Its body as text, so a caller can only hand on what it makes of it.
-    #[allow(dead_code)] // no source reads this way yet
     pub fn read(&self, url: &str) -> Result<String> {
         let agent = self.agent(url)?;
         let mut at = url.to_string();

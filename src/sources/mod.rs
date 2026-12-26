@@ -224,19 +224,52 @@ fn untis_due(db: &Db, key: &str, s: &Settings, tz: Tz, force: bool) -> bool {
 }
 
 /// Pulls whatever is due. Cheap when nothing is: a few table lookups.
+/// The weather: here, at the second place, and at the next holiday with the sea there.
+pub static WEATHER_FEED: registry::Feed = registry::Feed {
+    source: WEATHER,
+    hosts: weather::HOSTS,
+    instances: |s, today| {
+        let i = &s.info;
+        let tz = s.schedule.timezone.as_str();
+        let at = |kind: &str, lat: f64, lon: f64, model: &str, days: u32| serde_json::json!({ "kind": kind, "lat": lat, "lon": lon, "tz": tz, "model": model, "days": days }).as_object().cloned().unwrap_or_default();
+        let mut out = vec![];
+        if i.weather.configured() {
+            out.push(registry::Instance { key: "forecast".into(), label: trh!("Weather", "Wetter"), every: WEATHER_TTL, config: at("forecast", i.weather.lat, i.weather.lon, &i.weather.model, 4) });
+        }
+        if i.weather.configured2() {
+            let place = &i.weather.place2;
+            let model = weather::model_for(&i.weather.model, i.weather.lat2, i.weather.lon2);
+            out.push(registry::Instance { key: "forecast2".into(), label: trh!("Weather {place}", "Wetter {place}"), every: WEATHER_TTL, config: at("forecast", i.weather.lat2, i.weather.lon2, model, 4) });
+        }
+        if let Some(t) = i.next_trip(today).filter(|t| t.located()) {
+            let place = t.title();
+            out.push(registry::Instance { key: trip_key(t), label: trh!("Weather {place}", "Wetter {place}"), every: TRIP_TTL, config: at("forecast", t.lat, t.lon, "", TRIP_DAYS) });
+            // inland the answer is empty
+            out.push(registry::Instance { key: sea_key(t), label: trh!("Water temperature {place}", "Wassertemperatur {place}"), every: TRIP_TTL, config: at("sea", t.lat, t.lon, "", TRIP_DAYS) });
+        }
+        out
+    },
+    fetch: |c, m| {
+        let num = |k: &str| m.get(k).and_then(serde_json::Value::as_f64).unwrap_or_default();
+        let text = |k: &str| m.get(k).and_then(serde_json::Value::as_str).unwrap_or_default();
+        let days = num("days") as u32;
+        if text("kind") == "sea" {
+            Ok(serde_json::to_string(&weather::fetch_sea(c, num("lat"), num("lon"), text("tz"), days)?)?)
+        } else {
+            Ok(serde_json::to_string(&weather::fetch(c, num("lat"), num("lon"), text("tz"), text("model"), days)?)?)
+        }
+    },
+    // the cache's weather source holds the snow reports too
+    prune: None,
+};
+
 pub fn refresh(db: &Db, s: &Settings, tz: Tz, force: bool) {
     let i = &s.info;
-    // weather
-    if i.weather.configured() && stale(db, WEATHER, "forecast", WEATHER_TTL, force) {
-        let r = weather::fetch(i.weather.lat, i.weather.lon, &s.schedule.timezone, &i.weather.model, 4);
-        note(db, WEATHER, "forecast", &trh!("Weather", "Wetter"), r.and_then(|d| Ok(serde_json::to_string(&d)?)));
-    }
-    if i.weather.configured2() && stale(db, WEATHER, "forecast2", WEATHER_TTL, force) {
-        let model = weather::model_for(&i.weather.model, i.weather.lat2, i.weather.lon2);
-        let r = weather::fetch(i.weather.lat2, i.weather.lon2, &s.schedule.timezone, model, 4);
-        let place = &i.weather.place2;
-        note(db, WEATHER, "forecast2", &trh!("Weather {place}", "Wetter {place}"), r.and_then(|d| Ok(serde_json::to_string(&d)?)));
-    }
+    let today = tz.timestamp_opt(now(), 0).unwrap().date_naive();
+    // the weather here, at the second place and at the next holiday (16 days, so its first
+    // days come into view early), the sea there; then the holidays
+    registry::refresh_feed(db, &WEATHER_FEED, s, today, force);
+    registry::refresh_feed(db, &holidays::FEED, s, today, force);
     for r in i.ski.iter().filter(|r| !r.url.trim().is_empty()) {
         if stale(db, WEATHER, &ski_key(&r.url), WEATHER_TTL, force) {
             let got = ski::fetch(&r.url);
@@ -244,39 +277,8 @@ pub fn refresh(db: &Db, s: &Settings, tz: Tz, force: bool) {
             note(db, WEATHER, &ski_key(&r.url), &trh!("Snow report {name}", "Schneebericht {name}"), got.and_then(|d| Ok(serde_json::to_string(&d)?)));
         }
     }
-    let today = tz.timestamp_opt(now(), 0).unwrap().date_naive();
-    // public holidays (the weekend plan) and school holidays (the countdown): this year and next
-    let region = holidays::region(&s.schedule);
-    let mut keep: Vec<String> = db.cache_all(holidays::SOURCE).into_iter().map(|r| r.key).filter(|k| !k.starts_with("public-") && !k.starts_with("school-")).collect();
-    for y in holidays::years(today) {
-        for kind in ["public", "school"] {
-            if kind == "school" && !i.school_holidays {
-                continue;
-            }
-            let key = holidays::key(kind, &region, y);
-            keep.push(key.clone());
-            if stale(db, holidays::SOURCE, &key, holidays::TTL, force) {
-                let r = holidays::fetch(kind, &region, y).and_then(|v| Ok(serde_json::to_string(&v)?));
-                let label = if kind == "school" { trh!("School holidays {y}", "Schulferien {y}") } else { trh!("Public holidays {y}", "Feiertage {y}") };
-                note(db, holidays::SOURCE, &key, &label, r);
-            }
-        }
-    }
-    db.cache_retain(holidays::SOURCE, &keep);
-    // the next holiday: the weather there (16 days, so the first days come into view early)
-    // and its ski resorts' snow
+    // the next holiday's ski resorts' snow
     if let Some(t) = i.next_trip(today) {
-        if t.located() && stale(db, WEATHER, &trip_key(t), TRIP_TTL, force) {
-            let r = weather::fetch(t.lat, t.lon, &s.schedule.timezone, "", TRIP_DAYS);
-            let place = t.title();
-            note(db, WEATHER, &trip_key(t), &trh!("Weather {place}", "Wetter {place}"), r.and_then(|d| Ok(serde_json::to_string(&d)?)));
-        }
-        // the water there, for a holiday by the sea (inland the answer is empty)
-        if t.located() && stale(db, WEATHER, &sea_key(t), TRIP_TTL, force) {
-            let r = weather::fetch_sea(t.lat, t.lon, &s.schedule.timezone, TRIP_DAYS);
-            let place = t.title();
-            note(db, WEATHER, &sea_key(t), &trh!("Water temperature {place}", "Wassertemperatur {place}"), r.and_then(|d| Ok(serde_json::to_string(&d)?)));
-        }
         for r in t.ski.iter().filter(|r| !r.url.trim().is_empty()) {
             if stale(db, WEATHER, &ski_key(&r.url), WEATHER_TTL, force) {
                 let got = ski::fetch(&r.url);
@@ -1017,6 +1019,69 @@ pub fn calendar_test(url: &str, tz: Tz) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The weather and the holidays fetch what they fetched before, under the same cache
+    /// keys, and only from their hosts.
+    #[test]
+    fn feeds_keep_their_keys_and_hosts() {
+        let today = NaiveDate::from_ymd_opt(2027, 1, 12).unwrap();
+        let mut s = Settings::default();
+        assert!((WEATHER_FEED.instances)(&s, today).is_empty());
+        s.info.weather.lat = 49.0;
+        s.info.weather.lon = 8.4;
+        s.info.weather.model = "dwd".into();
+        s.info.weather.place2 = "Sölden".into();
+        s.info.weather.lat2 = 46.97;
+        s.info.weather.lon2 = 11.0;
+        let trip = crate::settings::Trip { name: "Ski".into(), from: "2027-02-01".into(), to: "2027-02-07".into(), place: "Sölden".into(), lat: 46.97, lon: 11.0, ..Default::default() };
+        s.info.trips = vec![trip.clone()];
+        let w = (WEATHER_FEED.instances)(&s, today);
+        let keys: Vec<&str> = w.iter().map(|i| i.key.as_str()).collect();
+        assert_eq!(keys, ["forecast", "forecast2", trip_key(&trip).as_str(), sea_key(&trip).as_str()]);
+        assert_eq!(w.iter().map(|i| i.every).collect::<Vec<_>>(), [WEATHER_TTL, WEATHER_TTL, TRIP_TTL, TRIP_TTL]);
+        assert_eq!(w[0].config["model"], "dwd");
+        assert_eq!(w[3].config["kind"], "sea");
+        for i in &w {
+            let (lat, lon) = (i.config["lat"].as_f64().unwrap(), i.config["lon"].as_f64().unwrap());
+            let tz = i.config["tz"].as_str().unwrap();
+            let m = i.config["model"].as_str().unwrap();
+            let url = if i.config["kind"] == "sea" { weather::sea_url(lat, lon, tz, 16) } else { weather::url(lat, lon, tz, m, 4) };
+            assert!(weather::HOSTS.contains(&host_of(&url)), "{url}");
+        }
+        // holidays: public ones this year and next, school ones when asked for
+        let h = (holidays::FEED.instances)(&s, today);
+        let region = holidays::region(&s.schedule);
+        assert_eq!(h.iter().map(|i| i.key.clone()).collect::<Vec<_>>(), [holidays::key("public", &region, 2027), holidays::key("public", &region, 2028)]);
+        s.info.school_holidays = true;
+        assert_eq!((holidays::FEED.instances)(&s, today).len(), 4);
+        // pruning drops the years no longer asked for, not the lists of places
+        let dir = std::env::temp_dir().join(format!("rahmen-feeds-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("rahmen.db")).unwrap();
+        for k in ["countries", "regions-DE", "public-DE-BW-2020", &h[0].key] {
+            db.cache_put(holidays::SOURCE, k, "[]");
+        }
+        (holidays::FEED.prune.unwrap())(&db, &[h[0].key.clone()]);
+        let mut left: Vec<String> = db.cache_all(holidays::SOURCE).into_iter().map(|r| r.key).collect();
+        left.sort();
+        assert_eq!(left, ["countries", h[0].key.as_str(), "regions-DE"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The real services through the Client: `cargo test --release live_feeds -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn live_feeds() {
+        let c = registry::Client::fixed(weather::HOSTS);
+        let days = weather::fetch(&c, 52.52, 13.41, "Europe/Berlin", "dwd", 4).unwrap();
+        println!("weather: {} days", days.len());
+        let sea = weather::fetch_sea(&c, 54.18, 7.89, "Europe/Berlin", 7).unwrap();
+        println!("sea: {} days", sea.len());
+        let h = holidays::fetch(&registry::Client::fixed(holidays::HOSTS), "public", "DE-BE", 2027).unwrap();
+        println!("holidays: {}", h.len());
+        assert!(!days.is_empty() && !h.is_empty());
+        println!("places: {}", weather::geocode("Berlin").unwrap().len());
+    }
 
     /// Each child's timetable tile looks ahead on its own: one child's school day is not the
     /// other's, a child without data from Untis says so, and periods keep the school's numbers.
