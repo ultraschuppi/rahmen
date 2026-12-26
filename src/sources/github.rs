@@ -65,6 +65,10 @@ fn tidy(m: &mut Map<String, Value>) -> Result<(), String> {
     if let Some(r) = repos.iter().find(|r| !valid_repo(r)) {
         return Err(tr!("“{r}”: a repository is written owner/name.", "„{r}“: Ein Repository schreibt sich owner/name."));
     }
+    // each costs up to three requests an hour from the token's quota
+    if repos.len() > MAX_REPOS {
+        return Err(tr!("At most {MAX_REPOS} repositories.", "Höchstens {MAX_REPOS} Repositorys."));
+    }
     m.insert("repos".into(), serde_json::json!(repos));
     Ok(())
 }
@@ -74,7 +78,8 @@ const API: &str = "https://api.github.com";
 pub const HOURS: i64 = 24;
 /// GitHub keeps 300 events per repository, 100 a page.
 const PAGES: u32 = 3;
-/// Without a list: the repositories of the token's user, the most recently pushed first.
+/// Without a list: the repositories of the token's user, the most recently pushed first;
+/// a list holds no more either.
 const MAX_REPOS: usize = 100;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

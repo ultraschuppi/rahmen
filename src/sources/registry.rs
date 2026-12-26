@@ -83,11 +83,16 @@ pub fn find(id: &str) -> Option<&'static Def> {
     ALL.iter().copied().find(|d| d.id == id)
 }
 
+/// How long one fetch of a source may take in all; later requests are refused.
+pub const BUDGET: std::time::Duration = std::time::Duration::from_secs(120);
+
 /// The only way a source reaches the network: https to one of its hosts, no redirects (a
-/// request sent on would carry its secrets elsewhere), one connection for a whole fetch.
+/// request sent on would carry its secrets elsewhere), one connection for a whole fetch, and
+/// no request once its time budget is spent.
 pub struct Client {
     hosts: &'static [&'static str],
     agent: ureq::Agent,
+    until: std::time::Instant,
 }
 
 impl Client {
@@ -100,12 +105,16 @@ impl Client {
             .user_agent(concat!("rahmen/", env!("CARGO_PKG_VERSION")))
             .build()
             .new_agent();
-        Client { hosts: def.hosts, agent }
+        Client { hosts: def.hosts, agent, until: std::time::Instant::now() + BUDGET }
     }
 
     pub fn get(&self, url: &str) -> Result<ureq::RequestBuilder<ureq::typestate::WithoutBody>> {
         if !self.allowed(url) {
             bail!("{} is not this source's to reach", super::host_of(url));
+        }
+        if std::time::Instant::now() >= self.until {
+            let secs = BUDGET.as_secs();
+            bail!(tr!("took longer than {secs} s, stopped", "dauerte länger als {secs} s, abgebrochen"));
         }
         Ok(self.agent.get(url))
     }
@@ -156,11 +165,11 @@ fn shaped(def: &Def, v: &Value) -> Map<String, Value> {
     out
 }
 
-/// Before saving: unknown sources go, every field gets its type, each source checks the rest.
+/// Before saving: every field gets its type, each source checks the rest. Sources this server
+/// does not know (a newer one's, before a downgrade) stay as they are.
 pub fn tidy(s: &mut Settings) -> Result<(), String> {
-    s.sources.retain(|id, _| find(id).is_some());
     for (id, v) in s.sources.iter_mut() {
-        let def = find(id).expect("retained");
+        let Some(def) = find(id) else { continue };
         let mut m = shaped(def, v);
         (def.tidy)(&mut m)?;
         *v = Value::Object(m);
@@ -172,8 +181,10 @@ fn secrets(def: &Def) -> impl Iterator<Item = &'static str> {
     def.fields.iter().filter(|f| f.kind == Kind::Secret).map(|f| f.key)
 }
 
-/// For the web app: every secret that is set replaced by the mask.
+/// For the web app: every secret that is set replaced by the mask; sources this server does
+/// not know are left out (it cannot tell their secrets), `unmask` puts them back.
 pub fn mask(s: &mut Settings) {
+    s.sources.retain(|id, _| find(id).is_some());
     for (id, v) in s.sources.iter_mut() {
         let Some(def) = find(id) else { continue };
         for k in secrets(def) {
@@ -185,8 +196,14 @@ pub fn mask(s: &mut Settings) {
 }
 
 /// Where the web app sent the mask back, the stored secret stays. A mask with nothing stored
-/// (or for a source that has none) becomes empty.
+/// (or for a source that has none) becomes empty. Unknown sources are taken as stored.
 pub fn unmask(s: &mut Settings, stored: &Settings) {
+    s.sources.retain(|id, _| find(id).is_some());
+    for (id, v) in &stored.sources {
+        if find(id).is_none() {
+            s.sources.insert(id.clone(), v.clone());
+        }
+    }
     for (id, v) in s.sources.iter_mut() {
         let Some(def) = find(id) else { continue };
         for k in secrets(def) {
@@ -340,12 +357,22 @@ mod tests {
     }
 
     #[test]
-    fn fields_get_their_types_and_strangers_go() {
+    fn fields_get_their_types_and_strangers_stay() {
         let mut s = with(json!({ "token": " sesame ", "repos": "a/b\n\n c/d ", "extra": 1 }));
-        s.sources.insert("nobody".into(), json!({ "x": 1 }));
+        s.sources.insert("newer".into(), json!({ "key": "theirs" }));
         tidy(&mut s).unwrap();
-        assert_eq!(s.sources.len(), 1);
         assert_eq!(s.sources["github"], json!({ "token": "sesame", "repos": ["a/b", "c/d"] }));
+        // a newer server's source, after a downgrade: kept as it is, shown to nobody
+        assert_eq!(s.sources["newer"], json!({ "key": "theirs" }));
+        let mut shown = s.clone();
+        mask(&mut shown);
+        assert!(!shown.sources.contains_key("newer"));
+        assert!(!public(&s).to_string().contains("theirs"));
+        unmask(&mut shown, &s);
+        assert_eq!(shown.sources["newer"], json!({ "key": "theirs" }));
+        // too many repositories
+        let mut s = with(json!({ "token": "x", "repos": (0..101).map(|i| format!("o/r{i}")).collect::<Vec<_>>() }));
+        assert!(tidy(&mut s).is_err());
     }
 
     #[test]
@@ -391,9 +418,23 @@ mod tests {
     fn a_client_reaches_its_hosts_alone() {
         let c = Client::new(&super::super::github::DEF);
         assert!(c.allowed("https://api.github.com/repos/a/b/events"));
-        for bad in ["http://api.github.com/x", "https://api.github.com.evil.example/x", "https://evil.example/api.github.com", "https://api.github.com@evil.example/", "https://user@api.github.com/"] {
+        for bad in [
+            "http://api.github.com/x",
+            "https://api.github.com.evil.example/x",
+            "https://evil.example/api.github.com",
+            "https://api.github.com@evil.example/",
+            "https://user@api.github.com/",
+            "https://api.github.com:443/x",
+            "https://api.github.com./x",
+            "https://API.GITHUB.COM/x",
+            "https://api.github.com\\@evil.example/",
+            "https://evil.example\\api.github.com/",
+        ] {
             assert!(!c.allowed(bad), "{bad}");
         }
         assert!(c.get("https://evil.example/").is_err());
+        // once the budget is spent, nothing more
+        let spent = Client { until: std::time::Instant::now(), ..Client::new(&super::super::github::DEF) };
+        assert!(spent.get("https://api.github.com/x").is_err());
     }
 }

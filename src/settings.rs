@@ -187,9 +187,13 @@ impl Settings {
     /// The schedule's old vacation list became the holidays under Infos (with "weekend" on):
     /// one list instead of two. Runs on every load; a save then stores the moved entries.
     pub fn migrate(&mut self) {
-        // GitHub came in as `info.github` before the sources had a place of their own
+        // GitHub came in as `info.github` before the sources had a place of their own. A page
+        // loaded before the update still sends it there: a token typed into it wins.
         if let Some(g) = self.info.old_github.take() {
-            self.sources.entry("github".into()).or_insert(g);
+            let typed = g.get("token").and_then(serde_json::Value::as_str).is_some_and(|t| !t.trim().is_empty() && t != PASSWORD_MASK);
+            if typed || !self.sources.contains_key("github") {
+                self.sources.insert("github".into(), g);
+            }
         }
         for v in std::mem::take(&mut self.schedule.vacations) {
             self.info.trips.push(Trip { name: v.name, from: v.from, to: v.to, ..Default::default() });

@@ -300,7 +300,7 @@ pub const ALL: &[Op] = &[
     },
     Op {
         name: "settings_set",
-        about: "Changes settings. Send only what changes, shaped like settings_get, e.g. {\"schedule\": {\"paused\": true}}; a list is replaced as a whole. Calendars and school logins hold secrets and are set in the web app only.",
+        about: "Changes settings. Send only what changes, shaped like settings_get, e.g. {\"schedule\": {\"paused\": true}}; a list is replaced as a whole. Calendars, school logins and the secret fields of sources (like GitHub's token) are set in the web app only.",
         needs: Needs::All,
         reads: false,
         args: schema!(r#""settings": {"type": "object", "description": "The part of the settings that changes"}"#, r#"["settings"]"#),
@@ -1151,6 +1151,27 @@ mod through_the_router {
         (Arc::new(AppState { db, paths, port: 8765, auth: Default::default() }), dir)
     }
 
+    /// A page loaded before GitHub moved to `sources` sends what is typed under `info.github`,
+    /// next to the mask under `sources.github`: a typed token wins, an empty one changes nothing.
+    #[tokio::test]
+    async fn an_old_page_still_sets_the_github_token() {
+        let (st, dir) = state();
+        let mut s = st.db.settings();
+        s.sources.insert("github".into(), json!({ "token": "old-sesame", "repos": [] }));
+        st.db.save_settings(&s).unwrap();
+        let sent = |github: Value| {
+            let mut v = serde_json::to_value(st.db.settings()).unwrap();
+            v["info"]["github"] = github;
+            v["sources"]["github"]["token"] = json!(crate::settings::PASSWORD_MASK);
+            serde_json::from_value::<Settings>(v).unwrap()
+        };
+        assert!(crate::api::save_settings(&st, sent(json!({ "token": "", "repos": ["octocat/hello-world"] }))).is_ok());
+        assert_eq!(st.db.settings().sources["github"]["token"], "old-sesame");
+        assert!(crate::api::save_settings(&st, sent(json!({ "token": "new-sesame", "repos": ["octocat/hello-world"] }))).is_ok());
+        assert_eq!(st.db.settings().sources["github"], json!({ "token": "new-sesame", "repos": ["octocat/hello-world"] }));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[tokio::test]
     async fn tokens_reach_as_far_as_their_scope() {
         let (st, dir) = state();
@@ -1283,6 +1304,13 @@ mod through_the_router {
         assert_eq!(code, 200, "{v}");
         assert_eq!(v["settings"]["sources"]["github"], json!({ "repos": ["octocat/spoon-knife"] }));
         assert_eq!(st.db.settings().sources["github"], json!({ "token": "github_pat_sesame", "repos": ["octocat/spoon-knife"] }));
+        // no way around: the sources as a whole, a source as a string, too many repositories
+        let before = st.db.settings();
+        assert_eq!(set(json!({ "sources": null })).await.0, 400);
+        assert_eq!(set(json!({ "sources": { "github": "x" } })).await.0, 403);
+        let many: Vec<String> = (0..101).map(|i| format!("octocat/r{i}")).collect();
+        assert_eq!(set(json!({ "sources": { "github": { "repos": many } } })).await.0, 400);
+        assert_eq!(st.db.settings(), before);
 
         // the log names hosts, never the path of an address
         st.db.event("warn", "Calendar: HTTP 404 from https://calendar.example/private-abc123/basic.ics", None);

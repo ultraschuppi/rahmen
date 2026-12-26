@@ -298,8 +298,6 @@ pub fn refresh(db: &Db, s: &Settings, tz: Tz, force: bool) {
             note(db, CALENDAR, &key, &trh!("Calendar {name}", "Kalender {name}"), r);
         }
     }
-    // the sources that describe themselves
-    registry::refresh(db, s, force);
     // Untis
     let keep: Vec<String> = i.untis.kids.iter().filter(|k| k.configured()).map(kid_key).collect();
     db.cache_retain(UNTIS, &keep);
@@ -313,6 +311,9 @@ pub fn refresh(db: &Db, s: &Settings, tz: Tz, force: bool) {
             note(db, UNTIS, &key, &format!("Untis {}", k.name), r);
         }
     }
+    // the sources that describe themselves, last: each has a time budget, but none should
+    // hold up the household's own
+    registry::refresh(db, s, force);
 }
 
 /// Some schools give pupils only the next school day: a fetch later in the day may no longer
