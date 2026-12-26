@@ -44,33 +44,16 @@ const UNTIS_REPEAT_H: i64 = 4;
 /// After a failed fetch, try again this much later.
 const RETRY_S: i64 = 15 * 60;
 
+/// Without the guard: only the WebUntis school search still uses it (#68). Like the guarded
+/// agents it ignores a proxy from the environment.
 pub fn agent() -> ureq::Agent {
     ureq::config::Config::builder()
+        .proxy(None)
         .timeout_global(Some(std::time::Duration::from_secs(25)))
         .http_status_as_error(false) // WebUntis sends its JSON errors with a 404
         .user_agent(concat!("rahmen/", env!("CARGO_PKG_VERSION")))
         .build()
         .new_agent()
-}
-
-pub fn get(url: &str) -> Result<String> {
-    let mut resp = agent().get(url).call()?;
-    if !resp.status().is_success() {
-        let (status, from) = (resp.status().as_u16(), host_of(url));
-        anyhow::bail!(tr!("HTTP {status} from {from}", "HTTP {status} von {from}"));
-    }
-    Ok(resp.body_mut().with_config().limit(32 * 1024 * 1024).read_to_string()?)
-}
-
-/// Like `get`, for an address somebody typed (calendar subscriptions): it may not lead into the home
-/// network unless it was entered as a home address, also not by a redirect (`guard`).
-pub fn get_checked(url: &str) -> Result<String> {
-    let mut resp = guard::agent_for(url, 4).get(url).call().map_err(|e| anyhow::anyhow!(guard::explain(&e)))?;
-    if !resp.status().is_success() {
-        let (status, from) = (resp.status().as_u16(), host_of(url));
-        anyhow::bail!(tr!("HTTP {status} from {from}", "HTTP {status} von {from}"));
-    }
-    Ok(resp.body_mut().with_config().limit(32 * 1024 * 1024).read_to_string()?)
 }
 
 /// The host of an address, for messages: path and query can hold a secret (calendar links).
@@ -195,7 +178,7 @@ fn untis_due(db: &Db, key: &str, s: &Settings, tz: Tz, force: bool) -> bool {
 /// The weather: here, at the second place, and at the next holiday with the sea there.
 pub static WEATHER_FEED: registry::Feed = registry::Feed {
     source: WEATHER,
-    hosts: weather::HOSTS,
+    hosts: registry::Hosts::Fixed(weather::HOSTS),
     instances: |s, today| {
         let i = &s.info;
         let tz = s.schedule.timezone.as_str();
@@ -234,7 +217,7 @@ pub static WEATHER_FEED: registry::Feed = registry::Feed {
 /// The snow reports: the household's resorts and the next holiday's, each once.
 pub static SKI_FEED: registry::Feed = registry::Feed {
     source: WEATHER,
-    hosts: ski::HOSTS,
+    hosts: registry::Hosts::Fixed(ski::HOSTS),
     instances: |s, today| {
         let trip = s.info.next_trip(today).map(|t| t.ski.as_slice()).unwrap_or_default();
         let mut out: Vec<registry::Instance> = vec![];
@@ -257,6 +240,35 @@ pub static SKI_FEED: registry::Feed = registry::Feed {
     prune: None,
 };
 
+/// The calendars, waste calendars among them: each link as entered, four weeks of events.
+pub static CALENDAR_FEED: registry::Feed = registry::Feed {
+    source: CALENDAR,
+    hosts: registry::Hosts::Links,
+    instances: |s, today| {
+        s.info
+            .calendars
+            .iter()
+            .filter(|c| !c.url.trim().is_empty())
+            .map(|c| {
+                let name = &c.name;
+                let from = today - Duration::days(1);
+                let to = today + Duration::days(CAL_DAYS);
+                let config = serde_json::json!({ "url": ical::address(&c.url), "name": c.name, "tz": s.schedule.timezone, "from": from, "to": to });
+                registry::Instance { key: cal_key(&c.url), label: trh!("Calendar {name}", "Kalender {name}"), every: CALENDAR_TTL, config: config.as_object().cloned().unwrap_or_default() }
+            })
+            .collect()
+    },
+    fetch: |c, m| {
+        let text = |k: &str| m.get(k).and_then(serde_json::Value::as_str).unwrap_or_default();
+        let day = |k: &str| text(k).parse::<NaiveDate>().map_err(|e| anyhow::anyhow!("{k}: {e}"));
+        let tz: Tz = text("tz").parse().unwrap_or(chrono_tz::Europe::Berlin);
+        let ics = ical::fetch_with(c, text("url"))?;
+        Ok(serde_json::to_string(&ical::events(&ics, text("name"), tz, day("from")?, day("to")?)?)?)
+    },
+    // the calendars no longer set up
+    prune: Some(|db, keys| db.cache_retain(CALENDAR, keys)),
+};
+
 /// Pulls whatever is due. Cheap when nothing is: a few table lookups.
 pub fn refresh(db: &Db, s: &Settings, tz: Tz, force: bool) {
     let i = &s.info;
@@ -266,19 +278,7 @@ pub fn refresh(db: &Db, s: &Settings, tz: Tz, force: bool) {
     registry::refresh_feed(db, &WEATHER_FEED, s, today, force);
     registry::refresh_feed(db, &holidays::FEED, s, today, force);
     registry::refresh_feed(db, &SKI_FEED, s, today, force);
-    // calendars
-    let keep: Vec<String> = i.calendars.iter().filter(|c| !c.url.trim().is_empty()).map(|c| cal_key(&c.url)).collect();
-    db.cache_retain(CALENDAR, &keep);
-    for c in i.calendars.iter().filter(|c| !c.url.trim().is_empty()) {
-        let key = cal_key(&c.url);
-        if stale(db, CALENDAR, &key, CALENDAR_TTL, force) {
-            let r = ical::fetch(&c.url)
-                .and_then(|ics| ical::events(&ics, &c.name, tz, today - Duration::days(1), today + Duration::days(CAL_DAYS)))
-                .and_then(|ev| Ok(serde_json::to_string(&ev)?));
-            let name = &c.name;
-            note(db, CALENDAR, &key, &trh!("Calendar {name}", "Kalender {name}"), r);
-        }
-    }
+    registry::refresh_feed(db, &CALENDAR_FEED, s, today, force);
     // Untis
     let keep: Vec<String> = i.untis.kids.iter().filter(|k| k.configured()).map(kid_key).collect();
     db.cache_retain(UNTIS, &keep);
@@ -1062,6 +1062,32 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Calendars: each link once under its old key, webcal as https, four weeks from yesterday;
+    /// pruning drops the calendars no longer set up.
+    #[test]
+    fn calendars_keep_their_keys() {
+        let today = NaiveDate::from_ymd_opt(2027, 1, 12).unwrap();
+        let mut s = Settings::default();
+        let cal = |name: &str, url: &str| crate::settings::Calendar { name: name.into(), url: url.into(), ..Default::default() };
+        s.info.calendars = vec![cal("Family", " webcal://calendar.example.com/ical/x/basic.ics "), cal("Bins", "https://waste.example.org/feed.ics"), cal("Empty", "  ")];
+        let c = (CALENDAR_FEED.instances)(&s, today);
+        // the keys as before the registry: a change would drop every cached calendar
+        assert_eq!(c.iter().map(|i| i.key.as_str()).collect::<Vec<_>>(), ["6b7f8ac929", "0b8652db0b"]);
+        assert_eq!(c[0].config["url"], "https://calendar.example.com/ical/x/basic.ics");
+        assert_eq!((c[0].config["from"].as_str(), c[0].config["to"].as_str()), (Some("2027-01-11"), Some("2027-02-09")));
+        assert_eq!(c[0].every, CALENDAR_TTL);
+        assert!(matches!(CALENDAR_FEED.hosts, registry::Hosts::Links));
+        let dir = std::env::temp_dir().join(format!("rahmen-cal-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("rahmen.db")).unwrap();
+        for k in ["gone", &c[0].key] {
+            db.cache_put(CALENDAR, k, "[]");
+        }
+        (CALENDAR_FEED.prune.unwrap())(&db, &[c[0].key.clone()]);
+        assert_eq!(db.cache_all(CALENDAR).into_iter().map(|r| r.key).collect::<Vec<_>>(), [c[0].key.clone()]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A feed fetches what is due, each instance once, again only when forced or its time
     /// has come; a failure waits for the retry; prune sees every instance's key first.
     #[test]
@@ -1071,7 +1097,7 @@ mod tests {
         static PRUNED: AtomicUsize = AtomicUsize::new(0);
         static FEED: registry::Feed = registry::Feed {
             source: "test-feed",
-            hosts: &[],
+            hosts: registry::Hosts::Fixed(&[]),
             instances: |_, _| {
                 let one = |key: &str, ok: bool| registry::Instance { key: key.into(), label: key.into(), every: 3600, config: serde_json::json!({ "ok": ok }).as_object().cloned().unwrap() };
                 vec![one("a", true), one("b", false)]
