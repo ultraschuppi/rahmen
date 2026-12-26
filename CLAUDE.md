@@ -39,23 +39,38 @@ which is not in Git.
 - Holidays: `info.trips` (name, dates, place, ski resorts, `weekend`); countdown, weather and snow
   at the destination from 14 days before (`TRIP_DETAIL_DAYS`).
 - GitHub (`src/sources/github.rs`): issues, pull requests and comments of the last 24 hours from
-  each repository's events, hourly; shown only as the tile `rahmen.github`. The token is kept like
-  a password (masked, never through `settings_get`/`settings_set`) and only sent to api.github.com.
+  each repository's events, hourly; shown only as the tile `rahmen.github`. The first source on
+  `src/sources/registry.rs` (#68).
 - Ski resorts: bergfex snow reports, found by name from the country index (cached daily). bergfex
   sits behind Cloudflare: curl gets 403, the server's ureq/rustls client gets the page.
+- Every source reaches the network only through `registry::Client`: fixed hosts (https, exact
+  match) or the hosts of the links the household entered, each connection checked by the guard
+  after DNS (a link from the internet never leads home), https never handed on to http, and
+  nothing that carries a password, token or login follows a redirect to another host. A source
+  describes its fields in the registry: secret fields and links are masked towards the web app
+  („host/••••“) and never pass `settings_get`/`settings_set`; its settings live in
+  `settings.sources.<id>`. New sources go there.
 
 ## Picture layout (`src/info.rs`)
 
-One design: a 640 px column on the right with tiles (weather with hourly strip, second place, ski
-resorts; timetable per child; homework; calendar with Today / Tomorrow / „The next days“). Tiles
-have no titles; `Dense` levels tighten everything before anything is dropped; the calendar is never
-dropped. In the afternoon „Today“ goes first when space runs out, then „The next days“; „Tomorrow“
-stays. Evening picture (from `sched::EVENING`, default 20:00): weather, appointments and timetable of
-the next (school) day. The column only appears when there is something to show; otherwise the photo
-with a weather overlay. A frame hung in portrait gets the same tiles as a strip below the photo
-(`Layout::Strip`, two 720 px columns; the timetable moves to the second column when the first is
-full) – the one exception, decided by Tim on #2. Add new elements to the column (`draw_quarter`,
-which draws both) or the overlay (`render_overlay`), no other new layouts. Bump `info::VERSION` when drawing changes. Battery: last
+One design: a 640 px column on the right made of tiles, in the order of `display.column` (#68).
+Without a list it shows the column's own four, all kept: weather (hourly strip, second place, ski
+resorts, holidays); timetable per child; homework; calendar with Today / Tomorrow / „The next days“.
+Only the household sets the list, in the web app; `settings_set` refuses it, so tokens and agents
+cannot change it. Besides the own four it takes a source's `rahmen.<id>` tile or any tile a script
+fills, drawn at the column's size by `board::draw_in_column`, left out until delivered and drawn
+only where it fits whole. When space runs out, the `Dense` levels tighten everything first; then
+tiles go from the bottom of the list up, never a kept one. The calendar takes the room left after
+the tiles below it, but always keeps a heading and a line. In the afternoon „Today“ goes first,
+then „The next days“; „Tomorrow“ stays. What the household leaves out of the list does not show.
+Evening picture (from `sched::EVENING`, default 20:00): weather, appointments and timetable of the
+next (school) day. The column only appears when a listed tile has something to show; otherwise the
+photo with a weather overlay. A frame hung in portrait gets the same tiles as a strip below the
+photo (`Layout::Strip`, two 720 px columns: the first tile and, if it fits, the second in the
+first column, the rest in the second) – the one exception, decided by Tim on #2. New built-in
+elements become tiles of the column (`col_tile`), no other new layouts. Bump `info::VERSION` when
+drawing changes; the render key holds what a tile shows and whether it is old at the slot, not
+when it was delivered. `golden_renders` compares two builds pixel for pixel. Battery: last
 reported level as days left, bottom right.
 
 ## Frame and network
