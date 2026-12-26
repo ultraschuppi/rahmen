@@ -677,7 +677,7 @@ pub fn kid_for_day(name: &str, data: Option<&untis::KidData>, date: NaiveDate, h
         return Kid { name: name.into(), lessons: vec![], note: Some((Status::Normal, tr_in!(l, "no data from Untis", "keine Daten von Untis"))), homework: vec![] };
     };
     let periods = day_periods(d, date);
-    let lessons: Vec<Lesson> = periods.iter().map(|p| Lesson { subject: p.subject.clone(), status: lesson_status(p) }).collect();
+    let lessons: Vec<Lesson> = periods.iter().enumerate().map(|(i, p)| Lesson { subject: p.subject.clone(), status: lesson_status(p), no: no_of(p, i) }).collect();
     let mut bits: Vec<(Status, String)> = vec![];
     let cancelled = |p: &untis::Period| p.code == "cancelled";
     let lead = periods.iter().take_while(|p| cancelled(p)).count();
@@ -738,6 +738,37 @@ pub fn kid_for_day(name: &str, data: Option<&untis::KidData>, date: NaiveDate, h
 }
 
 /// The next date after `date` with lessons (the day the homework is due), within the data.
+/// A child's day for its timetable tile on the small panels (#68).
+pub struct KidDay {
+    /// Its lessons, the note about them and the homework due on its next school day.
+    pub kid: Kid,
+    /// The day the lessons are of.
+    pub date: NaiveDate,
+    /// Untis has sent something for this child (otherwise the note says so).
+    pub data: bool,
+}
+
+/// Every child's next day with lessons from `from` on, within a week, each looked up on its
+/// own; with the homework due on its next school day after `today`, as the afternoon picture
+/// lists it.
+pub fn kid_days(db: &Db, s: &Settings, today: NaiveDate, from: NaiveDate, l: Lang) -> Vec<KidDay> {
+    s.info
+        .untis
+        .kids
+        .iter()
+        .filter(|k| k.configured())
+        .map(|k| {
+            let d: Option<untis::KidData> = parsed(db, UNTIS, &kid_key(k));
+            let Some(d) = d else {
+                return KidDay { kid: kid_for_day(&k.name, None, from, None, l), date: from, data: false };
+            };
+            let date = (0..7).map(|i| from + Duration::days(i)).find(|x| !day_periods(&d, *x).is_empty()).unwrap_or(from);
+            let due = next_school_day(&d, today).unwrap_or(today + Duration::days(1));
+            KidDay { kid: kid_for_day(&k.name, Some(&d), date, Some(due), l), date, data: true }
+        })
+        .collect()
+}
+
 fn next_school_day(d: &untis::KidData, date: NaiveDate) -> Option<NaiveDate> {
     d.periods.iter().map(|p| p.date).filter(|x| *x > date && *x <= date + Duration::days(7)).min()
 }
@@ -805,7 +836,7 @@ fn base(title: &str) -> &str {
 
 /// The next pickup of every bin from `from` on, within the calendar window, soonest first.
 /// The mobile hazardous-waste collection is no bin and is left out.
-fn waste_next(db: &Db, s: &Settings, from: NaiveDate) -> Vec<(String, NaiveDate)> {
+pub fn waste_next(db: &Db, s: &Settings, from: NaiveDate) -> Vec<(String, NaiveDate)> {
     let mut out: Vec<(String, NaiveDate)> = vec![];
     for i in 0..CAL_DAYS {
         let date = from + Duration::days(i);
@@ -986,6 +1017,34 @@ pub fn calendar_test(url: &str, tz: Tz) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each child's timetable tile looks ahead on its own: one child's school day is not the
+    /// other's, a child without data from Untis says so, and periods keep the school's numbers.
+    #[test]
+    fn each_child_looks_ahead_on_its_own() {
+        let dir = std::env::temp_dir().join(format!("rahmen-kids-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("rahmen.db")).unwrap();
+        let today = NaiveDate::from_ymd_opt(2027, 1, 15).unwrap(); // a Friday
+        let kid = |name: &str| crate::settings::UntisKid { name: name.into(), server: "school.example".into(), user: name.to_lowercase(), ..Default::default() };
+        let mut s = Settings::default();
+        s.info.untis.kids = vec![kid("Mia"), kid("Ben"), kid("Lea")];
+        // Mia: Monday from the 2nd period, homework due then; Ben: nothing this week; Lea: no data yet
+        let mia = untis::KidData {
+            periods: vec![p("2027-01-18", "08:50", "09:35", 2, "M", ""), p("2027-01-18", "09:50", "10:35", 3, "D", "")],
+            homework: vec![untis::Homework { date: today, due: NaiveDate::from_ymd_opt(2027, 1, 18).unwrap(), subject: "M".into(), text: "p. 42".into(), done: false }],
+            ..Default::default()
+        };
+        db.cache_put(UNTIS, &kid_key(&s.info.untis.kids[0]), &serde_json::to_string(&mia).unwrap());
+        db.cache_put(UNTIS, &kid_key(&s.info.untis.kids[1]), &serde_json::to_string(&untis::KidData::default()).unwrap());
+        let days = kid_days(&db, &s, today, today, Lang::En);
+        assert_eq!(days[0].date, NaiveDate::from_ymd_opt(2027, 1, 18).unwrap());
+        assert_eq!(days[0].kid.lessons.iter().map(|l| l.no).collect::<Vec<_>>(), [2, 3]);
+        assert_eq!(days[0].kid.homework, ["M p. 42"]);
+        assert!(days[1].data && days[1].kid.lessons.is_empty() && days[1].date == today);
+        assert!(!days[2].data && days[2].kid.note.is_some() && days[2].date == today);
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
 
     #[test]

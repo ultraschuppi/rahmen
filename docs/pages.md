@@ -14,8 +14,13 @@ else. Under **Settings › Frame › Pages and schedule** you switch it to *Its 
   text. States are `ok`, `warning`, `problem` and `busy` (something running); on black and white
   they are an empty, a hatched, a full and a half-filled box.
 
-The server brings tiles of its own from the Info tab (`rahmen.weather`, `rahmen.today`,
-`rahmen.tomorrow`, and `rahmen.github` once GitHub is set up there). All others you fill yourself under **Info › Tiles**, or let a script or an
+The server brings tiles of its own from the Info tab, each once its source is set up there:
+- `rahmen.weather`, `rahmen.today`, `rahmen.tomorrow`;
+- `rahmen.waste`: the next pickup of every bin; from noon on, today's pickup counts as done;
+- `rahmen.trip`: the next holiday with its countdown, weather, snow and due reminders;
+- `rahmen.homework`: what is due on each child's next school day, at any time of day (the large frame's column shows homework only in the afternoon);
+- `rahmen.timetable.<child>`: one per child, with the child's name in small letters (`rahmen.timetable.mia`; a second child of the same name gets `-2`). It shows the note first, then the lessons by their period numbers, cancelled and changed ones marked. On a day without lessons it shows that child's next school day, and from 18:00 on the next day's;
+- `rahmen.github`. All others you fill yourself under **Info › Tiles**, or let a script or an
 assistant fill them.
 
 The same tiles can stand in the large frame's column: you list them under **Info › Column next to the picture** (see [Information beside the picture](information.md)). A key you list before anyone has delivered it stays empty until then. The first token with scope `tiles` whose prefix allows that key may create it, and the tile then belongs to that token.

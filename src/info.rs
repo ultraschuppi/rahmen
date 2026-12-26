@@ -119,6 +119,9 @@ pub enum Status {
 pub struct Lesson {
     pub subject: String,
     pub status: Status,
+    /// The period's number in the school's grid (a day may start with the 2nd).
+    #[serde(skip)]
+    pub no: u32,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -432,7 +435,7 @@ fn lesson(s: &str, st: Status) -> Lesson {
         other => other,
     };
     let subject = if i18n::household() == Lang::En { en } else { s };
-    Lesson { subject: subject.into(), status: st }
+    Lesson { subject: subject.into(), status: st, no: 0 }
 }
 
 /// A made-up school day, so the layouts can be judged before anything is connected.
@@ -460,6 +463,11 @@ pub fn placeholder(date: NaiveDate, afternoon: bool, school: bool) -> DayData {
             homework: vec![],
         },
     ];
+    for k in &mut kids {
+        for (i, l) in k.lessons.iter_mut().enumerate() {
+            l.no = i as u32 + 1;
+        }
+    }
     if !school {
         for k in &mut kids {
             k.lessons.clear();
@@ -1757,7 +1765,7 @@ mod preview {
                 k.lessons = ["Abiff", "DEUT", "Mathe", "Bio", "Ph", "KIRS", "Sport", "Info"]
                     .iter()
                     .enumerate()
-                    .map(|(i, s)| Lesson { subject: s.to_string(), status: if i == 5 { Status::Cancelled } else { Status::Normal } })
+                    .map(|(i, s)| Lesson { subject: s.to_string(), status: if i == 5 { Status::Cancelled } else { Status::Normal }, no: i as u32 + 1 })
                     .collect();
                 k.note = Some((
                     Status::Cancelled,
