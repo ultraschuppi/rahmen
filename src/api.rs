@@ -638,10 +638,12 @@ pub async fn settings_get(State(st): State<Shared>) -> R {
     let s = st.db.settings();
     let mounts: Vec<Value> = mounts().iter().map(|(k, v)| json!({"id": k, "label": v})).collect();
     // passwords never leave the server
-    let shown = Settings { info: s.info.masked(), ..s.clone() };
+    let mut shown = Settings { info: s.info.masked(), ..s.clone() };
+    sources::registry::mask(&mut shown);
     // how the main frame hangs: its own setting where it has one
     let frame_mount = st.db.main_frame().map_or_else(|| s.display.mount.clone(), |d| d.hangs(&s.display.mount));
-    Ok(Json(json!({ "settings": shown, "mounts": mounts, "frame_mount": frame_mount, "battery_estimate": battery_estimate(&s) })).into_response())
+    let source_defs = sources::registry::described(&s, crate::i18n::lang());
+    Ok(Json(json!({ "settings": shown, "mounts": mounts, "frame_mount": frame_mount, "battery_estimate": battery_estimate(&s), "source_defs": source_defs })).into_response())
 }
 
 pub async fn settings_put(State(st): State<Shared>, Json(s): Json<Settings>) -> R {
@@ -655,19 +657,14 @@ pub async fn settings_put(State(st): State<Shared>, Json(s): Json<Settings>) -> 
 pub(crate) fn save_settings(st: &Shared, mut s: Settings) -> Result<(), ApiError> {
     // an older page may still send the old form ("BY" for the region)
     s.migrate();
-    let known = st.db.settings().info;
+    let stored = st.db.settings();
+    let known = stored.info.clone();
     // first the stored shape (a pasted address → server and login name), then the passwords:
     // they only come back for the server they are stored for
     s.info.untis.kids.iter_mut().for_each(sources::untis::tidy);
     s.info.unmask(&known);
-    let g = &mut s.info.github;
-    g.token = g.token.trim().to_string();
-    // each once: GitHub does not tell upper from lower case in names
-    let mut seen = std::collections::HashSet::new();
-    g.repos = g.repos.iter().map(|r| sources::github::tidy_repo(r)).filter(|r| !r.is_empty() && seen.insert(r.to_lowercase())).collect();
-    if let Some(r) = g.repos.iter().find(|r| !sources::github::valid_repo(r)) {
-        return Err(bad(&tr!("“{r}”: a repository is written owner/name.", "„{r}“: Ein Repository schreibt sich owner/name.")));
-    }
+    sources::registry::unmask(&mut s, &stored);
+    sources::registry::tidy(&mut s).map_err(|e| bad(&e))?;
     if s.info.untis.kids.iter().any(|k| k.configured() && k.name.trim().is_empty()) {
         return Err(bad(&tr!("Every child needs a name.", "Jedes Kind braucht einen Namen.")));
     }

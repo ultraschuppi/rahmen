@@ -9,6 +9,7 @@
 pub mod github;
 pub mod guard;
 pub mod ical;
+pub mod registry;
 pub mod untis;
 pub mod waste;
 pub mod ski;
@@ -28,12 +29,10 @@ use crate::settings::{Settings, Trip, UntisKid};
 pub const WEATHER: &str = "weather";
 pub const CALENDAR: &str = "calendar";
 pub const UNTIS: &str = "untis";
-pub const GITHUB: &str = "github";
 
 /// How long cached data is good for.
 const WEATHER_TTL: i64 = 60 * 60;
 const CALENDAR_TTL: i64 = 30 * 60;
-const GITHUB_TTL: i64 = 60 * 60;
 /// The holiday's weather: far ahead it changes slowly.
 const TRIP_TTL: i64 = 3 * 60 * 60;
 /// Open-Meteo's longest forecast.
@@ -165,11 +164,6 @@ pub fn trip_key(t: &Trip) -> String {
 /// The sea temperature at a trip's place (empty inland).
 pub fn sea_key(t: &Trip) -> String {
     format!("trip-sea-{}", short_hash(&format!("{:.3},{:.3}", t.lat, t.lon)))
-}
-
-/// Changes with the token and the list, so new settings never show the old ones' counts.
-pub fn github_key(g: &crate::settings::Github) -> String {
-    short_hash(&format!("{}|{}", g.token.trim(), g.repos.join(" ")))
 }
 
 pub fn kid_key(k: &UntisKid) -> String {
@@ -304,14 +298,6 @@ pub fn refresh(db: &Db, s: &Settings, tz: Tz, force: bool) {
             note(db, CALENDAR, &key, &trh!("Calendar {name}", "Kalender {name}"), r);
         }
     }
-    // GitHub
-    let keep: Vec<String> = i.github.configured().then(|| github_key(&i.github)).into_iter().collect();
-    db.cache_retain(GITHUB, &keep);
-    if let Some(key) = keep.first() {
-        if stale(db, GITHUB, key, GITHUB_TTL, force) {
-            note(db, GITHUB, key, "GitHub", github::fetch(&i.github, now()).and_then(|d| Ok(serde_json::to_string(&d)?)));
-        }
-    }
     // Untis
     let keep: Vec<String> = i.untis.kids.iter().filter(|k| k.configured()).map(kid_key).collect();
     db.cache_retain(UNTIS, &keep);
@@ -325,6 +311,9 @@ pub fn refresh(db: &Db, s: &Settings, tz: Tz, force: bool) {
             note(db, UNTIS, &key, &format!("Untis {}", k.name), r);
         }
     }
+    // the sources that describe themselves, last: each has a time budget, but none should
+    // hold up the household's own
+    registry::refresh(db, s, force);
 }
 
 /// Some schools give pupils only the next school day: a fetch later in the day may no longer
@@ -456,24 +445,10 @@ pub fn status(db: &Db, s: &Settings, tz: Tz) -> Vec<SourceStatus> {
             .unwrap_or_default();
         out.push(row(UNTIS, kid_key(k), format!("Untis · {}", k.name), sum));
     }
-    if s.info.github.configured() {
-        let sum = github_activity(db, s)
-            .map(|(a, _)| match (a.len(), a.iter().map(github::Activity::total).sum::<u32>()) {
-                (0, _) => tr_in!(l, "nothing in the last 24 hours", "nichts in den letzten 24 Stunden"),
-                (1, n) => tr_in!(l, "{n} events in 1 repository in the last 24 hours", "{n} Ereignisse in 1 Repository in den letzten 24 Stunden"),
-                (r, n) => tr_in!(l, "{n} events in {r} repositories in the last 24 hours", "{n} Ereignisse in {r} Repositorys in den letzten 24 Stunden"),
-            })
-            .unwrap_or_default();
-        out.push(row(GITHUB, github_key(&s.info.github), "GitHub".into(), sum));
+    for (source, key, label, summary) in registry::status(db, s, l) {
+        out.push(row(source, key, label, summary));
     }
     out
-}
-
-/// The last counts fetched from GitHub and when, once there are any.
-pub fn github_activity(db: &Db, s: &Settings) -> Option<(Vec<github::Activity>, i64)> {
-    let g = &s.info.github;
-    let row = g.configured().then(|| db.cache_get(GITHUB, &github_key(g))).flatten()?;
-    Some((serde_json::from_str(&row.json?).ok()?, row.ok_at?))
 }
 
 // -- cache → DayData --------------------------------------------------------------------

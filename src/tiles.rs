@@ -309,7 +309,7 @@ pub fn valid_key(key: &str) -> bool {
     (1..=64).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
 }
 
-fn short(s: &str, max: usize) -> String {
+pub(crate) fn short(s: &str, max: usize) -> String {
     s.trim().chars().filter(|c| !c.is_control()).take(max).collect()
 }
 
@@ -515,7 +515,7 @@ pub fn purge_trash(db: &Db) {
 
 // -- the server's own tiles ------------------------------------------------------------
 
-fn own(key: &str, label: String, body: Body, changed: i64) -> Tile {
+pub(crate) fn own(key: &str, label: String, body: Body, changed: i64) -> Tile {
     Tile { key: key.into(), label, body, summary: String::new(), updated: changed, changed, valid_minutes: None, owner: None, deleted_at: None, day: String::new() }
 }
 
@@ -524,40 +524,10 @@ fn own(key: &str, label: String, body: Body, changed: i64) -> Tile {
 /// never look newer than they are.
 pub fn built_in(sc: &Sched, date: NaiveDate) -> Vec<Tile> {
     let mut out = of_the_day(sc, date);
-    if let Some((activity, at)) = crate::sources::github_activity(sc.db, &sc.s) {
-        out.push(github(&activity, at));
-    }
+    out.extend(crate::sources::registry::tiles(sc.db, &sc.s));
     out
 }
 
-/// How long the GitHub tile counts as fresh: its source is fetched every hour.
-const GITHUB_VALID_MIN: i64 = 180;
-
-/// `rahmen.github`: a line per repository with something going on, its issues, pull requests
-/// and comments of the last 24 hours as columns under a line naming them. Empty when all is quiet.
-fn github(activity: &[crate::sources::github::Activity], at: i64) -> Tile {
-    let cell = |value: String| Cell { state: None, value };
-    let count = |n: u32| cell(if n > 0 { n.to_string() } else { String::new() });
-    // the owner only where the repositories have more than one
-    let one_owner = activity.windows(2).all(|w| w[0].repo.split('/').next() == w[1].repo.split('/').next());
-    let name = |a: &crate::sources::github::Activity| if one_owner { a.name().to_string() } else { a.repo.clone() };
-    let mut lines = vec![];
-    if !activity.is_empty() {
-        let heads = [trh!("Issues", "Issues"), trh!("PRs", "PRs"), trh!("Comm.", "Komm.")];
-        lines.push(Line::Row(Row { text: String::new(), cells: heads.into_iter().map(cell).collect(), indent: 0, head: false }));
-    }
-    for a in activity.iter().take(MAX_LINES - 1) {
-        let mut cells = vec![count(a.issues), count(a.pulls), count(a.comments)];
-        while cells.last().is_some_and(|c| c.value.is_empty()) {
-            cells.pop();
-        }
-        lines.push(Line::Row(Row { text: name(a), cells, indent: 0, head: false }));
-    }
-    let mut tile = own("rahmen.github", trh!("GitHub, 24 h", "GitHub, 24 h"), Body::List { lines }, at);
-    tile.summary = short(&activity.iter().take(3).map(|a| format!("{} {}", name(a), a.total())).collect::<Vec<_>>().join(", "), MAX_SUMMARY);
-    tile.valid_minutes = Some(GITHUB_VALID_MIN);
-    tile
-}
 
 fn of_the_day(sc: &Sched, date: NaiveDate) -> Vec<Tile> {
     let Some(d) = crate::sources::day_data(sc.db, &sc.s, date, false, false) else { return vec![] };
@@ -736,7 +706,7 @@ mod tests {
     /// and nothing at all when the repositories are quiet.
     #[test]
     fn github_activity_as_a_list() {
-        use crate::sources::github::Activity;
+        use crate::sources::github::{tile as github, Activity};
         let a = |repo: &str, issues, pulls, comments| Activity { repo: repo.into(), issues, pulls, comments };
         let t = github(&[a("octocat/hello", 2, 7, 1), a("octocat/quiet-ish", 1, 0, 0)], 1_000);
         assert_eq!((t.key.as_str(), t.updated, t.summary.as_str()), ("rahmen.github", 1_000, "hello 10, quiet-ish 1"));
@@ -763,11 +733,12 @@ mod tests {
     #[test]
     #[ignore]
     fn github_live() {
-        let g = crate::settings::Github { token: std::env::var("GITHUB_TOKEN").unwrap(), repos: std::env::var("GITHUB_REPOS").unwrap_or_default().split_whitespace().map(str::to_string).collect() };
-        let activity = crate::sources::github::fetch(&g, now()).unwrap();
+        use crate::sources::{github, registry::Client};
+        let repos: Vec<String> = std::env::var("GITHUB_REPOS").unwrap_or_default().split_whitespace().map(str::to_string).collect();
+        let activity = github::fetch(&Client::new(&github::DEF), &std::env::var("GITHUB_TOKEN").unwrap(), &repos, now()).unwrap();
         println!("{activity:?}");
         let db = db();
-        let png = crate::pages::tile_preview(&Sched::new(&db), &crate::panels::Hung::flat(&crate::panels::E1002), &github(&activity, now())).unwrap();
+        let png = crate::pages::tile_preview(&Sched::new(&db), &crate::panels::Hung::flat(&crate::panels::E1002), &github::tile(&activity, now())).unwrap();
         let path = std::env::temp_dir().join("rahmen-github.png");
         std::fs::write(&path, png).unwrap();
         println!("{}", path.display());

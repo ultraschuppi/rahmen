@@ -300,7 +300,7 @@ pub const ALL: &[Op] = &[
     },
     Op {
         name: "settings_set",
-        about: "Changes settings. Send only what changes, shaped like settings_get, e.g. {\"schedule\": {\"paused\": true}}; a list is replaced as a whole. Calendars and school logins hold secrets and are set in the web app only.",
+        about: "Changes settings. Send only what changes, shaped like settings_get, e.g. {\"schedule\": {\"paused\": true}}; a list is replaced as a whole. Calendars, school logins and the secret fields of sources (like GitHub's token) are set in the web app only.",
         needs: Needs::All,
         reads: false,
         args: schema!(r#""settings": {"type": "object", "description": "The part of the settings that changes"}"#, r#"["settings"]"#),
@@ -801,7 +801,7 @@ fn public_settings(s: &Settings) -> Value {
     let mut v = serde_json::to_value(s).unwrap_or_default();
     v["info"]["calendars"] = s.info.calendars.iter().map(|c| json!({ "name": c.name })).collect();
     v["info"]["untis"] = json!({ "kids": s.info.untis.kids.iter().map(|k| json!({ "name": k.name })).collect::<Vec<_>>() });
-    v["info"]["github"] = json!({ "repos": s.info.github.repos });
+    v["sources"] = sources::registry::public(s);
     v
 }
 
@@ -832,8 +832,11 @@ fn settings_set(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
     let Some(patch @ Value::Object(sent)) = v.get("settings") else {
         return Err(bad("'settings' is needed: an object with what changes"));
     };
-    if sent.get("info").and_then(Value::as_object).is_some_and(|i| i.contains_key("calendars") || i.contains_key("untis") || i.contains_key("github")) {
-        return Err(forbidden("calendars, school logins and the GitHub token are secrets: they are set in the web app"));
+    if sent.get("info").and_then(Value::as_object).is_some_and(|i| i.contains_key("calendars") || i.contains_key("untis")) {
+        return Err(forbidden("calendars and school logins are secrets: they are set in the web app"));
+    }
+    if let Some(k) = sources::registry::secrets_in(patch).first() {
+        return Err(forbidden(format!("'{k}' is a secret: it is set in the web app")));
     }
     let old = st.db.settings();
     let mut all = serde_json::to_value(&old).map_err(failed)?;
@@ -849,10 +852,10 @@ fn settings_set(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
         return Err(bad(format!("a ski resort's address must be its bergfex snow report, not '{}'", sources::without_paths(&u))));
     }
     // whatever was sent: these two stay exactly as stored, also when the web app saved meanwhile
-    let stored = st.db.settings().info;
-    new.info.calendars = stored.calendars;
-    new.info.untis = stored.untis;
-    new.info.github = stored.github;
+    let stored = st.db.settings();
+    sources::registry::keep_secrets(&mut new, &stored);
+    new.info.calendars = stored.info.calendars;
+    new.info.untis = stored.info.untis;
     crate::api::save_settings(st, new).map_err(api_err)?;
     Ok(Out::Json(json!({ "settings": public_settings(&st.db.settings()) })))
 }
@@ -1148,6 +1151,27 @@ mod through_the_router {
         (Arc::new(AppState { db, paths, port: 8765, auth: Default::default() }), dir)
     }
 
+    /// A page loaded before GitHub moved to `sources` sends what is typed under `info.github`,
+    /// next to the mask under `sources.github`: a typed token wins, an empty one changes nothing.
+    #[tokio::test]
+    async fn an_old_page_still_sets_the_github_token() {
+        let (st, dir) = state();
+        let mut s = st.db.settings();
+        s.sources.insert("github".into(), json!({ "token": "old-sesame", "repos": [] }));
+        st.db.save_settings(&s).unwrap();
+        let sent = |github: Value| {
+            let mut v = serde_json::to_value(st.db.settings()).unwrap();
+            v["info"]["github"] = github;
+            v["sources"]["github"]["token"] = json!(crate::settings::PASSWORD_MASK);
+            serde_json::from_value::<Settings>(v).unwrap()
+        };
+        assert!(crate::api::save_settings(&st, sent(json!({ "token": "", "repos": ["octocat/hello-world"] }))).is_ok());
+        assert_eq!(st.db.settings().sources["github"]["token"], "old-sesame");
+        assert!(crate::api::save_settings(&st, sent(json!({ "token": "new-sesame", "repos": ["octocat/hello-world"] }))).is_ok());
+        assert_eq!(st.db.settings().sources["github"], json!({ "token": "new-sesame", "repos": ["octocat/hello-world"] }));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[tokio::test]
     async fn tokens_reach_as_far_as_their_scope() {
         let (st, dir) = state();
@@ -1237,7 +1261,7 @@ mod through_the_router {
         let mut s = st.db.settings();
         s.info.calendars = vec![crate::settings::Calendar { name: "Family".into(), url: "https://calendar.example/private-abc123/basic.ics".into(), ..Default::default() }];
         s.info.untis.kids = vec![crate::settings::UntisKid { name: "Kid".into(), server: "school.example".into(), school: "gym".into(), user: "kid.login".into(), password: "hunter2".into(), ..Default::default() }];
-        s.info.github = crate::settings::Github { token: "github_pat_sesame".into(), repos: vec!["octocat/hello-world".into()] };
+        s.sources.insert("github".into(), json!({ "token": "github_pat_sesame", "repos": ["octocat/hello-world"] }));
         st.db.save_settings(&s).unwrap();
         let (agent, laptop) = (tokens::create(&st.db, "agent", Scope::All, "").unwrap().1, tokens::create(&st.db, "laptop", Scope::Tiles, "").unwrap().1);
 
@@ -1264,7 +1288,8 @@ mod through_the_router {
         let set = |body: Value| call(&st, "POST", "/api/op/settings_set", &agent, json!({ "settings": body }));
         assert_eq!(set(json!({ "info": { "calendars": [] } })).await.0, 403);
         assert_eq!(set(json!({ "info": { "untis": { "kids": [] } } })).await.0, 403);
-        assert_eq!(set(json!({ "info": { "github": { "token": "other" } } })).await.0, 403);
+        assert_eq!(set(json!({ "sources": { "github": { "token": "other" } } })).await.0, 403);
+        assert_eq!(set(json!({ "sources": { "github": null } })).await.0, 403);
         let (code, v) = set(json!({ "schedule": { "pause": true } })).await;
         assert!(code == 400 && v["error"].as_str().unwrap().contains("schedule.pause"), "{v}");
         assert_eq!(set(json!({ "info": { "ski": [{ "name": "x", "url": "http://192.168.1.1/admin" }] } })).await.0, 400);
@@ -1273,7 +1298,19 @@ mod through_the_router {
         assert!(st.db.settings().info.ski.is_empty());
         assert_eq!(set(json!({ "schedule": { "timezone": "Nowhere/None" } })).await.0, 400);
         assert_eq!(st.db.settings().info.untis.kids[0].password, "hunter2");
-        assert_eq!(st.db.settings().info.github, s.info.github);
+        assert_eq!(st.db.settings().sources["github"]["token"], "github_pat_sesame");
+        // what is not secret may change; the token stays
+        let (code, v) = set(json!({ "sources": { "github": { "repos": ["octocat/spoon-knife"] } } })).await;
+        assert_eq!(code, 200, "{v}");
+        assert_eq!(v["settings"]["sources"]["github"], json!({ "repos": ["octocat/spoon-knife"] }));
+        assert_eq!(st.db.settings().sources["github"], json!({ "token": "github_pat_sesame", "repos": ["octocat/spoon-knife"] }));
+        // no way around: the sources as a whole, a source as a string, too many repositories
+        let before = st.db.settings();
+        assert_eq!(set(json!({ "sources": null })).await.0, 400);
+        assert_eq!(set(json!({ "sources": { "github": "x" } })).await.0, 403);
+        let many: Vec<String> = (0..101).map(|i| format!("octocat/r{i}")).collect();
+        assert_eq!(set(json!({ "sources": { "github": { "repos": many } } })).await.0, 400);
+        assert_eq!(st.db.settings(), before);
 
         // the log names hosts, never the path of an address
         st.db.event("warn", "Calendar: HTTP 404 from https://calendar.example/private-abc123/basic.ics", None);

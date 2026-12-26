@@ -82,3 +82,22 @@ a real household into the repository.
 - New data routes go behind sign-in (the `ui` router in `src/main.rs`); routes for the frame stay
   LAN-only (`auth::lan_only`).
 - Releases: a tag `vX.Y.Z` equal to the version in `Cargo.toml` builds and publishes everything.
+
+## Adding a data source
+
+A new source describes itself in one file under `src/sources/` with a `registry::Def`:
+- the fields the web app asks for, each `Text`, `Lines` or `Secret`;
+- the hosts it may reach;
+- how often it is fetched;
+- how it fetches;
+- the `rahmen.<id>` tiles it makes from what it fetched.
+
+Add it to `registry::ALL`; `src/sources/github.rs` is the example.
+
+Its settings live in `settings.sources.<id>`. The registry does the rest:
+- the page under Info;
+- the status line;
+- masking `Secret` fields towards the web app;
+- keeping them out of `settings_get` and `settings_set`.
+
+It reaches the network only through the `registry::Client` it is given: https to its `hosts`, no redirects. Its secrets cannot go anywhere else.
