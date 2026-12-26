@@ -1264,7 +1264,7 @@ mod waste_tests {
 
     #[test]
     fn waste_calendar_by_name_address_or_content() {
-        let c = |name: &str, url: &str| crate::settings::Calendar { name: name.into(), url: url.into(), multiday: true, waste: None };
+        let c = |name: &str, url: &str| crate::settings::Calendar { name: name.into(), url: url.into(), multiday: true, waste: None, key: String::new() };
         let ev = |title: &str| ical::CalEvent {
             date: NaiveDate::from_ymd_opt(2026, 12, 29).unwrap(),
             start: None,

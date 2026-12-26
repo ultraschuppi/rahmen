@@ -1579,7 +1579,7 @@ infoPages.kalender = () => infoPage({
         <label class="switch small"><span>${t('Multi-day events under “The next days”', 'Mehrtägige Termine unter „Die nächsten Tage“')}<br><span class="muted">${t('such as business trips or school trips, so nobody forgets them', 'etwa Dienstreisen oder Klassenfahrten, damit sie niemand vergisst')}</span></span><input type="checkbox" data-cm="${i}" ${c.multiday !== false ? 'checked' : ''}></label>
         <div class="row"><button data-ctest="${i}">${t('Test connection', 'Verbindung testen')}</button><span class="small muted grow" id="ctest${i}"></span></div></div>`).join('')}
       <button id="cadd">${t('＋ Calendar', '＋ Kalender')}</button>
-      <p class="small muted">${t('Google Calendar: the calendar’s settings › “Integrate calendar” › copy the <b>secret address in iCal format</b>. The address is secret like a password and stays on this server.', 'Google Kalender: Einstellungen des Kalenders › „Kalender integrieren“ › <b>Privatadresse im iCal-Format</b> kopieren. Die Adresse ist geheim wie ein Passwort und bleibt auf diesem Server.')}</p>
+      <p class="small muted">${t('Google Calendar: the calendar’s settings › “Integrate calendar” › copy the <b>secret address in iCal format</b>. The address is secret like a password and stays on this server: once saved, only its host shows here. To change it, paste the new one over it.', 'Google Kalender: Einstellungen des Kalenders › „Kalender integrieren“ › <b>Privatadresse im iCal-Format</b> kopieren. Die Adresse ist geheim wie ein Passwort und bleibt auf diesem Server: Gespeichert ist hier nur noch ihr Server zu sehen. Zum Ändern die neue darüber einfügen.')}</p>
     </section>
     <section class="card"><h2>${t('Waste collection calendar', 'Abfuhrkalender')}</h2>
       <label class="field">${t('Collection service', 'Abfuhrdienst')}<select id="wprov"></select></label>
@@ -1597,6 +1597,19 @@ infoPages.kalender = () => infoPage({
   wire: (ctx) => {
     const info = ctx.s.info;
     $$('[data-c]').forEach((i) => i.onchange = () => { info.calendars[i.dataset.i][i.dataset.c] = i.value.trim(); ctx.touch(); });
+    // a stored link shows as its host and dots: whatever is typed or pasted into it replaces
+    // all of it (a select() on focus alone is undone by Safari's mouseup)
+    const masked = (i) => i.value.includes('••••••••');
+    $$('[data-c="url"]').forEach((i) => {
+      i.onfocus = () => { if (masked(i)) i.select(); };
+      i.addEventListener('paste', (e) => {
+        if (!masked(i)) return;
+        e.preventDefault();
+        i.value = (e.clipboardData ? e.clipboardData.getData('text') : '').trim();
+        i.dispatchEvent(new Event('change'));
+      });
+      i.addEventListener('beforeinput', (e) => { if (masked(i) && /^(insert|delete)/.test(e.inputType)) i.value = ''; });
+    });
     $$('[data-cdel]').forEach((b) => b.onclick = () => { info.calendars.splice(b.dataset.cdel, 1); ctx.redraw(); });
     $$('[data-cm]').forEach((i) => i.onchange = () => { info.calendars[i.dataset.cm].multiday = i.checked; ctx.touch(); });
     $('#cadd').onclick = () => { info.calendars.push({ name: '', url: '', multiday: true }); ctx.redraw(); };
@@ -1604,7 +1617,7 @@ infoPages.kalender = () => infoPage({
       const c = info.calendars[b.dataset.ctest]; const out = $('#ctest' + b.dataset.ctest);
       if (!c.url.trim()) { out.textContent = t('Address missing', 'Adresse fehlt'); out.style.color = 'var(--red)'; return; }
       b.disabled = true; out.textContent = t('Fetching …', 'Hole …'); out.style.color = '';
-      try { const r = await api('/api/info/calendar-test', { method: 'POST', json: { url: c.url } }); out.textContent = r.message; out.style.color = r.ok ? 'var(--green)' : 'var(--red)'; } catch (e) { out.textContent = e.message; out.style.color = 'var(--red)'; }
+      try { const r = await api('/api/info/calendar-test', { method: 'POST', json: { url: c.url, key: c.key || '' } }); out.textContent = r.message; out.style.color = r.ok ? 'var(--green)' : 'var(--red)'; } catch (e) { out.textContent = e.message; out.style.color = 'var(--red)'; }
       b.disabled = false;
     });
     $$('[data-cw]').forEach((i) => i.onchange = () => {
@@ -1617,7 +1630,8 @@ infoPages.kalender = () => infoPage({
     let provs = [];
     const say = (msg, bad) => { out.textContent = msg; out.style.color = bad ? 'var(--red)' : ''; };
     const fill = (sel, items, first) => { sel.innerHTML = `<option value="">${first}</option>` + items.map((i) => `<option value="${esc(i.id)}">${esc(i.label)}</option>`).join(''); };
-    const addCal = (url, note) => {
+    const addCal = (url, note, stored) => {
+      if (stored) { say((note ? note + ' · ' : '') + t('This calendar is stored already.', 'Dieser Kalender ist schon eingetragen.')); return; }
       if (!info.calendars.some((c) => c.url === url)) info.calendars.push({ name: t('Waste collection', 'Abfuhrtermine'), url, multiday: false, waste: true });
       ctx.redraw();
       toast((note ? note + ' · ' : '') + t('Added. Save at the top, then it will be fetched.', 'Eingetragen. Oben speichern, dann wird er geholt.'));
@@ -1659,7 +1673,7 @@ infoPages.kalender = () => infoPage({
       for (const u of tries) {
         try {
           const r = await api('/api/info/calendar-test', { method: 'POST', json: { url: u } });
-          if (r.ok) { add.disabled = false; addCal(u, r.message); return; }
+          if (r.ok) { add.disabled = false; addCal(u, r.message, r.stored); return; }
           last = r.message;
         } catch (e) { last = e.message; }
       }
@@ -1682,7 +1696,7 @@ infoPages.kalender = () => infoPage({
       go.disabled = true; say(t('Searching …', 'Suche …'));
       try {
         const r = await api('/api/info/waste-feed', { method: 'POST', json: { provider: prov.value, town: town.value, street: street.value, number: nr.value } });
-        addCal(r.url);
+        addCal(r.url, '', r.stored);
       } catch (e) { say(e.message, true); go.disabled = false; }
     };
   },

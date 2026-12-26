@@ -326,11 +326,30 @@ pub struct Calendar {
     /// by its name, address or entries, as calendars saved before this field were.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waste: Option<bool>,
+    /// Only between the server and the web app, never stored: which stored link a masked
+    /// `url` ("calendar.google.com/••••") stands for (`sources::cal_key` of it).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub key: String,
 }
 
 impl Default for Calendar {
     fn default() -> Self {
-        Calendar { name: String::new(), url: String::new(), multiday: true, waste: None }
+        Calendar { name: String::new(), url: String::new(), multiday: true, waste: None, key: String::new() }
+    }
+}
+
+impl Calendar {
+    /// The stored link a calendar from the web app stands for: the one with its `key`, when
+    /// the web app sent back its mask unchanged. None when `url` is no mask; an empty link for
+    /// a mask that stands for nothing stored.
+    pub fn stored_link(&self, stored: &[Calendar]) -> Option<String> {
+        let sent = self.url.trim();
+        let is_mask = sent.strip_suffix(PASSWORD_MASK).and_then(|h| h.strip_suffix('/')).is_some_and(|h| !h.is_empty() && !h.contains('/'));
+        if !is_mask {
+            return None;
+        }
+        let old = stored.iter().find(|o| !self.key.is_empty() && crate::sources::cal_key(&o.url) == self.key && crate::sources::registry::link_mask(o.url.trim()) == sent);
+        Some(old.map(|o| o.url.clone()).unwrap_or_default())
     }
 }
 
@@ -495,9 +514,14 @@ impl Info {
             .min_by_key(|((from, _), _)| *from)
             .map(|(_, t)| t)
     }
-    /// A copy for the web app: passwords replaced by the mask.
+    /// A copy for the web app: passwords replaced by the mask, calendar links by their host
+    /// and the mask (a secret address is a password).
     pub fn masked(&self) -> Info {
         let mut i = self.clone();
+        for c in i.calendars.iter_mut().filter(|c| !c.url.trim().is_empty()) {
+            c.key = crate::sources::cal_key(&c.url);
+            c.url = crate::sources::registry::link_mask(c.url.trim());
+        }
         for k in &mut i.untis.kids {
             if !k.password.is_empty() {
                 k.password = PASSWORD_MASK.into();
@@ -505,6 +529,67 @@ impl Info {
         }
         i
     }
+    /// Takes the stored calendar links back where the web app sent their mask. Refuses the
+    /// whole save rather than lose a calendar: a mask that stands for nothing stored (another
+    /// page changed the calendars meanwhile), a link with a mask's dots in it (pasted into the
+    /// mask), and anything that is no web address, as far as it is new: a link stored already
+    /// (an operation, a page from before the masks send them in full) passes as it is. A full
+    /// link beside the mask of the same one is dropped: the waste search may add one that is
+    /// stored, which the page cannot see.
+    pub fn take_calendar_links(&mut self, stored: &Info) -> Result<(), String> {
+        // per calendar: 0 = came as a mask, 1 = in full and stored already, 2 = new
+        let mut came = vec![];
+        for c in &mut self.calendars {
+            let sent = c.url.trim().to_string();
+            let link = c.stored_link(&stored.calendars);
+            // a full link that is stored already is not new (an operation, a page from before
+            // the masks): it is neither checked nor dropped as a duplicate
+            let known = link.is_none() && !sent.is_empty() && stored.calendars.iter().any(|o| o.url.trim() == sent);
+            came.push(if link.is_some() { 0 } else if known { 1 } else { 2 });
+            match link {
+                None if known => c.url = sent,
+                Some(url) if url.is_empty() => {
+                    return Err(tr!(
+                        "The calendars were changed elsewhere in the meantime. Reload the page and save again.",
+                        "Die Kalender wurden inzwischen anderswo geändert. Bitte die Seite neu laden und noch einmal speichern."
+                    ))
+                }
+                Some(url) => c.url = url,
+                None => {
+                    let name = c.name.trim();
+                    if sent.contains(PASSWORD_MASK) {
+                        return Err(tr!(
+                            "Calendar “{name}”: the new link landed inside the stored one. Clear the field, then paste the link.",
+                            "Kalender „{name}“: Der neue Link ist in den gespeicherten geraten. Das Feld leeren, dann den Link einfügen."
+                        ));
+                    }
+                    let lower = sent.to_ascii_lowercase();
+                    if !sent.is_empty() && !["https://", "http://", "webcal://"].iter().any(|p| lower.starts_with(p)) {
+                        return Err(tr!("Calendar “{name}”: the link must start with https://.", "Kalender „{name}“: Der Link muss mit https:// beginnen."));
+                    }
+                    c.url = sent;
+                }
+            }
+            c.key.clear();
+        }
+        let links: Vec<String> = self.calendars.iter().map(|c| c.url.clone()).collect();
+        let mut i = 0;
+        self.calendars.retain(|c| {
+            let me = i;
+            i += 1;
+            let same = |j: usize| j != me && links[j] == c.url;
+            let dup = match came[me] {
+                0 => false,
+                // the waste search re-adding a stored link, which the page sees only as a mask
+                1 => (0..links.len()).any(|j| same(j) && came[j] == 0),
+                // a new one: once, and not again beside one that is stored
+                _ => (0..links.len()).any(|j| same(j) && (came[j] != 2 || j < me)),
+            };
+            c.url.is_empty() || !dup
+        });
+        Ok(())
+    }
+
     /// Takes the stored passwords back where the web app sent the mask.
     pub fn unmask(&mut self, stored: &Info) {
         for k in &mut self.untis.kids {
@@ -558,6 +643,78 @@ mod stored_passwords {
         // another server never gets it, whatever else matches
         assert_eq!(sent("attacker.example", "gym"), "");
         assert_eq!(sent("", "gym"), "");
+    }
+
+    /// Calendar links go to the web app as host and mask, and come back as stored: each by its
+    /// own key, also when another calendar on the same host was removed before it.
+    #[test]
+    fn calendar_links_are_masked_and_kept() {
+        let cal = |name: &str, url: &str| Calendar { name: name.into(), url: url.into(), ..Default::default() };
+        let mut stored = Info::default();
+        stored.calendars = vec![cal("Mum", "https://calendar.google.com/calendar/ical/a/private-1/basic.ics"), cal("Dad", "https://calendar.google.com/calendar/ical/b/private-2/basic.ics"), cal("Bins", "https://u:pw@cloud.example.org/x.ics")];
+        let shown = stored.masked();
+        let text = serde_json::to_string(&shown).unwrap();
+        assert!(!text.contains("private-") && !text.contains("pw@") && !text.contains("/x.ics"), "{text}");
+        assert_eq!(shown.calendars[0].url, format!("calendar.google.com/{PASSWORD_MASK}"));
+        assert_eq!(shown.calendars[2].url, format!("cloud.example.org/{PASSWORD_MASK}"));
+        // sent back as shown, Mum removed and Dad renamed: Dad keeps his own link
+        let mut sent: Info = serde_json::from_str(&text).unwrap();
+        sent.calendars.remove(0);
+        sent.calendars[0].name = "Papa".into();
+        sent.calendars.push(cal("New", "https://example.net/new.ics"));
+        sent.take_calendar_links(&stored).unwrap();
+        let urls: Vec<&str> = sent.calendars.iter().map(|c| c.url.as_str()).collect();
+        assert_eq!(urls, [stored.calendars[1].url.as_str(), stored.calendars[2].url.as_str(), "https://example.net/new.ics"]);
+        assert!(sent.calendars.iter().all(|c| c.key.is_empty()));
+        assert!(!serde_json::to_string(&sent).unwrap().contains("\"key\""));
+        // a mask with another key or host stands for nothing: the save is refused, not a calendar lost
+        let refused = |edit: &dyn Fn(&mut Info)| {
+            let mut i = shown.clone();
+            edit(&mut i);
+            i.take_calendar_links(&stored).is_err()
+        };
+        assert!(refused(&|i| i.calendars[0].key = crate::sources::cal_key(&stored.calendars[2].url)));
+        assert!(refused(&|i| i.calendars[1].url = format!("evil.example/{PASSWORD_MASK}")));
+        // an old page without the key, and one whose calendars changed elsewhere since
+        assert!(refused(&|i| i.calendars[0].key.clear()));
+        let mut moved = stored.clone();
+        moved.calendars[0].url = "https://calendar.google.com/calendar/ical/a/private-9/basic.ics".into();
+        assert!(shown.clone().take_calendar_links(&moved).is_err());
+        // a paste into the mask, and no address at all
+        assert!(refused(&|i| i.calendars[0].url = format!("calendar.google.com/{PASSWORD_MASK}https://calendar.google.com/x.ics")));
+        assert!(refused(&|i| i.calendars[0].url = "calendar.google.com/x.ics".into()));
+        assert!(refused(&|i| i.calendars[0].url = "javascript:alert(1)".into()));
+        // webcal and an emptied row are fine
+        let mut ok = shown.clone();
+        ok.calendars[0].url = "webcal://example.net/a.ics".into();
+        ok.calendars[1].url = String::new();
+        assert!(ok.take_calendar_links(&stored).is_ok());
+    }
+
+    /// The waste search adding a link that is stored already: the full one goes. The same link
+    /// stored twice (two names, say) stays twice.
+    #[test]
+    fn a_link_that_is_there_already_is_dropped() {
+        let cal = |name: &str, url: &str| Calendar { name: name.into(), url: url.into(), ..Default::default() };
+        let bins = "https://waste.example.org/feed.ics?street=1";
+        let mut stored = Info::default();
+        stored.calendars = vec![cal("Bins", bins), cal("Bins too", bins)];
+        let mut sent = stored.masked();
+        sent.calendars.push(cal("Waste collection", bins));
+        sent.take_calendar_links(&stored).unwrap();
+        assert_eq!(sent.calendars.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Bins", "Bins too"]);
+        // the same calendars in full, as an operation or an old page sends them: all stay, also
+        // a link from before the checks
+        let mut legacy = stored.clone();
+        legacy.calendars.push(cal("Old", "calendar.example.org/feed.ics"));
+        let mut again = legacy.clone();
+        again.take_calendar_links(&legacy).unwrap();
+        assert_eq!(again.calendars, legacy.calendars);
+        // two new rows with one link: the first stays
+        let mut fresh = Info::default();
+        fresh.calendars = vec![cal("A", "https://x.example/a.ics"), cal("B", "https://x.example/a.ics")];
+        fresh.take_calendar_links(&Info::default()).unwrap();
+        assert_eq!(fresh.calendars.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["A"]);
     }
 
     #[test]

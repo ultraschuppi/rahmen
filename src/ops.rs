@@ -1283,6 +1283,60 @@ mod through_the_router {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Saving from the web app: masked calendar links stay; a stale mask or a paste into one
+    /// refuses the save instead of losing a calendar.
+    #[tokio::test]
+    async fn calendar_masks_on_save() {
+        let (st, dir) = state();
+        let cal = |name: &str, url: &str| crate::settings::Calendar { name: name.into(), url: url.into(), ..Default::default() };
+        let mut s = st.db.settings();
+        s.info.calendars = vec![cal("Mum", "https://calendar.google.com/calendar/ical/a/private-1/basic.ics"), cal("Dad", "https://calendar.google.com/calendar/ical/b/private-2/basic.ics")];
+        st.db.save_settings(&s).unwrap();
+        // what a page got: masks with keys
+        let page = |st: &Shared| crate::settings::Settings { info: st.db.settings().info.masked(), ..st.db.settings() };
+        let tab_a = page(&st);
+        // saved back unchanged, with something else changed: the links stay
+        let mut sent = tab_a.clone();
+        sent.schedule.paused = true;
+        assert!(crate::api::save_settings(&st, sent).is_ok());
+        assert_eq!(st.db.settings().info.calendars, s.info.calendars);
+        // tab B gives Mum a new link; tab A, still open, saves something else: refused, Mum stays
+        let mut tab_b = page(&st);
+        tab_b.info.calendars[0].url = "https://calendar.google.com/calendar/ical/a/private-9/basic.ics".into();
+        assert!(crate::api::save_settings(&st, tab_b).is_ok());
+        let mut late = tab_a.clone();
+        late.schedule.paused = false;
+        assert!(crate::api::save_settings(&st, late).is_err());
+        let now = st.db.settings();
+        assert_eq!(now.info.calendars.len(), 2);
+        assert!(now.info.calendars[0].url.ends_with("private-9/basic.ics") && now.schedule.paused);
+        // a paste that landed inside a mask changes nothing
+        let mut garbage = page(&st);
+        let mask = garbage.info.calendars[1].url.clone();
+        garbage.info.calendars[1].url = format!("{mask}https://calendar.google.com/x.ics");
+        assert!(crate::api::save_settings(&st, garbage).is_err());
+        assert_eq!(st.db.settings().info.calendars, now.info.calendars);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An agent's settings_set saves the stored calendars as they are: a link stored twice and
+    /// one from before the link checks stay, and the operation is not refused for them.
+    #[tokio::test]
+    async fn settings_set_keeps_calendars_as_stored() {
+        let (st, dir) = state();
+        let cal = |name: &str, url: &str| crate::settings::Calendar { name: name.into(), url: url.into(), multiday: false, ..Default::default() };
+        let mut s = st.db.settings();
+        s.info.calendars = vec![cal("Bins", "https://waste.example.org/feed.ics"), cal("Bins too", "https://waste.example.org/feed.ics"), cal("Old", "calendar.example.org/feed.ics")];
+        st.db.save_settings(&s).unwrap();
+        let agent = tokens::create(&st.db, "agent", Scope::All, "").unwrap().1;
+        let (code, v) = call(&st, "POST", "/api/op/settings_set", &agent, json!({ "settings": { "schedule": { "paused": true } } })).await;
+        assert_eq!(code, 200, "{v}");
+        let now = st.db.settings();
+        assert!(now.schedule.paused);
+        assert_eq!(now.info.calendars, s.info.calendars);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Settings through an operation: everything but the secrets, which neither come out nor change.
     #[tokio::test]
     async fn settings_without_their_secrets() {
