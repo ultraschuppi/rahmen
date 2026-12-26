@@ -73,37 +73,6 @@ pub fn get_checked(url: &str) -> Result<String> {
     Ok(resp.body_mut().with_config().limit(32 * 1024 * 1024).read_to_string()?)
 }
 
-/// Like `get`, for an address somebody typed or sent: every hop, also one a redirect names,
-/// has to pass `allowed`, and every address it connects to the `guard`. So a page cannot send the
-/// server on to the home network.
-pub fn get_within(url: &str, allowed: fn(&str) -> bool) -> Result<String> {
-    let agent = guard::agent_for(url, 0);
-    let mut at = url.to_string();
-    for _ in 0..4 {
-        if !allowed(&at) {
-            let from = host_of(&at);
-            anyhow::bail!(tr!("{from} is not an address rahmen fetches here", "{from} ist keine Adresse, die rahmen hier abruft"));
-        }
-        let mut resp = agent.get(&at).call().map_err(|e| anyhow::anyhow!(guard::explain(&e)))?;
-        let status = resp.status();
-        if status.is_redirection() {
-            let to = resp.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
-            at = match to.strip_prefix('/') {
-                Some(_) if !to.starts_with("//") => format!("{}{}{to}", &at[..at.find("://").map_or(0, |i| i + 3)], host_of(&at)),
-                _ => to,
-            };
-            continue;
-        }
-        if !status.is_success() {
-            let (status, from) = (status.as_u16(), host_of(&at));
-            anyhow::bail!(tr!("HTTP {status} from {from}", "HTTP {status} von {from}"));
-        }
-        return Ok(resp.body_mut().with_config().limit(32 * 1024 * 1024).read_to_string()?);
-    }
-    let from = host_of(url);
-    anyhow::bail!(tr!("too many redirects from {from}", "zu viele Weiterleitungen von {from}"))
-}
-
 /// The host of an address, for messages: path and query can hold a secret (calendar links).
 pub fn host_of(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
@@ -223,7 +192,6 @@ fn untis_due(db: &Db, key: &str, s: &Settings, tz: Tz, force: bool) -> bool {
     anchors.into_iter().any(|a| ok < a && a <= t)
 }
 
-/// Pulls whatever is due. Cheap when nothing is: a few table lookups.
 /// The weather: here, at the second place, and at the next holiday with the sea there.
 pub static WEATHER_FEED: registry::Feed = registry::Feed {
     source: WEATHER,
@@ -263,6 +231,33 @@ pub static WEATHER_FEED: registry::Feed = registry::Feed {
     prune: None,
 };
 
+/// The snow reports: the household's resorts and the next holiday's, each once.
+pub static SKI_FEED: registry::Feed = registry::Feed {
+    source: WEATHER,
+    hosts: ski::HOSTS,
+    instances: |s, today| {
+        let trip = s.info.next_trip(today).map(|t| t.ski.as_slice()).unwrap_or_default();
+        let mut out: Vec<registry::Instance> = vec![];
+        for r in s.info.ski.iter().chain(trip).filter(|r| !r.url.trim().is_empty()) {
+            let key = ski_key(&r.url);
+            if out.iter().any(|i| i.key == key) {
+                continue;
+            }
+            let name = r.short();
+            let config = serde_json::json!({ "url": r.url.trim() }).as_object().cloned().unwrap_or_default();
+            out.push(registry::Instance { key, label: trh!("Snow report {name}", "Schneebericht {name}"), every: WEATHER_TTL, config });
+        }
+        out
+    },
+    fetch: |c, m| {
+        let url = m.get("url").and_then(serde_json::Value::as_str).unwrap_or_default();
+        Ok(serde_json::to_string(&ski::fetch(c, url)?)?)
+    },
+    // the weather source keeps the forecasts too
+    prune: None,
+};
+
+/// Pulls whatever is due. Cheap when nothing is: a few table lookups.
 pub fn refresh(db: &Db, s: &Settings, tz: Tz, force: bool) {
     let i = &s.info;
     let today = tz.timestamp_opt(now(), 0).unwrap().date_naive();
@@ -270,23 +265,7 @@ pub fn refresh(db: &Db, s: &Settings, tz: Tz, force: bool) {
     // days come into view early), the sea there; then the holidays
     registry::refresh_feed(db, &WEATHER_FEED, s, today, force);
     registry::refresh_feed(db, &holidays::FEED, s, today, force);
-    for r in i.ski.iter().filter(|r| !r.url.trim().is_empty()) {
-        if stale(db, WEATHER, &ski_key(&r.url), WEATHER_TTL, force) {
-            let got = ski::fetch(&r.url);
-            let name = r.short();
-            note(db, WEATHER, &ski_key(&r.url), &trh!("Snow report {name}", "Schneebericht {name}"), got.and_then(|d| Ok(serde_json::to_string(&d)?)));
-        }
-    }
-    // the next holiday's ski resorts' snow
-    if let Some(t) = i.next_trip(today) {
-        for r in t.ski.iter().filter(|r| !r.url.trim().is_empty()) {
-            if stale(db, WEATHER, &ski_key(&r.url), WEATHER_TTL, force) {
-                let got = ski::fetch(&r.url);
-                let name = r.short();
-                note(db, WEATHER, &ski_key(&r.url), &trh!("Snow report {name}", "Schneebericht {name}"), got.and_then(|d| Ok(serde_json::to_string(&d)?)));
-            }
-        }
-    }
+    registry::refresh_feed(db, &SKI_FEED, s, today, force);
     // calendars
     let keep: Vec<String> = i.calendars.iter().filter(|c| !c.url.trim().is_empty()).map(|c| cal_key(&c.url)).collect();
     db.cache_retain(CALENDAR, &keep);
@@ -1037,7 +1016,8 @@ mod tests {
         s.info.trips = vec![trip.clone()];
         let w = (WEATHER_FEED.instances)(&s, today);
         let keys: Vec<&str> = w.iter().map(|i| i.key.as_str()).collect();
-        assert_eq!(keys, ["forecast", "forecast2", trip_key(&trip).as_str(), sea_key(&trip).as_str()]);
+        // the keys as they were before the registry: a change would lose every cached forecast
+        assert_eq!(keys, ["forecast", "forecast2", "trip-1789246199", "trip-sea-1789246199"]);
         assert_eq!(w.iter().map(|i| i.every).collect::<Vec<_>>(), [WEATHER_TTL, WEATHER_TTL, TRIP_TTL, TRIP_TTL]);
         assert_eq!(w[0].config["model"], "dwd");
         assert_eq!(w[3].config["kind"], "sea");
@@ -1050,8 +1030,22 @@ mod tests {
         }
         // holidays: public ones this year and next, school ones when asked for
         let h = (holidays::FEED.instances)(&s, today);
-        let region = holidays::region(&s.schedule);
-        assert_eq!(h.iter().map(|i| i.key.clone()).collect::<Vec<_>>(), [holidays::key("public", &region, 2027), holidays::key("public", &region, 2028)]);
+        assert_eq!(h.iter().map(|i| i.key.as_str()).collect::<Vec<_>>(), ["public-DE-BY-2027", "public-DE-BY-2028"]);
+        assert_eq!(
+            weather::url(49.0, 8.4, "Europe/Berlin", "dwd", 4),
+            "https://api.open-meteo.com/v1/dwd-icon?latitude=49.0000&longitude=8.4000&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,sunrise,sunset&hourly=weather_code,temperature_2m,precipitation_probability,is_day&forecast_days=4&timezone=Europe%2FBerlin"
+        );
+        // snow reports: the household's and the next holiday's, each once, under their old keys
+        let resort = |url: &str| crate::settings::SkiResort { name: "Sölden - Ötztal".into(), url: url.into() };
+        s.info.ski = vec![resort("https://www.bergfex.at/soelden/schneebericht/")];
+        s.info.trips[0].ski = vec![resort("https://www.bergfex.at/soelden/schneebericht/"), resort("https://www.bergfex.at/obergurgl/schneebericht/"), resort(" ")];
+        let k = (SKI_FEED.instances)(&s, today);
+        assert_eq!(k.len(), 2);
+        assert_eq!(k[0].key, "ski-ecc81a74bc");
+        assert!(k[0].label.ends_with(" Sölden") && k[0].every == WEATHER_TTL, "{}", k[0].label);
+        assert!(k.iter().all(|i| ski::allowed(i.config["url"].as_str().unwrap())));
+        s.info.trips.clear();
+        assert_eq!((SKI_FEED.instances)(&s, today).len(), 1);
         s.info.school_holidays = true;
         assert_eq!((holidays::FEED.instances)(&s, today).len(), 4);
         // pruning drops the years no longer asked for, not the lists of places
@@ -1068,6 +1062,53 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A feed fetches what is due, each instance once, again only when forced or its time
+    /// has come; a failure waits for the retry; prune sees every instance's key first.
+    #[test]
+    fn a_feed_fetches_what_is_due() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        static PRUNED: AtomicUsize = AtomicUsize::new(0);
+        static FEED: registry::Feed = registry::Feed {
+            source: "test-feed",
+            hosts: &[],
+            instances: |_, _| {
+                let one = |key: &str, ok: bool| registry::Instance { key: key.into(), label: key.into(), every: 3600, config: serde_json::json!({ "ok": ok }).as_object().cloned().unwrap() };
+                vec![one("a", true), one("b", false)]
+            },
+            fetch: |_, m| {
+                CALLS.fetch_add(1, Ordering::SeqCst);
+                if m["ok"] == true { Ok("[1]".into()) } else { anyhow::bail!("down") }
+            },
+            prune: Some(|db, keys| {
+                assert_eq!(keys, ["a", "b"]);
+                // before the round's fetches: in the first round nothing is cached yet
+                if PRUNED.load(Ordering::SeqCst) == 0 {
+                    assert!(db.cache_get("test-feed", "a").is_none());
+                }
+                PRUNED.fetch_add(1, Ordering::SeqCst);
+            }),
+        };
+        let dir = std::env::temp_dir().join(format!("rahmen-feed-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::open(&dir.join("rahmen.db")).unwrap();
+        let s = Settings::default();
+        let today = NaiveDate::from_ymd_opt(2027, 1, 12).unwrap();
+        registry::refresh_feed(&db, &FEED, &s, today, false);
+        assert_eq!(CALLS.load(Ordering::SeqCst), 2);
+        assert_eq!(db.cache_get("test-feed", "a").and_then(|r| r.json).as_deref(), Some("[1]"));
+        let b = db.cache_get("test-feed", "b").unwrap();
+        assert!(b.error.is_some() && b.json.is_none());
+        // fresh, and failed a moment ago: nothing
+        registry::refresh_feed(&db, &FEED, &s, today, false);
+        assert_eq!(CALLS.load(Ordering::SeqCst), 2);
+        // forced: both again
+        registry::refresh_feed(&db, &FEED, &s, today, true);
+        assert_eq!(CALLS.load(Ordering::SeqCst), 4);
+        assert_eq!(PRUNED.load(Ordering::SeqCst), 3);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// The real services through the Client: `cargo test --release live_feeds -- --ignored --nocapture`
     #[test]
     #[ignore]
@@ -1081,6 +1122,8 @@ mod tests {
         println!("holidays: {}", h.len());
         assert!(!days.is_empty() && !h.is_empty());
         println!("places: {}", weather::geocode("Berlin").unwrap().len());
+        let snow = ski::fetch(&registry::Client::fixed(ski::HOSTS), "https://www.bergfex.at/soelden/schneebericht/").unwrap();
+        println!("snow: {}", snow.name);
     }
 
     /// Each child's timetable tile looks ahead on its own: one child's school day is not the

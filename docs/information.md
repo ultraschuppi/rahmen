@@ -82,3 +82,7 @@ address can never lead it into your home network, not even by a redirect.
   count as home.
 - A home device under an internet name (`cloud.example.org`, `*.myfritz.net`, a `.ts.net` name)
   is treated as on the internet and refused if it resolves into the home network.
+- rahmen connects directly and ignores `HTTPS_PROXY` and `HTTP_PROXY`: the check above
+  applies to the address it connects to, and through a proxy that would be the proxy. A server
+  that reaches the internet only through a proxy gets no weather, holidays, snow reports or
+  calendars.

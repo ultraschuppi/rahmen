@@ -89,7 +89,7 @@ impl Snow {
 /// bergfex's own hosts. The server fetches a resort's address, and an address can come from
 /// an agent (`settings_set`): nothing but exactly these, so not "www.bergfex.evil.example",
 /// no port and no user part.
-const HOSTS: [&str; 7] = ["www.bergfex.at", "www.bergfex.de", "www.bergfex.ch", "www.bergfex.it", "www.bergfex.com", "www.bergfex.fr", "www.bergfex.es"];
+pub const HOSTS: &[&str] = &["www.bergfex.at", "www.bergfex.de", "www.bergfex.ch", "www.bergfex.it", "www.bergfex.com", "www.bergfex.fr", "www.bergfex.es"];
 
 /// Whether this is an address on bergfex itself.
 pub fn allowed(url: &str) -> bool {
@@ -97,23 +97,23 @@ pub fn allowed(url: &str) -> bool {
 }
 
 /// Loads and reads the report behind a bergfex snow-report address.
-pub fn fetch(url: &str) -> Result<Snow> {
+pub fn fetch(c: &super::registry::Client, url: &str) -> Result<Snow> {
     let url = url.trim();
     if !allowed(url) {
         return Err(anyhow!(tr!("Please give the link to the bergfex snow report, e.g. https://www.bergfex.at/soelden/schneebericht/", "Bitte den Link zum bergfex-Schneebericht angeben, etwa https://www.bergfex.at/soelden/schneebericht/")));
     }
-    let body = get_patient(url)?;
+    let body = get_patient(c, url)?;
     parse(&body).ok_or_else(|| anyhow!(tr!("This page holds no snow report. Use the resort's “Schneebericht” page on bergfex.", "Auf dieser Seite steht kein Schneebericht. Gemeint ist die Seite „Schneebericht“ des Skigebiets bei bergfex.")))
 }
 
 /// bergfex sits behind Cloudflare, which now and then turns a request away (403) – more often
 /// from some machines than others (a Raspberry Pi more than the PC). A second and third try a
 /// few seconds later mostly get through.
-fn get_patient(url: &str) -> Result<String> {
+fn get_patient(c: &super::registry::Client, url: &str) -> Result<String> {
     let mut last = None;
     for wait in [0u64, 4, 12] {
         std::thread::sleep(std::time::Duration::from_secs(wait));
-        match super::get_within(url, allowed) {
+        match c.read(url) {
             Ok(b) => return Ok(b),
             Err(e) => last = Some(e),
         }
@@ -341,7 +341,8 @@ pub fn country_name(de: &str, l: Lang) -> String {
 pub fn index() -> Vec<Resort> {
     let mut out: Vec<Resort> = vec![];
     for (country, url) in INDEX {
-        if let Ok(body) = get_patient(url) {
+        // a client per page: each has its own time budget
+        if let Ok(body) = get_patient(&super::registry::Client::fixed(HOSTS), url) {
             let base = url.split('/').take(3).collect::<Vec<_>>().join("/");
             for r in index_links(&body, &base, country) {
                 if !out.iter().any(|o| o.url == r.url) {
@@ -464,7 +465,7 @@ mod live_index_tests {
     #[ignore]
     fn live_index() {
         for (country, url) in super::INDEX {
-            let n = match super::super::get(url) {
+            let n = match super::super::registry::Client::fixed(super::HOSTS).read(url) {
                 Ok(b) => super::index_links(&b, &url.split('/').take(3).collect::<Vec<_>>().join("/"), country).len().to_string(),
                 Err(e) => format!("ERR {e}"),
             };
