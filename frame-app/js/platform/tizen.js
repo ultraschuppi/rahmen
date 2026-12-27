@@ -19,6 +19,9 @@
  *    sleep no sooner than 60 s after a paint and 150 s after page load.
  *  - cancelScheduleWakeupTime fails (UnknownError) for alarms set before the
  *    last wake, so alarms are not cancelled; we only avoid duplicates.
+ *  - setScheduleWakeupTime returns a timer id; getScheduleWakeupTime(id) reads
+ *    that alarm back (without the id: TypeMismatchError). The id of the last
+ *    alarm is kept so the next start can report what the panel held.
  *  - The panel clock may start at 2024-01-01; Frame saw it run ~0.76 % fast
  *    asleep (not seen on 1061.0): set it from Tesserae's server_time.
  *  - Samsung's daily screen refresh (03:00) wakes the panel even from full
@@ -37,7 +40,7 @@
  */
 (function (root) {
   'use strict';
-  var K = { alarms: 'tesserae.em32dx.panelAlarms', clockSet: 'tesserae.em32dx.clockSet', spareUntil: 'tesserae.em32dx.spareUntil', lastArmed: 'tesserae.em32dx.lastArmed', drift: 'tesserae.em32dx.drift', updateWait: 'tesserae.em32dx.updateWait' };
+  var K = { alarms: 'tesserae.em32dx.panelAlarms', clockSet: 'tesserae.em32dx.clockSet', spareUntil: 'tesserae.em32dx.spareUntil', lastArmed: 'tesserae.em32dx.lastArmed', lastWake: 'tesserae.em32dx.lastWake', drift: 'tesserae.em32dx.drift', updateWait: 'tesserae.em32dx.updateWait' };
 
   function call(fn) {
     try { return { ok: true, value: fn() }; } catch (e) { return { ok: false, error: (e && (e.name + ': ' + (e.message || ''))) || String(e) }; }
@@ -124,6 +127,7 @@
     }
 
     /** Panel alarm + Tizen launch alarm for one wake, de-duplicated (alarms can't be cancelled). */
+    var armedIds = {}; // minute -> timer id, for this run
     function arm(atMs) {
       var out = {};
       var at = new Date(atMs);
@@ -131,10 +135,11 @@
       var have = getJSON(K.alarms, []).filter(function (m) { return m * 60000 > now(); });
       if (have.indexOf(key) < 0) {
         out.panel = note('epaper.setScheduleWakeupTime', call(function () { return ep.setScheduleWakeupTime(fields(at)); }));
-        if (out.panel.ok) have.push(key);
+        if (out.panel.ok) { have.push(key); armedIds[key] = out.panel.value; }
       } else {
         out.panel = { ok: true, value: 'already set' };
       }
+      out.id = armedIds[key];
       setJSON(K.alarms, have);
       if (tz && tz.alarm && tz.AlarmAbsolute) {
         var id = appId();
@@ -244,6 +249,14 @@
         // sleep nobody asked for can be traced without a debugger attached.
         var show = function (r) { return r.ok ? JSON.stringify(r.value) : 'ERR ' + r.error; };
         var lastArmed = getJSON(K.lastArmed, 0);
+        // {at: the alarm in panel time, due: the slot it is for in real time, id}. The alarm is
+        // aimed later than the slot by the drift the panel clock gains asleep, so measured
+        // against the alarm a wake looks early by exactly that much (issue #81); the slot is
+        // what counts.
+        var lastWake = getJSON(K.lastWake, null);
+        var lastId = lastWake && lastWake.id !== undefined && lastWake.id !== null && lastWake.id !== '' ? lastWake.id : null;
+        var scheduled = lastId === null ? 'no id' : 'id ' + JSON.stringify(lastId) + ' ' + show(call(function () { return ep.getScheduleWakeupTime(Number(lastId)); }));
+        var booted = boot.ok && Number(boot.value);
         // A new start means the panel booted, and an alarm boot may have used up the alarm we
         // recorded: the panel can fire it well before its time (06:20 for 06:47 on 2026-12-14,
         // 06:38 and 09:35 for 06:47 and 09:47 the day before). Keeping the record made the
@@ -257,14 +270,15 @@
         notes.push('start: bootReason=' + show(boot) +
           ' autoSleep=' + show(idleWas) +
           ' networkStandby=' + show(call(function () { return ep.getNetworkStandby(); })) +
-          ' scheduledWake=' + show(call(function () { return ep.getScheduleWakeupTime(); })) +
+          ' scheduledWake=' + scheduled +
           ' refreshTime=' + show(call(function () { return ep.getScreenRefreshTime(); })) +
           ' lastArmed=' + (lastArmed ? new Date(lastArmed).toISOString() : 'none') +
           ' idleNow=' + show(idle) +
           ' clock=' + new Date(now()).toISOString() +
           ' panelClock=' + panel.raw + ' panelAhead=' + (panel.off === null ? '?' : panel.off + 's') +
           ' ntp=' + show(call(function () { return w.timer.getNTP(); })) +
-          ' earlyBy=' + (boot.ok && Number(boot.value) && lastArmed ? Math.round((lastArmed - now()) / 1000) + 's' : '-') +
+          ' earlyBy=' + (booted && lastWake && lastWake.due ? Math.round((lastWake.due - now()) / 1000) + 's' : '-') +
+          ' beforeAlarm=' + (booted && lastArmed ? Math.round((lastArmed - now()) / 1000) + 's' : '-') +
           ' lastClockSet=' + JSON.stringify(getJSON(K.clockSet, null)) +
           ' drift=' + JSON.stringify(getJSON(K.drift, null)) + ' aimPct=' + driftPct());
         // The wake plan must know about a waiting update before it arms the next alarm.
@@ -352,6 +366,7 @@
         var hm = new Date(wakeAt);
         call(function () { ep.setScreenRefreshTime({ hour: hm.getHours(), minute: hm.getMinutes() }); });
         setJSON(K.lastArmed, wakeAt);
+        setJSON(K.lastWake, { at: wakeAt, due: now() + sleepS * 1000, id: r2.id === undefined ? null : r2.id });
         var settle = Math.max(paintedAt + SETTLE_MS, loadedAt + START_SETTLE_MS) - now();
         if (settle > 0) {
           ui.status('wake-up armed for ' + hm.toISOString() + '; waiting ' + Math.round(settle / 1000) + ' s for the panel to settle before sleeping');
