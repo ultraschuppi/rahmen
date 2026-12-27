@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<meta charset="utf-8">
+<title>frame app: wake report</title>
+<!-- Open in a browser (file:// is fine): checks the frame app's start line after a wake
+     against a faked panel whose alarm clock gains 1.266 % asleep (issue #81). No node needed. -->
+<pre id="out"></pre>
+<script src="../frame-app/js/platform/tizen.js"></script>
+<script>
+// Fakes for one panel: an alarm clock that runs q fast while asleep, alarms with ids,
+// getScheduleWakeupTime(id) as the docs give it. Then: sleep, let the alarm fire on the
+// panel clock, boot, start the app again and read its start line.
+(async function () {
+  var out = [];
+  var failed = 0;
+  function check(what, ok) { if (!ok) failed++; log((ok ? 'ok   ' : 'FAIL ') + what); }
+  function log(s) { out.push(s); document.getElementById('out').textContent = out.join('\n'); }
+  localStorage.clear();
+  var t = Date.parse('2026-12-27T15:30:00');      // real time (app clock, right)
+  var panelOff = 0;                                // panel clock - real, ms
+  var alarms = {}, nextId = 41;
+  function fields(d) { return { year: d.getFullYear(), month: d.getMonth() + 1, day: d.getDate(), hour: d.getHours(), minute: d.getMinutes(), second: d.getSeconds() }; }
+  function fromFields(f) { return new Date(f.year, f.month - 1, f.day, f.hour, f.minute, f.second || 0).getTime(); }
+  window.webapis = {
+    timer: {
+      getCurrentTime: function () { return fields(new Date(t + panelOff)); },
+      setCurrentTime: function (f) { panelOff = fromFields(f) - t; },
+      getNTP: function () { return { use: 'OFF' }; }
+    },
+    epaper: {
+      getVersion: function () { return '1.0'; },
+      isScheduledPlayBootReason: function () { return booted ? 1 : 0; },
+      getAutoSleepTime: function () { return 10; }, setAutoSleepTime: function () {},
+      getNetworkStandby: function () { return 'OFF'; }, setNetworkStandby: function () {},
+      getScreenRefreshTime: function () { return { hour: '13', minute: '3' }; }, setScreenRefreshTime: function () {},
+      setScheduleWakeupTime: function (f) { var id = ++nextId; alarms[id] = f; return id; },
+      getScheduleWakeupTime: function (id) {
+        if (typeof id !== 'number' || !(id in alarms)) { var e = new Error('invalid parameter'); e.name = 'TypeMismatchError'; throw e; }
+        return alarms[id];
+      },
+      goToSleep: function () {}
+    }
+  };
+  var booted = false;
+  var ui = { status: function () {}, showImage: function () { return Promise.resolve(); }, showPage: function () { return Promise.resolve(); } };
+  var cfg = { _now: function () { return t; }, _setTimeout: function () { return 0; }, _clearTimeout: function () {} };
+  // learned already: the rate the issue's frame reports
+  localStorage.setItem('tesserae.em32dx.drift', JSON.stringify({ pct: 1.266, last: 1.266, overS: 16199 }));
+
+  var q = 0.01266;   // the panel clock's real gain asleep
+  var slept = 16199; // the slot is this many seconds away
+  var p1 = TesseraePlatforms.tizen(ui, cfg);
+  await p1.start(function () {});
+  var serverTime = t / 1000;
+  var r = await p1.sleep({ sleepS: slept, reason: 'test', serverTime: serverTime }, function () {});
+  var slot = t + slept * 1000;
+  var t0 = t, off0 = panelOff;
+  var id = Object.keys(alarms).pop(), A = fromFields(alarms[id]);
+  // the alarm rings when the panel clock reads A; the panel boots ~25 s before, the app ~60 s after
+  var fire = t0 + (A - (t0 + off0)) / (1 + q);
+  t = Math.round(fire - 25000 + 60000);
+  panelOff = off0 + (t - t0) * q;
+  booted = true;
+  log('armed at ' + new Date(A).toISOString() + ' (panel time) for slot ' + new Date(slot).toISOString() + ', mode ' + r.mode);
+  log('app starts ' + Math.round((t - slot) / 1000) + ' s after the slot');
+  var p2 = TesseraePlatforms.tizen(ui, cfg);
+  await p2.start(function () {});
+  var line = p2.notes.filter(function (n) { return n.indexOf('start:') === 0; })[0];
+  log(line);
+  function num(k, l) { var m = new RegExp(' ' + k + '=(-?\\d+)s').exec(l); return m ? Number(m[1]) : NaN; }
+  var late = Math.round((t - slot) / 1000);
+  check('the armed alarm is read back by its id', line.indexOf('scheduledWake=id 42 {"year":2026') >= 0);
+  check('earlyBy is measured against the slot', num('earlyBy', line) === -late);
+  check('the wake is on time within the boot delay', Math.abs(late) <= 90);
+  check('beforeAlarm still shows the drift lead (old earlyBy)', Math.abs(num('beforeAlarm', line) - (num('panelAhead', line) - 35)) <= 2);
+
+  // an old lastArmed without lastWake (the first start after the update): no crash, earlyBy '-'
+  localStorage.removeItem('tesserae.em32dx.lastWake');
+  var p3 = TesseraePlatforms.tizen(ui, cfg);
+  await p3.start(function () {});
+  var old = p3.notes.filter(function (n) { return n.indexOf('start:') === 0; })[0];
+  log(old);
+  check('without a stored id: no call, no error', old.indexOf('scheduledWake=no id') >= 0 && old.indexOf('earlyBy=- ') >= 0);
+  log(failed ? 'FAIL' : 'PASS');
+  window.done = out;
+})().catch(function (e) { document.getElementById('out').textContent = 'ERROR ' + e.stack; window.done = ['ERROR ' + e.stack]; });
+</script>

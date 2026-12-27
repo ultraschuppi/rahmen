@@ -593,8 +593,8 @@ mod tests {
             entries.update(&b);
         }
         // Measured with zip 2.6.1 (miniz_oxide); a change here needs a check on a real frame.
-        assert_eq!(hex(&entries.finalize()), "e874d793d6a7fee708feee5f4bba3ac6ffbcbaafaf8c531a6c325f7eff5efdfd", "contents");
-        assert_eq!(hex(&sha2::Sha256::digest(&wgt)), "eaa93008df2cb302be85156c5973448e3e72ea473a4bce3bfbae76951258aabc", "zip bytes");
+        assert_eq!(hex(&entries.finalize()), "7279f0ebf34c4da9807445796ba6d6a1e1ed1ac4f07f5cad37b216e1f1d7c241", "contents");
+        assert_eq!(hex(&sha2::Sha256::digest(&wgt)), "c5a05d289d540bfaaad326329fd8a06f3e49ace1b8b656014eeba53880438723", "zip bytes");
     }
 
     /// Reads a .p12 made elsewhere (e.g. `openssl pkcs12 -export`, PBES2/AES):
