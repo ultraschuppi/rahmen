@@ -14,7 +14,7 @@ next holiday. Everything stays at home; you set it up and run it from your phone
 |---|---|---|
 | [Samsung EM32DX](docs/samsung-em32dx.md) | 32″ colour (E Ink Spectra 6), 2560×1440, mains | tested daily |
 | [Seeed reTerminal E1002](docs/reterminal-e1002.md) | 7.3″ colour (Spectra 6), 800×480, battery | tested |
-| [Seeed reTerminal E1001](docs/reterminal-e1001.md) | 7.5″ black and white, 800×480, battery | untested: built from the maker's examples, not yet run on the device ([#31](https://github.com/ultraschuppi/rahmen/issues/31)) |
+| [Seeed reTerminal E1001](docs/reterminal-e1001.md) | 7.5″ black and white, 800×480, battery | tested |
 | Any display that loads a picture from a web address: ESPHome, a Raspberry Pi with a Pimoroni Inky Impression (7.3″ or 13.3″), photo frame firmware | 800×480 or 1600×1200, six colours or black and white | via [picture address](docs/picture-address.md) |
 | An old Kindle (jailbroken; Kindle 3, 4, Touch, Basic, Paperwhite 3/4, Voyage, Oasis 1, Basic 2022/2024) with a small script | 600×800 or 1072×1448, 16 greys | via [picture address](docs/kindle.md), untested |
 
@@ -104,7 +104,7 @@ panel with nothing but an Android phone. What it adds and what it takes:
 | [Other ways to run it](docs/other-hosts.md) | Docker, a NAS, another Linux computer |
 | [Samsung EM32DX](docs/samsung-em32dx.md) | the certificate and the frame app |
 | [Seeed reTerminal E1002](docs/reterminal-e1002.md) | the firmware over USB, from a computer or an Android phone |
-| [Seeed reTerminal E1001](docs/reterminal-e1001.md) | the same for the black and white one (untested) |
+| [Seeed reTerminal E1001](docs/reterminal-e1001.md) | the same for the black and white one |
 | [Picture address](docs/picture-address.md) | ESPHome, a Raspberry Pi with an Inky Impression, other displays that fetch a picture |
 | [An old Kindle as a display](docs/kindle.md) | a jailbroken Kindle with a small script |
 | [Information beside the picture](docs/information.md) | weather, calendars, rubbish collection, WebUntis, holidays, webcams |
