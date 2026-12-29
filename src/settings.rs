@@ -2,6 +2,7 @@
 //! Every group has defaults, so a fresh install works and new fields need no migration.
 
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
 
 /// The six Spectra 6 inks in palette order: black, white, yellow, red, blue, green.
 /// What the panel is sent: pure colours in an indexed PNG.
@@ -239,6 +240,50 @@ pub struct Settings {
 }
 
 impl Settings {
+    /// Reads the stored text. What cannot be read goes back to its default, field by field
+    /// (`tone.contrast`), and is named; everything else stays.
+    pub fn read(text: &str) -> (Settings, Vec<String>) {
+        if let Ok(s) = serde_json::from_str(text) {
+            return (s, vec![]);
+        }
+        let Ok(Value::Object(all)) = serde_json::from_str(text) else {
+            return (Settings::default(), vec!["settings".into()]);
+        };
+        let reads = |v: Value| serde_json::from_value::<Settings>(v).is_ok();
+        let (mut good, mut lost) = (Map::new(), vec![]);
+        for (section, part) in all {
+            if let Value::Object(fields) = part {
+                let mut kept = Map::new();
+                for (k, v) in fields {
+                    if reads(json!({ &section: { &k: &v } })) {
+                        kept.insert(k, v);
+                    } else {
+                        lost.push(format!("{section}.{k}"));
+                    }
+                }
+                good.insert(section, Value::Object(kept));
+            } else if reads(json!({ &section: &part })) {
+                good.insert(section, part);
+            } else {
+                lost.push(section);
+            }
+        }
+        match serde_json::from_value(Value::Object(good)) {
+            Ok(s) => (s, lost),
+            Err(_) => (Settings::default(), vec!["settings".into()]),
+        }
+    }
+
+    /// The text to store, or the fields that could not be read back from it: a number too
+    /// large for its field is infinite here, and JSON has no such number.
+    pub fn to_text(&self) -> Result<String, Vec<String>> {
+        let text = serde_json::to_string(self).map_err(|e| vec![e.to_string()])?;
+        match Settings::read(&text).1 {
+            lost if lost.is_empty() => Ok(text),
+            lost => Err(lost),
+        }
+    }
+
     /// Changes whenever a setting that affects the rendered picture changes
     /// (not the test-pattern switch: the test pattern has its own render key).
     pub fn render_hash(&self) -> String {

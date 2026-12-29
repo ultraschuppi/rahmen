@@ -1155,6 +1155,72 @@ mod through_the_router {
         (Arc::new(AppState { db, paths, port: 8765, auth: Default::default() }), dir)
     }
 
+    /// A number too large for its field becomes infinite, is written as `null` and cannot be
+    /// read back: it is refused, and the settings stay as they were.
+    #[tokio::test]
+    async fn a_number_out_of_range_does_not_reach_the_settings() {
+        let (st, dir) = state();
+        let mut s = st.db.settings();
+        s.info.untis.kids = vec![crate::settings::UntisKid { name: "Kim".into(), password: "old-sesame".into(), ..Default::default() }];
+        st.db.save_settings(&s).unwrap();
+        for (section, key) in [("tone", "contrast"), ("tone", "white_balance"), ("display", "auto_crop_limit")] {
+            for n in ["1e39", "-1e39"] {
+                // as the web app's route reads it, and as an operation does
+                let whole: Value = serde_json::to_value(st.db.settings()).unwrap();
+                let mut page = whole.clone();
+                page[section][key] = serde_json::from_str(n).unwrap();
+                let page: crate::settings::Settings = serde_json::from_value(page).unwrap();
+                let (code, msg) = crate::api::save_settings(&st, page.clone()).err().expect("refused").parts();
+                assert!(code == 400 && msg.contains(key), "{code} {msg}");
+                assert!(st.db.save_settings(&page).is_err(), "nor by any other way");
+                let patch: Value = serde_json::from_str(&format!(r#"{{"settings": {{"{section}": {{"{key}": {n}}}}}}}"#)).unwrap();
+                assert!(super::call(&st, &Actor::Person, "settings_set", patch).await.is_err());
+                assert_eq!(serde_json::to_value(st.db.settings()).unwrap(), whole);
+            }
+        }
+        drop(st);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Stored settings with something unreadable in them lose that, not everything, and the next
+    /// save keeps the text as it was.
+    #[test]
+    fn unreadable_settings_lose_only_what_is_broken() {
+        let (st, dir) = state();
+        let mut s = crate::settings::Settings { language: "de".into(), ..Default::default() };
+        s.tone.saturation = 1.2;
+        s.schedule.early_minutes = 7;
+        s.info.untis.kids = vec![crate::settings::UntisKid { name: "Kim".into(), password: "old-sesame".into(), ..Default::default() }];
+        let good = serde_json::to_value(&s).unwrap();
+        let store = |v: &str| st.db.set_kv("settings", v).unwrap();
+        // what an earlier version stored for a number out of range: only that goes back
+        let mut v = good.clone();
+        v["tone"]["contrast"] = Value::Null;
+        store(&v.to_string());
+        let mut want = s.clone();
+        want.tone.contrast = crate::settings::Tone::default().contrast;
+        want.migrate();
+        assert_eq!(st.db.settings(), want);
+        st.db.save_settings(&want).unwrap();
+        assert_eq!(st.db.get_kv("settings.unreadable"), Some(v.to_string()));
+        // a part of another shape: that part goes back, the others stay
+        let mut v = good.clone();
+        v["tone"] = json!("warm");
+        store(&v.to_string());
+        let got = st.db.settings();
+        assert_eq!((got.tone, got.info.untis, got.schedule), (Default::default(), want.info.untis.clone(), want.schedule.clone()));
+        // nothing to read at all: the defaults, and the text is kept as well
+        store("{broken");
+        assert!(st.db.settings().info.untis.kids.is_empty());
+        st.db.save_settings(&want).unwrap();
+        assert_eq!(st.db.get_kv("settings.unreadable").as_deref(), Some("{broken"));
+        // a save over readable settings leaves that copy alone
+        st.db.save_settings(&want).unwrap();
+        assert_eq!(st.db.get_kv("settings.unreadable").as_deref(), Some("{broken"));
+        drop(st);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// The large frame's column: names it can show, each once, at most 12; an operation does
     /// not change it, it is the household's in the web app.
     #[tokio::test]
