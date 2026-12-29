@@ -306,8 +306,8 @@ mod tests {
         assert!(add(&st.db, "seeed_e1002", "").is_err(), "only picture presets");
     }
 
-    /// Spectra 6 and black and white stay byte for byte as they were when grey came (#46): the
-    /// frame of a photo in every mount, its PNG, and a board quantized to the pure inks.
+    /// What a panel gets stays byte for byte as it was: a photo's frame in every mount with its
+    /// PNG, and a board quantized to the pure inks. Changing a photo's needs a new `Small::key`.
     #[test]
     fn colour_and_black_and_white_output_is_pinned() {
         use sha2::{Digest, Sha256};
@@ -316,20 +316,21 @@ mod tests {
         let photo = dir.join("p.png");
         image::RgbImage::from_fn(1200, 900, |x, y| image::Rgb([(x * 255 / 1199) as u8, (y * 255 / 899) as u8, ((x + y) % 256) as u8])).save(&photo).unwrap();
         let (d, t) = (crate::settings::Display::default(), crate::settings::Tone::default());
-        let mut h = Sha256::new();
-        for p in [&panels::E1002, &panels::PIC_S6, &panels::PIC_BW, &panels::PIC_S6_LARGE] {
-            for m in crate::settings::MOUNTS {
+        let pin = |all: &[&'static panels::Small]| {
+            let (mut photos, mut boards) = (Sha256::new(), Sha256::new());
+            for (p, m) in all.iter().flat_map(|p| crate::settings::MOUNTS.iter().map(move |m| (*p, *m))) {
                 let hung = Hung::new(p, m);
                 let (frame, _) = hung.render(&photo, None, "crop", &d, &t).unwrap();
-                h.update(&frame);
-                h.update(png(p, &frame).unwrap());
+                photos.update(&frame);
+                photos.update(png(p, &frame).unwrap());
                 let board = crate::board::scaled(hung.w(), hung.h(), p.scale, |w, h| crate::board::draw(w, h, &p.inks.look(), "Pinned", &[crate::board::Slot { key: "x", tile: None }], "Battery 80 %", 1_798_000_100, chrono_tz::Europe::Berlin));
-                h.update(hung.pack(&crate::render::quantize(&board, p.inks.pure, false)));
+                boards.update(hung.pack(&p.inks.quantize(&board, p.inks.pure, false)));
             }
-        }
-        let got: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-        // made on main before #46; must not change
-        assert_eq!(got, "4f2b7e5dddf02c0dbedec1ba61cba46d90380b5610c50fc27ea05c39ce337d63");
+            [photos, boards].map(|h| h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect::<String>())
+        };
+        let (colour, bw) = (pin(&[&panels::E1002, &panels::PIC_S6, &panels::PIC_S6_LARGE]), pin(&[&panels::PIC_BW]));
+        assert_eq!(colour, ["5204f2a7689bab7b", "0e5ea24726554c59"]);
+        assert_eq!(bw, ["38d19053be2eea17", "522294f106d24e95"]);
     }
 
     /// Tiles on a sharp screen are drawn at the 7.3" panel's density and enlarged (#49): on a

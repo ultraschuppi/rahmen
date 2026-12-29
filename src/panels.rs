@@ -69,7 +69,7 @@ pub const E1002: Small = Small {
 pub const E1001: Small = Small {
     kind: "seeed_e1001",
     id_prefix: "e1001_",
-    key: "e1001",
+    key: "e1001b",
     name: "reTerminal E1001",
     w: 800,
     h: 480,
@@ -86,7 +86,7 @@ const E100X_BATTERY: &[(f64, f64)] = &[(3270.0, 0.0), (3410.0, 10.0), (3750.0, 5
 /// Picture addresses (#42): a panel of this size and these inks, driven by whatever fetches the
 /// picture (ESPHome, a script on a Pi, another firmware). More only for devices someone has.
 pub const PIC_S6: Small = Small { kind: "picture_spectra6_800x480", id_prefix: "pic_", key: "pic6", name: "Spectra 6 · 800×480", w: 800, h: 480, inks: &SPECTRA6, firmware: false, upright: false, scale: 1, battery: &[] };
-pub const PIC_BW: Small = Small { kind: "picture_bw_800x480", id_prefix: "pic_", key: "picbw", name: "1-bit · 800×480", w: 800, h: 480, inks: &BW, firmware: false, upright: false, scale: 1, battery: &[] };
+pub const PIC_BW: Small = Small { kind: "picture_bw_800x480", id_prefix: "pic_", key: "picbwb", name: "1-bit · 800×480", w: 800, h: 480, inks: &BW, firmware: false, upright: false, scale: 1, battery: &[] };
 pub const PIC_S6_LARGE: Small = Small { kind: "picture_spectra6_1600x1200", id_prefix: "pic_", key: "pic6l", name: "Spectra 6 · 1600×1200", w: 1600, h: 1200, inks: &SPECTRA6, firmware: false, upright: false, scale: 1, battery: &[] };
 
 /// Old Kindles behind a picture address (#46): sixteen greys, their buffer in portrait. Untested on

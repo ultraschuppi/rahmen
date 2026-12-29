@@ -103,9 +103,11 @@ impl InkSet {
         self.look
     }
 
-    /// RGB → ink indices for this set: a grey set by luminance, every other one as it always was.
+    /// RGB → ink indices for this set. A set without colours is dithered by brightness alone: with
+    /// an error per colour channel, a strong red ends up all black and a strong green all white,
+    /// because the error of a channel that is already at its end is cut off.
     pub fn quantize(&self, img: &image::RgbImage, measured: &[[u8; 3]], dither: bool) -> image::GrayImage {
-        if self.grey && self.pure.len() > 2 {
+        if self.grey {
             crate::render::quantize_grey(img, measured, dither)
         } else {
             crate::render::quantize(img, measured, dither)
@@ -208,6 +210,18 @@ mod tests {
         assert_eq!(SPECTRA6.pack(&idx), vec![0x01, 0x23, 0x56]);
         let idx = image::GrayImage::from_raw(8, 1, vec![0, 1, 1, 0, 0, 0, 1, 1]).unwrap();
         assert_eq!(BW.pack(&idx), vec![0b0110_0011]);
+    }
+
+    /// A strong colour becomes as many white dots as it is bright, not a plain black or white area.
+    #[test]
+    fn colours_keep_their_brightness_without_colour() {
+        for set in [&BW, &GREY16] {
+            for (c, bright) in [([255, 0, 0], 76.0), ([0, 255, 0], 150.0), ([255, 220, 0], 205.0), ([40, 100, 180], 91.0), ([128, 128, 128], 128.0)] {
+                let idx = set.quantize(&image::RgbImage::from_pixel(200, 200, image::Rgb(c)), set.measured, true);
+                let mean = idx.pixels().map(|p| set.measured[p[0] as usize][0] as f64).sum::<f64>() / idx.len() as f64;
+                assert!((mean - bright).abs() < 3.0, "{}: {c:?} came out {mean:.0}, not {bright}", set.key);
+            }
+        }
     }
 
     #[test]
