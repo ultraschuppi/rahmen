@@ -990,7 +990,7 @@ routes.farben = () => settingsPage({
       <label class="field">${t(`Crop automatically as long as at most <b id="limv">${Math.round(s.display.auto_crop_limit * 100)} %</b> is cut off`, `Automatisch zuschneiden, solange höchstens <b id="limv">${Math.round(s.display.auto_crop_limit * 100)} %</b> fehlen`)}<input type="range" id="lim" min="0" max="60" value="${Math.round(s.display.auto_crop_limit * 100)}"></label>
     </section>
     <section class="card"><h2>${t('Colors', 'Farben')}</h2>
-      ${[['saturation', t('Saturation', 'Sättigung'), 0.5, 2.5], ['contrast', t('Contrast', 'Kontrast'), 0.5, 2], ['exposure', t('Brightness', 'Helligkeit'), 0.6, 1.6], ['scurve', t('S-curve', 'S-Kurve'), 0, 1], ['sharpen', t('Sharpness', 'Schärfe'), 0, 2]]
+      ${[['white_balance', t('Remove color cast', 'Farbstich ausgleichen'), 0, 1], ['saturation', t('Saturation', 'Sättigung'), 0.5, 2.5], ['contrast', t('Contrast', 'Kontrast'), 0.5, 2], ['exposure', t('Brightness', 'Helligkeit'), 0.6, 1.6], ['scurve', t('S-curve', 'S-Kurve'), 0, 1], ['sharpen', t('Sharpness', 'Schärfe'), 0, 2]]
         .map(([k, l, a, b]) => `<label class="field">${l} <b data-tv="${k}">${s.tone[k].toFixed(2)}</b><input type="range" data-tone="${k}" min="${a}" max="${b}" step="0.05" value="${s.tone[k]}"></label>`).join('')}
       <label class="switch"><span>${t('Dithering', 'Rastern (Dithering)')}</span><input type="checkbox" id="dither" ${s.tone.dither !== 'none' ? 'checked' : ''}></label>
     </section>`,
