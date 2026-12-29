@@ -146,6 +146,8 @@ pub struct Tone {
     pub autocontrast: bool,
     pub exposure: f32,
     pub contrast: f32,
+    /// How much of a colour cast is taken out before the rest: 0 = off, 1 = all of it.
+    pub white_balance: f32,
     pub saturation: f32,
     /// 0 = off, 1 = strong
     pub scurve: f32,
@@ -170,6 +172,7 @@ impl Default for Tone {
             autocontrast: true,
             exposure: 1.05,
             contrast: 1.10,
+            white_balance: 0.7,
             saturation: 1.45,
             scurve: 0.25,
             sharpen: 0.6,

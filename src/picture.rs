@@ -307,7 +307,8 @@ mod tests {
     }
 
     /// What a panel gets stays byte for byte as it was: a photo's frame in every mount with its
-    /// PNG, and a board quantized to the pure inks. Changing a photo's needs a new `Small::key`.
+    /// PNG, and a board quantized to the pure inks. Changing a photo's needs a new `Small::key`
+    /// or, as a new setting of the tone does, another `render_hash`.
     #[test]
     fn colour_and_black_and_white_output_is_pinned() {
         use sha2::{Digest, Sha256};
@@ -329,8 +330,8 @@ mod tests {
             [photos, boards].map(|h| h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect::<String>())
         };
         let (colour, bw) = (pin(&[&panels::E1002, &panels::PIC_S6, &panels::PIC_S6_LARGE]), pin(&[&panels::PIC_BW]));
-        assert_eq!(colour, ["5204f2a7689bab7b", "0e5ea24726554c59"]);
-        assert_eq!(bw, ["38d19053be2eea17", "522294f106d24e95"]);
+        assert_eq!(colour, ["2634f4fc9f9a5b8b", "0e5ea24726554c59"]);
+        assert_eq!(bw, ["c236e04e9c172a82", "522294f106d24e95"]);
     }
 
     /// Tiles on a sharp screen are drawn at the 7.3" panel's density and enlarged (#49): on a
