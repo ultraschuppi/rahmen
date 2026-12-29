@@ -369,14 +369,23 @@ impl Db {
             .optional()
             .ok()
             .flatten();
-        let mut s: Settings = v.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+        let mut s: Settings = v.map(|v| Settings::read(&v).0).unwrap_or_default();
         s.migrate();
         crate::i18n::set_household(&s.language);
         s
     }
     pub fn save_settings(&self, s: &Settings) -> Result<()> {
+        let text = s.to_text().map_err(|lost| anyhow::anyhow!("settings that cannot be stored: {}", lost.join(", ")))?;
         crate::i18n::set_household(&s.language);
-        self.set_kv("settings", &serde_json::to_string(s)?)
+        // this save is about to replace something that could not be read: keep it as it was
+        if let Some(old) = self.get_kv("settings") {
+            let lost = Settings::read(&old).1.join(", ");
+            if !lost.is_empty() {
+                self.set_kv("settings.unreadable", &old)?;
+                self.event("warn", &trh!("Stored settings could not be read and are at their defaults: {lost}", "Gespeicherte Einstellungen waren nicht lesbar und stehen auf Standard: {lost}"), None);
+            }
+        }
+        self.set_kv("settings", &text)
     }
     pub fn get_kv(&self, key: &str) -> Option<String> {
         self.conn()

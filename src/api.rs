@@ -669,6 +669,10 @@ fn column_key(k: &str) -> bool {
 /// Checks and stores the settings and starts what follows from the change. Runs on a blocking
 /// thread: names of schools and calendars may need the network.
 pub(crate) fn save_settings(st: &Shared, mut s: Settings) -> Result<(), ApiError> {
+    if let Err(lost) = s.to_text() {
+        let lost = lost.join(", ");
+        return Err(bad(&tr!("Not a usable value: {lost}", "Kein brauchbarer Wert: {lost}")));
+    }
     // an older page may still send the old form ("BY" for the region)
     s.migrate();
     let stored = st.db.settings();
