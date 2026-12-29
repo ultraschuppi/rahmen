@@ -15,7 +15,7 @@ pub struct InkSet {
     pub measured: &'static [[u8; 3]],
     /// What the display controller calls each index.
     pub codes: &'static [u8],
-    /// Bits per pixel in the frame the firmware gets: 4 or 1 (2 later, for grey).
+    /// Bits per pixel in the frame the firmware gets: 4, 2 (four greys) or 1.
     pub bits: u8,
     /// The shortest time between two looks of a page, in minutes: a colour change takes long.
     pub min_every: u32,
@@ -35,6 +35,22 @@ pub const SPECTRA6: InkSet = InkSet { key: "spectra6", pure: &PURE, measured: &M
 /// Black and white (UC8179 class, 7.5" 800×480): the picture address preset (#42), and the reTerminal E1001 (#31).
 /// The codes are what the firmware's driver (`firmware/src/display/bw_7in5.rs`) sends on: 1 is white.
 pub const BW: InkSet = InkSet { key: "bw", pure: &[[0, 0, 0], [255, 255, 255]], measured: &[[30, 30, 30], [225, 225, 220]], codes: &[0, 1], bits: 1, min_every: 1, min_redraw: 1, grey: true, look: FILLS };
+
+/// Four greys on the same panel, for photos (#31): black, white, dark, light. The codes are the
+/// brightness 0…3; the firmware's driver sends their high bit as the controller's new picture and
+/// the low one as the old. They look right on one device, but how dark the two greys come out has not
+/// been measured: evenly between black and white is assumed.
+pub const GREY4: InkSet = InkSet {
+    key: "grey4",
+    pure: &[[0; 3], [255; 3], [85; 3], [170; 3]],
+    measured: &[[30, 30, 30], [225, 225, 220], [95; 3], [160; 3]],
+    codes: &[0, 3, 1, 2],
+    bits: 2,
+    min_every: 1,
+    min_redraw: 1,
+    grey: true,
+    look: FILLS,
+};
 
 /// Sixteen greys, black and white first as in every set, then the 14 between them (17, 34 … 238):
 /// a Kindle behind a picture address (#46). Not measured, so dithering is against the pure greys.
@@ -169,6 +185,12 @@ impl InkSet {
     }
 }
 
+/// The firmware's own code for the two pictures of the controller, run by the tests on a frame made
+/// here. Not inside `tests`: Linux wants every folder of the path to exist, `src/inks/tests` does not.
+#[cfg(test)]
+#[path = "../firmware/src/display/planes.rs"]
+mod planes;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,7 +201,7 @@ mod tests {
 
     #[test]
     fn frames_round_trip_for_every_set() {
-        for set in [&SPECTRA6, &BW] {
+        for set in [&SPECTRA6, &BW, &GREY4] {
             for (w, h) in [(800, 480), (13, 5)] {
                 let idx = pattern(w, h, set.pure.len() as u8);
                 let frame = set.pack(&idx);
@@ -189,11 +211,12 @@ mod tests {
         }
         assert_eq!(SPECTRA6.frame_len(800, 480), 192_000);
         assert_eq!(BW.frame_len(800, 480), 48_000);
+        assert_eq!(GREY4.frame_len(800, 480), 96_000);
     }
 
     #[test]
     fn every_panels_inks_fit_its_frame() {
-        for p in crate::panels::ALL {
+        for p in crate::panels::ALL.into_iter().flat_map(|p| [Some(p), p.grey]).flatten() {
             assert!(p.inks.fits(), "{}", p.kind);
             let look = p.inks.look();
             assert_eq!((look.black, look.white), (p.inks.pure[0], p.inks.pure[1]), "{}", p.kind);
@@ -215,11 +238,37 @@ mod tests {
     /// A strong colour becomes as many white dots as it is bright, not a plain black or white area.
     #[test]
     fn colours_keep_their_brightness_without_colour() {
-        for set in [&BW, &GREY16] {
+        for set in [&BW, &GREY4, &GREY16] {
             for (c, bright) in [([255, 0, 0], 76.0), ([0, 255, 0], 150.0), ([255, 220, 0], 205.0), ([40, 100, 180], 91.0), ([128, 128, 128], 128.0)] {
                 let idx = set.quantize(&image::RgbImage::from_pixel(200, 200, image::Rgb(c)), set.measured, true);
                 let mean = idx.pixels().map(|p| set.measured[p[0] as usize][0] as f64).sum::<f64>() / idx.len() as f64;
                 assert!((mean - bright).abs() < 3.0, "{}: {c:?} came out {mean:.0}, not {bright}", set.key);
+            }
+        }
+    }
+
+    #[test]
+    fn four_greys_reach_the_controllers_two_pictures() {
+        // black, white, dark, light, twice: codes 0 3 1 2
+        let idx = image::GrayImage::from_raw(8, 1, vec![0, 1, 2, 3, 0, 1, 2, 3]).unwrap();
+        let frame = GREY4.pack(&idx);
+        assert_eq!(frame, vec![0b0011_0110, 0b0011_0110]);
+        // as Seeed's library sends them: white 1/1, light 1/0, dark 0/1, black 0/0 (new/old)
+        assert_eq!(planes::split(frame[0], frame[1]), (0b0101_0101, 0b0110_0110));
+
+        // whatever pieces the network delivers, the planes come out whole
+        let idx = pattern(800, 480, 4);
+        let frame = GREY4.pack(&idx);
+        for piece in [1, 7, 1024, frame.len()] {
+            let (mut s, mut new, mut old) = (planes::Splitter::default(), vec![], vec![]);
+            for part in frame.chunks(piece) {
+                s.feed(part, &mut new, &mut old);
+            }
+            assert_eq!((new.len(), old.len()), (48_000, 48_000), "{piece}");
+            for (x, y) in [(0, 0), (1, 0), (2, 0), (3, 0), (799, 479), (417, 123)] {
+                let (at, bit) = (y as usize * 100 + x as usize / 8, 0x80 >> (x % 8));
+                let code = 2 * (new[at] & bit != 0) as u8 + (old[at] & bit != 0) as u8;
+                assert_eq!(code, GREY4.codes[idx.get_pixel(x, y)[0] as usize], "{piece}: {x},{y}");
             }
         }
     }

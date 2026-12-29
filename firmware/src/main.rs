@@ -28,7 +28,7 @@ use esp_idf_svc::nvs::EspDefaultNvsPartition;
 use esp_idf_svc::sys;
 use esp_idf_svc::wifi::{AuthMethod, BlockingWifi, ClientConfiguration, Configuration as WifiConfig, EspWifi};
 
-use board::{Panel, HEIGHT, ROW_BYTES};
+use board::{Panel, BITS, FRAME_BITS, HEIGHT, WIDTH};
 use config::{Settings, Store};
 
 /// Sleep after a failed attempt (no Wi-Fi, server away), in seconds.
@@ -165,10 +165,12 @@ fn fetch_and_show(mut wifi: BlockingWifi<EspWifi<'static>>, settings: &Settings,
         }
     }
 
+    // Said only where there is a choice; a server that does not know the word sends `BITS`.
+    let bits = if FRAME_BITS != BITS && panel.takes_frame_bits() { format!("&bits={FRAME_BITS}") } else { String::new() };
     let shown = store.etag();
     let bearer = format!("Bearer {token}");
     let ask = |server: &str| -> Result<EspHttpConnection> {
-        let url = format!("{server}/api/v1/device/{id}/frame?battery_mv={battery_mv}&fw={}", ota::build());
+        let url = format!("{server}/api/v1/device/{id}/frame?battery_mv={battery_mv}&fw={}{bits}", ota::build());
         let mut http = EspHttpConnection::new(&HttpConfig { timeout: Some(Duration::from_secs(30)), ..Default::default() })?;
         http.initiate_request(Method::Get, &url, &[("If-None-Match", shown.as_str()), ("Authorization", bearer.as_str())]).context("reaching the server")?;
         http.initiate_response().context("reaching the server")?;
@@ -217,9 +219,13 @@ fn fetch_and_show(mut wifi: BlockingWifi<EspWifi<'static>>, settings: &Settings,
             return Ok(WAIT_SECONDS);
         }
         200 => {
+            let bits = http.header("X-Bits").map_or(Ok(BITS), |v| v.parse::<usize>()).unwrap_or(0);
+            if bits != BITS && bits != FRAME_BITS {
+                bail!("the picture is in a format this firmware does not know");
+            }
+            let length = WIDTH * bits / 8 * HEIGHT;
             // Straight from the network to the panel: a frame does not fit into RAM next to Wi-Fi.
-            panel.init()?;
-            panel.start_frame()?;
+            panel.begin(bits)?;
             let mut buf = [0u8; 1024];
             let mut total = 0;
             loop {
@@ -228,7 +234,7 @@ fn fetch_and_show(mut wifi: BlockingWifi<EspWifi<'static>>, settings: &Settings,
                     break;
                 }
                 total += n;
-                if total > ROW_BYTES * HEIGHT {
+                if total > length {
                     break;
                 }
                 panel.write(&buf[..n])?;
@@ -236,10 +242,10 @@ fn fetch_and_show(mut wifi: BlockingWifi<EspWifi<'static>>, settings: &Settings,
             drop(http);
             // The radio is not needed while the panel refreshes.
             drop(wifi);
-            if total != ROW_BYTES * HEIGHT {
+            if total != length {
                 // Nothing was refreshed, so the old picture stays.
                 panel.sleep()?;
-                bail!("picture has {total} bytes instead of {}", ROW_BYTES * HEIGHT);
+                bail!("picture has {total} bytes instead of {length}");
             }
             panel.refresh()?;
             panel.sleep()?;

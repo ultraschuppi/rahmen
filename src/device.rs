@@ -239,7 +239,7 @@ pub async fn frame(
         Err(r) => return r,
     };
     if let Some(panel) = panels::small(d.kind.as_deref()).map(|p| Hung::new(p, &d.hangs(""))) {
-        let q = SmallQuery { battery_mv: q.get("battery_mv").and_then(|v| v.parse().ok()), fw: q.get("fw").cloned() };
+        let q = SmallQuery { battery_mv: q.get("battery_mv").and_then(|v| v.parse().ok()), fw: q.get("fw").cloned(), bits: q.get("bits").and_then(|v| v.parse().ok()) };
         return small_frame(st, d, panel, q, headers).await;
     }
     let st2 = st.clone();
@@ -289,6 +289,8 @@ pub async fn frame(
 pub struct SmallQuery {
     battery_mv: Option<f64>,
     fw: Option<String>,
+    /// The most bits per pixel it takes. Firmware from before there was a choice says nothing.
+    bits: Option<u8>,
 }
 
 /// One request does it all for a small panel: telemetry in, picture and sleep time out.
@@ -297,9 +299,11 @@ async fn small_frame(st: Shared, d: Device, panel: Hung, q: SmallQuery, headers:
     let st2 = st.clone();
     let running = q.fw.clone();
     let kind = panel.panel.kind;
+    let panel = panel.taking(q.bits);
+    let plain = panel.panel.inks.bits;
     // the picture it holds, by the ETag it sent back
     let has = headers.get("if-none-match").and_then(|v| v.to_str().ok()).map(|v| v.replace("W/", "").trim_matches('"').to_string()).filter(|v| !v.is_empty());
-    let res = tokio::task::spawn_blocking(move || -> anyhow::Result<(i64, Option<(String, Vec<u8>)>)> {
+    let res = tokio::task::spawn_blocking(move || -> anyhow::Result<(i64, Option<(String, Vec<u8>, u8)>)> {
         let t = now();
         let sc = Sched::new(&st2.db);
         if let Some(mv) = q.battery_mv.filter(|mv| (2000.0..6000.0).contains(mv)) {
@@ -307,11 +311,11 @@ async fn small_frame(st: Shared, d: Device, panel: Hung, q: SmallQuery, headers:
         }
         let fw: Option<String> = q.fw.map(|f| f.chars().take(80).collect());
         let shown = crate::pages::answer(&sc, &st2.paths, &d.device_id, &panel, t, has.as_deref())?;
-        st2.db.conn().execute("UPDATE devices SET next_wake=?, fw_version=COALESCE(?, fw_version) WHERE device_id=?", params![shown.wake_at, fw, d.device_id])?;
+        st2.db.conn().execute("UPDATE devices SET next_wake=?, fw_version=COALESCE(?, fw_version), bits=? WHERE device_id=?", params![shown.wake_at, fw, q.bits, d.device_id])?;
         // held back (#52): the panel keeps the picture it has, which a 304 says
         let frame = match (shown.held, has) {
-            (true, Some(has)) => Some((has, vec![])),
-            _ => shown.frame.map(|f| (f.key, f.bytes)),
+            (true, Some(has)) => Some((has, vec![], plain)),
+            _ => shown.frame.map(|f| (f.key, f.bytes, f.bits)),
         };
         Ok((shown.wake_at, frame))
     })
@@ -337,12 +341,17 @@ async fn small_frame(st: Shared, d: Device, panel: Hung, q: SmallQuery, headers:
     let sleep = ((wake_at - now()).max(60) + 20).to_string();
     let mut answer = match picture {
         None => (StatusCode::NO_CONTENT, [("x-sleep-seconds", sleep)]).into_response(),
-        Some((key, frame)) => {
+        Some((key, frame, bits)) => {
             let etag = format!("\"{key}\"");
             if headers.get("if-none-match").and_then(|v| v.to_str().ok()).unwrap_or("").replace("W/", "") == etag {
                 (StatusCode::NOT_MODIFIED, [("etag", etag), ("x-sleep-seconds", sleep)]).into_response()
             } else {
-                ([("etag", etag), ("x-sleep-seconds", sleep), ("content-type", "application/octet-stream".into())], frame).into_response()
+                let mut full = ([("etag", etag), ("x-sleep-seconds", sleep), ("content-type", "application/octet-stream".into())], frame).into_response();
+                // only firmware that asked for it ever gets this
+                if bits != plain {
+                    full.headers_mut().insert("x-bits", u16::from(bits).into());
+                }
+                full
             }
         }
     };
@@ -623,6 +632,48 @@ mod small_panel {
         // mostly white paper, which is a set bit
         let white: u32 = body.iter().map(|b| b.count_ones()).sum();
         assert!(white > 800 * 480 * 8 / 10 && white < 800 * 480, "{white}");
+        // tiles stay black and white for firmware that takes greys, too
+        let url = |q: &str| format!("/api/v1/device/{id}/frame?battery_mv=3750&fw=0.8.0-b1{q}");
+        let auth = [("authorization", bearer.as_str())];
+        let (code, h, tiles) = call(&st, "GET", &url("&bits=2"), &auth, Value::Null).await;
+        assert_eq!((code, &tiles, h.get("x-bits")), (200, &body, None));
+
+        // a photo: one bit per pixel for the firmware of before, two for the one that says so
+        cfg.mirror = crate::pages::Page { kind: "photo".into(), ..Default::default() };
+        crate::pages::save_config(&st.db, id, &mut cfg).unwrap();
+        let mut jpg = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_fn(1600, 960, |x, _| image::Rgb([(x / 7) as u8; 3])).write_to(&mut jpg, image::ImageFormat::Jpeg).unwrap();
+        library::add_bytes(&st.db, &st.paths, jpg.get_ref(), "test.jpg", "upload", None).unwrap();
+        let (code, h, old) = call(&st, "GET", &url(""), &auth, Value::Null).await;
+        assert_eq!((code, old.len(), h.get("x-bits")), (200, 48_000, None));
+        let had = h["etag"].to_str().unwrap().to_string();
+        // updated, it gets the same photo again in greys, although it has it in black and white
+        let again = [auth[0], ("if-none-match", had.as_str())];
+        let (code, h, grey) = call(&st, "GET", &url("&bits=2"), &again, Value::Null).await;
+        assert_eq!((code, grey.len(), h["x-bits"].to_str().unwrap()), (200, 96_000, "2"));
+        let greys = Hung::flat(&panels::E1001).taking(Some(2)).for_photos().unpack(&grey);
+        assert!((0..4).all(|i| greys.pixels().filter(|p| p[0] == i).count() > 5000));
+        let has = [auth[0], ("if-none-match", h["etag"].to_str().unwrap())];
+        assert_eq!(call(&st, "GET", &url("&bits=2"), &has, Value::Null).await.0, 304);
+        assert_eq!(st.db.device(id).unwrap().bits, Some(2));
+        // the web app's preview reads the greys as well
+        let d = st.db.device(id).unwrap();
+        let hung = Hung::flat(&panels::E1001).taking(d.bits);
+        assert!(crate::pages::preview(&Sched::new(&st.db), &st.paths, id, &hung, None, None).unwrap().is_some());
+
+        // a strip of tiles below the photo is black and white in a frame of greys
+        cfg.mirror = crate::pages::Page { kind: "photo".into(), tiles: vec!["work.build".into()], ..Default::default() };
+        crate::pages::save_config(&st.db, id, &mut cfg).unwrap();
+        let (_, h, strip) = call(&st, "GET", &url("&bits=2"), &auth, Value::Null).await;
+        assert_eq!((strip.len(), h["x-bits"].to_str().unwrap()), (96_000, "2"));
+        let idx = hung.for_photos().unpack(&strip);
+        assert!((0..800).all(|x| (460..480).all(|y| idx.get_pixel(x, y)[0] < 2)));
+        assert!((0..800).any(|x| idx.get_pixel(x, 10)[0] > 1));
+
+        // back to a firmware that does not say it (rolled back): plain again
+        let (_, h, old) = call(&st, "GET", &url(""), &auth, Value::Null).await;
+        assert_eq!((old.len(), h.get("x-bits")), (48_000, None));
+        assert_eq!(st.db.device(id).unwrap().bits, None);
         let pct: f64 = st.db.conn().query_row("SELECT battery_pct FROM telemetry WHERE device_id=?", [id], |r| r.get(0)).unwrap();
         assert_eq!(pct, 50.0);
         let _ = std::fs::remove_dir_all(dir);

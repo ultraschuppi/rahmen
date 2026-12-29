@@ -4,8 +4,8 @@
 //! and 800×480, running the firmware in `firmware/`. Such a panel has no app that decodes a PNG; it gets its picture as the bytes its
 //! display controller takes, in the answer to the frame request itself:
 //!
-//!   GET /api/v1/device/{id}/frame?battery_mv=…&fw=…     (token as for every panel)
-//!   200  body = the frame, `ETag`, `X-Sleep-Seconds`
+//!   GET /api/v1/device/{id}/frame?battery_mv=…&fw=…&bits=…     (token as for every panel)
+//!   200  body = the frame, `ETag`, `X-Sleep-Seconds`, `X-Bits` when it is not in the panel's plain format
 //!   304  nothing new, the panel keeps its picture and does not refresh
 //!   204  nothing to show yet
 //!
@@ -20,7 +20,7 @@ use image::GrayImage;
 use std::path::Path;
 
 use crate::db::Crop;
-use crate::inks::{InkSet, BW, GREY16, SPECTRA6};
+use crate::inks::{InkSet, BW, GREY16, GREY4, SPECTRA6};
 use crate::render;
 use crate::settings::{Display, Tone};
 
@@ -47,6 +47,9 @@ pub struct Small {
     /// comes out about as large on the wall as on the 7.3" panel (~128 dpi) they are laid out
     /// for (#49). 1 near that density; must divide `w` and `h`. Photos keep the full size.
     pub scale: u32,
+    /// The same panel with more inks for photos, for firmware that says it takes that many bits per
+    /// pixel (`bits` in the frame request). Without that word, and for tiles, it is this one.
+    pub grey: Option<&'static Small>,
     /// Battery voltage in mV → percent.
     battery: &'static [(f64, f64)],
 }
@@ -62,21 +65,26 @@ pub const E1002: Small = Small {
     firmware: true,
     upright: false,
     scale: 1,
+    grey: None,
     battery: E100X_BATTERY,
 };
 
-/// The same board and battery behind a black and white display.
-pub const E1001: Small = Small {
+/// The same board and battery behind a black and white display. What every firmware for it takes,
+/// and all that tiles need; photos go out in four greys where the firmware can show them.
+pub const E1001: Small = Small { key: "e1001b", inks: &BW, grey: Some(&E1001_GREY), ..E1001_GREY };
+
+const E1001_GREY: Small = Small {
     kind: "seeed_e1001",
     id_prefix: "e1001_",
-    key: "e1001b",
+    key: "e1001g",
     name: "reTerminal E1001",
     w: 800,
     h: 480,
-    inks: &BW,
+    inks: &GREY4,
     firmware: true,
     upright: false,
     scale: 1,
+    grey: None,
     battery: E100X_BATTERY,
 };
 
@@ -85,15 +93,15 @@ const E100X_BATTERY: &[(f64, f64)] = &[(3270.0, 0.0), (3410.0, 10.0), (3750.0, 5
 
 /// Picture addresses (#42): a panel of this size and these inks, driven by whatever fetches the
 /// picture (ESPHome, a script on a Pi, another firmware). More only for devices someone has.
-pub const PIC_S6: Small = Small { kind: "picture_spectra6_800x480", id_prefix: "pic_", key: "pic6", name: "Spectra 6 · 800×480", w: 800, h: 480, inks: &SPECTRA6, firmware: false, upright: false, scale: 1, battery: &[] };
-pub const PIC_BW: Small = Small { kind: "picture_bw_800x480", id_prefix: "pic_", key: "picbwb", name: "1-bit · 800×480", w: 800, h: 480, inks: &BW, firmware: false, upright: false, scale: 1, battery: &[] };
-pub const PIC_S6_LARGE: Small = Small { kind: "picture_spectra6_1600x1200", id_prefix: "pic_", key: "pic6l", name: "Spectra 6 · 1600×1200", w: 1600, h: 1200, inks: &SPECTRA6, firmware: false, upright: false, scale: 1, battery: &[] };
+pub const PIC_S6: Small = Small { kind: "picture_spectra6_800x480", id_prefix: "pic_", key: "pic6", name: "Spectra 6 · 800×480", w: 800, h: 480, inks: &SPECTRA6, firmware: false, upright: false, scale: 1, grey: None, battery: &[] };
+pub const PIC_BW: Small = Small { kind: "picture_bw_800x480", id_prefix: "pic_", key: "picbwb", name: "1-bit · 800×480", w: 800, h: 480, inks: &BW, firmware: false, upright: false, scale: 1, grey: None, battery: &[] };
+pub const PIC_S6_LARGE: Small = Small { kind: "picture_spectra6_1600x1200", id_prefix: "pic_", key: "pic6l", name: "Spectra 6 · 1600×1200", w: 1600, h: 1200, inks: &SPECTRA6, firmware: false, upright: false, scale: 1, grey: None, battery: &[] };
 
 /// Old Kindles behind a picture address (#46): sixteen greys, their buffer in portrait. Untested on
 /// hardware. 600×800: Kindle 3/Keyboard, 4, Touch, Basic 7th, 8th and 10th generation.
 /// 1072×1448: Paperwhite 3 and 4, Voyage, Oasis 1, Basic 2022 and 2024.
-pub const PIC_KINDLE: Small = Small { kind: "picture_kindle_600x800", id_prefix: "pic_", key: "kin", name: "Kindle · 600×800", w: 600, h: 800, inks: &GREY16, firmware: false, upright: true, scale: 1, battery: &[] };
-pub const PIC_KINDLE_HD: Small = Small { kind: "picture_kindle_1072x1448", id_prefix: "pic_", key: "kinhd", name: "Kindle · 1072×1448", w: 1072, h: 1448, inks: &GREY16, firmware: false, upright: true, scale: 2, battery: &[] };
+pub const PIC_KINDLE: Small = Small { kind: "picture_kindle_600x800", id_prefix: "pic_", key: "kin", name: "Kindle · 600×800", w: 600, h: 800, inks: &GREY16, firmware: false, upright: true, scale: 1, grey: None, battery: &[] };
+pub const PIC_KINDLE_HD: Small = Small { kind: "picture_kindle_1072x1448", id_prefix: "pic_", key: "kinhd", name: "Kindle · 1072×1448", w: 1072, h: 1448, inks: &GREY16, firmware: false, upright: true, scale: 2, grey: None, battery: &[] };
 
 pub const ALL: [&Small; 7] = [&E1002, &E1001, &PIC_S6, &PIC_BW, &PIC_S6_LARGE, &PIC_KINDLE, &PIC_KINDLE_HD];
 
@@ -123,11 +131,26 @@ pub fn kinds_sql() -> String {
 pub struct Hung {
     pub panel: &'static Small,
     pub mount: String,
+    /// The most bits per pixel its firmware takes.
+    bits: u8,
 }
 
 impl Hung {
     pub fn new(panel: &'static Small, mount: &str) -> Hung {
-        Hung { panel, mount: mount.to_string() }
+        Hung { panel, mount: mount.to_string(), bits: panel.inks.bits }
+    }
+
+    /// With what its firmware said it takes; nothing said is the plain format.
+    pub fn taking(self, bits: Option<u8>) -> Hung {
+        Hung { bits: bits.unwrap_or(self.panel.inks.bits), ..self }
+    }
+
+    /// The panel as photos are made for it: with its greys, if its firmware takes them.
+    pub fn for_photos(&self) -> Hung {
+        match self.panel.grey {
+            Some(grey) if self.bits >= grey.inks.bits => Hung::new(grey, &self.mount),
+            _ => self.clone(),
+        }
     }
 
     /// As it was built: in landscape, or upright for a panel whose buffer stands (a Kindle).
@@ -268,6 +291,19 @@ mod tests {
             idx.put_pixel(3, 0, Luma([0]));
             assert_eq!(hung.unpack(&hung.pack(&idx)), idx, "{mount}");
         }
+    }
+
+    /// Four greys only for photos, and only where the firmware asked for them.
+    #[test]
+    fn greys_are_for_firmware_that_takes_them() {
+        for (bits, key, len) in [(None, "e1001b", 48_000), (Some(1), "e1001b", 48_000), (Some(2), "e1001g", 96_000)] {
+            let hung = Hung::flat(&E1001).taking(bits);
+            assert_eq!(hung.panel.inks.bits, 1);
+            let photos = hung.for_photos();
+            assert_eq!((photos.key().as_str(), photos.pack(&GrayImage::from_pixel(800, 480, Luma([1]))).len()), (key, len), "{bits:?}");
+        }
+        assert_eq!(Hung::flat(&E1002).taking(Some(2)).for_photos().key(), "e1002");
+        assert_eq!(small(Some("seeed_e1001")).unwrap().key, "e1001b");
     }
 
     #[test]

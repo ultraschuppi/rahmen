@@ -14,6 +14,8 @@ pub const WIDTH: usize = 800;
 pub const HEIGHT: usize = 480;
 /// Bits per pixel.
 pub const BITS: usize = 4;
+/// The most bits per pixel a frame from the server may have: there is only the one format.
+pub const FRAME_BITS: usize = BITS;
 /// Bytes in one row; a whole frame is `ROW_BYTES * HEIGHT` = 192 000.
 pub const ROW_BYTES: usize = WIDTH * BITS / 8;
 
@@ -99,6 +101,17 @@ impl<'d> Epd<'d> {
         self.command(0xE3, &[0x2F])?; // power saving
         self.command(0x04, &[])?; // power on
         self.wait_idle("power on")
+    }
+
+    /// Whether the panel is ready for frames of [`FRAME_BITS`].
+    pub fn takes_frame_bits(&mut self) -> bool {
+        true
+    }
+
+    /// Wakes the panel and starts a frame from the server.
+    pub fn begin(&mut self, _bits: usize) -> Result<()> {
+        self.init()?;
+        self.start_frame()
     }
 
     /// Starts a frame; follow with [`Epd::write`] for all 192 000 bytes, then [`Epd::refresh`].

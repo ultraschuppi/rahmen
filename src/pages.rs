@@ -282,6 +282,8 @@ pub fn save_config(db: &Db, device_id: &str, cfg: &mut PanelConfig) -> Result<()
 pub struct Frame {
     pub key: String,
     pub bytes: Vec<u8>,
+    /// Bits per pixel in `bytes`: photos may have more than the panel's plain format (`Hung::for_photos`).
+    pub bits: u8,
 }
 
 pub struct Shown {
@@ -419,13 +421,16 @@ fn render_page(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, page: &
         let footer = battery_line(sc.db, device_id);
         let img = board::scaled(panel.w(), panel.h(), panel.panel.scale, |w, h| board::draw_page(w, h, &panel.panel.inks.look(), &page.title, &slots, &footer, t, sc.tz, page.lead));
         let bytes = panel.pack(&panel.panel.inks.quantize(&img, panel.panel.inks.pure, false));
-        return Ok(Some(Frame { key: format!("b{}-{}", board::VERSION, sha(&bytes)), bytes }));
+        return Ok(Some(Frame { key: format!("b{}-{}", board::VERSION, sha(&bytes)), bytes, bits: panel.panel.inks.bits }));
     }
+    // a strip of tiles stays in the plain inks: black and white are the same index in every set
+    let (tile_inks, panel) = (panel.panel.inks, &panel.for_photos());
+    let bits = panel.panel.inks.bits;
     let Some(photo) = photo() else { return Ok(None) };
     if slots.is_empty() {
         let key = sc.ensure_small_render(paths, &photo, panel)?;
         let bytes = std::fs::read(paths.renders.join(format!("{key}.bin")))?;
-        return Ok(Some(Frame { key, bytes }));
+        return Ok(Some(Frame { key, bytes, bits }));
     }
     // photo above, strip below: the strip is drawn on its own and laid over the dithered photo
     let (w, h) = (panel.w(), panel.h());
@@ -433,15 +438,15 @@ fn render_page(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, page: &
     let s = panel.panel.scale.max(1);
     let mut strip_h = 0;
     let band = board::scaled(w, h, s, |w, h| {
-        let mut band = RgbImage::from_pixel(w, h, image::Rgb(inks.pure[1]));
-        strip_h = board::strip(&mut band, &inks.look(), &slots, t) * s;
+        let mut band = RgbImage::from_pixel(w, h, image::Rgb(tile_inks.pure[1]));
+        strip_h = board::strip(&mut band, &tile_inks.look(), &slots, t) * s;
         band
     });
-    let band = inks.quantize(&band, inks.pure, false);
+    let band = tile_inks.quantize(&band, tile_inks.pure, false);
     let key = format!("{}-{}-s{}-{}", sc.render_key(&photo), panel.key(), board::VERSION, sha(band.as_raw()));
     let file = paths.renders.join(format!("{key}.bin"));
     if let Ok(bytes) = std::fs::read(&file) {
-        return Ok(Some(Frame { key, bytes }));
+        return Ok(Some(Frame { key, bytes, bits }));
     }
     let (photo_h, upright) = (h - strip_h, panel.portrait());
     let top = panel.panel.canvas(&paths.original(&photo), photo.crop_for(upright), photo.fit_for(upright), w, photo_h, &sc.s.display, &sc.s.tone)?;
@@ -449,7 +454,7 @@ fn render_page(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, page: &
     let idx = GrayImage::from_fn(w, h, |x, y| if y < photo_h { *top.get_pixel(x, y) } else { *band.get_pixel(x, y) });
     let bytes = panel.pack(&idx);
     std::fs::write(&file, &bytes)?;
-    Ok(Some(Frame { key, bytes }))
+    Ok(Some(Frame { key, bytes, bits }))
 }
 
 /// What the panel gets when it asks now, and when it should ask again.
@@ -485,6 +490,8 @@ pub fn show(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, t: i64) ->
 
 /// How a frame will roughly look on the glass, as a PNG.
 fn simulated(sc: &Sched, panel: &Hung, frame: &Frame) -> Result<Vec<u8>> {
+    let greyer = panel.for_photos();
+    let panel = if frame.bits == greyer.panel.inks.bits { &greyer } else { panel };
     let sim = render::simulate(&panel.unpack(&frame.bytes), sc.s.tone.measured_for(panel.panel.inks), panel.w().max(panel.h()));
     let mut out = std::io::Cursor::new(Vec::new());
     sim.write_to(&mut out, image::ImageFormat::Png)?;
@@ -518,7 +525,7 @@ pub fn preview(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, page: O
 pub fn tile_preview(sc: &Sched, panel: &Hung, tile: &Tile) -> Result<Vec<u8>> {
     let img = board::scaled(panel.w(), panel.h(), panel.panel.scale, |w, h| board::draw(w, h, &panel.panel.inks.look(), "", &[Slot { key: &tile.key, tile: Some(tile) }], "", now(), sc.tz));
     let bytes = panel.pack(&panel.panel.inks.quantize(&img, panel.panel.inks.pure, false));
-    simulated(sc, panel, &Frame { key: String::new(), bytes })
+    simulated(sc, panel, &Frame { key: String::new(), bytes, bits: panel.panel.inks.bits })
 }
 
 #[cfg(test)]
