@@ -181,9 +181,17 @@ pub(crate) fn from_release(asset: &str, limit: u64) -> Result<Vec<u8>, Fetch> {
 }
 
 fn fetch(paths: &Paths, missing: &[&str]) -> Result<(), Fetch> {
+    // a board whose build failed is not in the release: the others still get theirs
+    let mut absent = false;
     for &kind in missing {
         let asset = format!("rahmen-firmware-{kind}.bin");
-        let bytes = from_release(&asset, MAX_IMAGE)?;
+        let bytes = match from_release(&asset, MAX_IMAGE) {
+            Err(Fetch::NotInRelease) => {
+                absent = true;
+                continue;
+            }
+            other => other?,
+        };
         let Some(build) = application(&bytes) else {
             return Err(anyhow!("{asset} is not a firmware image").into());
         };
@@ -194,7 +202,7 @@ fn fetch(paths: &Paths, missing: &[&str]) -> Result<(), Fetch> {
         std::fs::rename(&part, &file)?;
         tracing::info!("firmware for {kind} fetched: {build}");
     }
-    Ok(())
+    if absent { Err(Fetch::NotInRelease) } else { Ok(()) }
 }
 
 /// Whether a download failed because the file is not there (and not the network).

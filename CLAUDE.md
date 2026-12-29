@@ -91,7 +91,7 @@ reported level as days left, bottom right.
 
 ## Small panels (`src/panels.rs`)
 
-A device whose `kind` is listed there (so far `seeed_e1002`, 800×480) runs the firmware in
+A device whose `kind` is listed there (`seeed_e1002` in six colours, `seeed_e1001` in black and white, both 800×480) runs the firmware in
 `firmware/` (a cargo project of its own with the ESP toolchain: boards in `src/board/`, see its
 README; protocol changes touch both sides). The panel finds the server by UDP broadcast
 (`src/discover.rs` ↔ `firmware/src/find.rs`; a connected panel only follows a server that

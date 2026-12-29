@@ -25,17 +25,20 @@ pub struct InkSet {
     pub min_redraw: u32,
     /// Only greys: drawn with fills instead of colours, quantized by luminance, sent as a grey PNG.
     pub grey: bool,
+    /// What tiles draw a meaning with.
+    pub look: Look,
 }
 
 /// Black, white, yellow, red, blue, green.
-pub const SPECTRA6: InkSet = InkSet { key: "spectra6", pure: &PURE, measured: &MEASURED, codes: &[0, 1, 2, 3, 5, 6], bits: 4, min_every: 5, min_redraw: 3, grey: false };
+pub const SPECTRA6: InkSet = InkSet { key: "spectra6", pure: &PURE, measured: &MEASURED, codes: &[0, 1, 2, 3, 5, 6], bits: 4, min_every: 5, min_redraw: 3, grey: false, look: COLOURS };
 
-/// Black and white (UC8179 class, 7.5" 800×480): the picture address preset (#42), later the E1001 (#31, part B).
-pub const BW: InkSet = InkSet { key: "bw", pure: &[[0, 0, 0], [255, 255, 255]], measured: &[[30, 30, 30], [225, 225, 220]], codes: &[0, 1], bits: 1, min_every: 1, min_redraw: 1, grey: true };
+/// Black and white (UC8179 class, 7.5" 800×480): the picture address preset (#42), and the reTerminal E1001 (#31).
+/// The codes are what the firmware's driver (`firmware/src/display/bw_7in5.rs`) sends on: 1 is white.
+pub const BW: InkSet = InkSet { key: "bw", pure: &[[0, 0, 0], [255, 255, 255]], measured: &[[30, 30, 30], [225, 225, 220]], codes: &[0, 1], bits: 1, min_every: 1, min_redraw: 1, grey: true, look: FILLS };
 
 /// Sixteen greys, black and white first as in every set, then the 14 between them (17, 34 … 238):
 /// a Kindle behind a picture address (#46). Not measured, so dithering is against the pure greys.
-pub const GREY16: InkSet = InkSet { key: "grey16", pure: &GREYS, measured: &GREYS, codes: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], bits: 4, min_every: 1, min_redraw: 1, grey: true };
+pub const GREY16: InkSet = InkSet { key: "grey16", pure: &GREYS, measured: &GREYS, codes: &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], bits: 4, min_every: 1, min_redraw: 1, grey: true, look: GREY_FILLS };
 
 const GREYS: [[u8; 3]; 16] = {
     let mut g = [[0u8; 3]; 16];
@@ -80,17 +83,24 @@ pub struct Look {
     pub busy_fill: Fill,
 }
 
+/// Spectra 6: a meaning by its colour.
+const COLOURS: Look = {
+    let [black, white, yellow, red, blue, green] = PURE;
+    Look { black, white, good: green, warn: yellow, bad: red, busy: blue, accent: blue, stale: red, good_fill: Fill::Solid, warn_fill: Fill::Solid, bad_fill: Fill::Solid, busy_fill: Fill::Solid }
+};
+
+/// Black and white: a meaning by its fill.
+const FILLS: Look = {
+    let (black, white) = ([0; 3], [255; 3]);
+    Look { black, white, good: black, warn: black, bad: black, busy: black, accent: black, stale: black, good_fill: Fill::Outline, warn_fill: Fill::Hatched, bad_fill: Fill::Solid, busy_fill: Fill::Half }
+};
+
+/// The same with greys: the bars are a mid grey.
+const GREY_FILLS: Look = Look { accent: [119; 3], ..FILLS };
+
 impl InkSet {
     pub fn look(&self) -> Look {
-        let (black, white) = (self.pure[0], self.pure[1]);
-        if !self.grey {
-            let (yellow, red, blue, green) = (self.pure[2], self.pure[3], self.pure[4], self.pure[5]);
-            Look { black, white, good: green, warn: yellow, bad: red, busy: blue, accent: blue, stale: red, good_fill: Fill::Solid, warn_fill: Fill::Solid, bad_fill: Fill::Solid, busy_fill: Fill::Solid }
-        } else {
-            // a meaning by its fill, as on black and white; with greys the bars are a mid grey
-            let accent = if self.pure.len() > 2 { [119; 3] } else { black };
-            Look { black, white, good: black, warn: black, bad: black, busy: black, accent, stale: black, good_fill: Fill::Outline, warn_fill: Fill::Hatched, bad_fill: Fill::Solid, busy_fill: Fill::Half }
-        }
+        self.look
     }
 
     /// RGB → ink indices for this set: a grey set by luminance, every other one as it always was.
@@ -100,6 +110,12 @@ impl InkSet {
         } else {
             crate::render::quantize(img, measured, dither)
         }
+    }
+
+    /// Whether the frame format holds this set: a code per ink, pixels that fill a byte evenly,
+    /// and no code that would run into its neighbour's bits.
+    pub(crate) fn fits(&self) -> bool {
+        self.codes.len() == self.pure.len() && self.measured.len() == self.pure.len() && matches!(self.bits, 1 | 2 | 4 | 8) && self.codes.iter().all(|c| (*c as u32) < 1 << self.bits)
     }
 
     /// Pixels per byte in the frame.
@@ -117,6 +133,7 @@ impl InkSet {
     pub fn pack(&self, idx: &image::GrayImage) -> Vec<u8> {
         let (w, h) = idx.dimensions();
         let (n, bits) = (self.per_byte(), self.bits as u32);
+        debug_assert!(self.fits(), "{}: codes, inks and bits per pixel do not go together", self.key);
         let last = self.codes.len() - 1;
         let mut out = Vec::with_capacity(self.frame_len(w, h));
         for y in 0..h {
@@ -170,6 +187,18 @@ mod tests {
         }
         assert_eq!(SPECTRA6.frame_len(800, 480), 192_000);
         assert_eq!(BW.frame_len(800, 480), 48_000);
+    }
+
+    #[test]
+    fn every_panels_inks_fit_its_frame() {
+        for p in crate::panels::ALL {
+            assert!(p.inks.fits(), "{}", p.kind);
+            let look = p.inks.look();
+            assert_eq!((look.black, look.white), (p.inks.pure[0], p.inks.pure[1]), "{}", p.kind);
+            for c in [look.good, look.warn, look.bad, look.busy, look.accent, look.stale] {
+                assert!(p.inks.pure.contains(&c), "{}: {c:?} is none of its inks", p.kind);
+            }
+        }
     }
 
     #[test]

@@ -7,17 +7,26 @@
 //! - `NAME`: what a person calls it, `ID_PREFIX`: start of the device id
 //! - `WAKE_PIN`: the RTC GPIO whose button wakes the device from deep sleep (low = pressed)
 //! - `HINT_SETUP`, `HINT_RETRY`: how to get into setup and how to try again, for the panel's texts
-//! - `Panel`: its display driver (see `display/`), with `WIDTH`, `HEIGHT`, `ROW_BYTES`, `Ink`
+//! - `Panel`: its display driver (see `display/`), with `WIDTH`, `HEIGHT`, `BITS` (per
+//!   pixel), `ROW_BYTES`, `Ink`
 //! - `Serial`: the line a computer is plugged into, with `open()` returning a `UartDriver`
 //! - `Light`: the light that is on while the device is awake, with `set(on)`
 //! - `take()`: claims the peripherals and returns the [`Hardware`]
+
+#[cfg(any(feature = "seeed_e1001", feature = "seeed_e1002"))]
+mod seeed_e100x;
+
+#[cfg(feature = "seeed_e1001")]
+mod seeed_e1001;
+#[cfg(feature = "seeed_e1001")]
+pub use seeed_e1001::*;
 
 #[cfg(feature = "seeed_e1002")]
 mod seeed_e1002;
 #[cfg(feature = "seeed_e1002")]
 pub use seeed_e1002::*;
 
-#[cfg(not(any(feature = "seeed_e1002")))]
+#[cfg(not(any(feature = "seeed_e1001", feature = "seeed_e1002")))]
 compile_error!("choose a board: build with --features <board>, see firmware/README.md");
 
 use esp_idf_svc::hal::modem::Modem;

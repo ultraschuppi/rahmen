@@ -27,7 +27,7 @@ use crate::panels::{self, Hung};
 use crate::sched::Sched;
 use crate::{AppState, Shared};
 
-const KINDS: [&str; 3] = ["samsung_em32dx", "circuitpython_generic", panels::E1002.kind];
+const KINDS: [&str; 4] = ["samsung_em32dx", "circuitpython_generic", panels::E1002.kind, panels::E1001.kind];
 
 fn err(code: StatusCode, msg: &str) -> Response {
     (code, Json(json!({ "error": msg }))).into_response()
@@ -598,6 +598,33 @@ mod small_panel {
         assert!(h["etag"].to_str().unwrap().contains("e1002-portrait_cw"));
         let seen = Hung::new(&panels::E1002, "portrait_cw").unpack(&upright);
         assert_eq!(seen.dimensions(), (480, 800));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The black and white panel (#31): connected by the press on "Install" like every other,
+    /// and a page of tiles comes as its one bit per pixel.
+    #[tokio::test]
+    async fn a_black_and_white_panel_gets_its_own_frame() {
+        let dir = std::env::temp_dir().join(format!("rahmen-e1001-{}", rand::random::<u64>()));
+        let paths = library::Paths::new(&dir).unwrap();
+        let db = crate::db::Db::open(&dir.join("rahmen.db")).unwrap();
+        let st: Shared = Arc::new(AppState { db, paths, port: 8765, auth: Default::default() });
+        crate::installer::expect(&st.db).unwrap();
+        let id = "e1001_ddeeff";
+        let (_, _, body) = call(&st, "POST", "/api/v1/device/discover", &[], json!({ "device_id": id, "kind": "seeed_e1001", "fw_version": "0.8.0-b1" })).await;
+        let bearer = format!("Bearer {}", serde_json::from_slice::<Value>(&body).unwrap()["device_token"].as_str().expect("connected by itself"));
+        let input: crate::tiles::Input = serde_json::from_value(json!({ "kind": "status", "label": "Build", "state": "warning", "text": "slow" })).unwrap();
+        crate::tiles::set(&st.db, "work.build", &input, None, Sched::new(&st.db).tz).unwrap();
+        let mut cfg = crate::pages::PanelConfig::default();
+        cfg.mirror = crate::pages::Page { kind: "board".into(), tiles: vec!["work.build".into()], ..Default::default() };
+        crate::pages::save_config(&st.db, id, &mut cfg).unwrap();
+        let (code, _, body) = call(&st, "GET", &format!("/api/v1/device/{id}/frame?battery_mv=3750&fw=0.8.0-b1"), &[("authorization", bearer.as_str())], Value::Null).await;
+        assert_eq!((code, body.len()), (200, 48_000));
+        // mostly white paper, which is a set bit
+        let white: u32 = body.iter().map(|b| b.count_ones()).sum();
+        assert!(white > 800 * 480 * 8 / 10 && white < 800 * 480, "{white}");
+        let pct: f64 = st.db.conn().query_row("SELECT battery_pct FROM telemetry WHERE device_id=?", [id], |r| r.get(0)).unwrap();
+        assert_eq!(pct, 50.0);
         let _ = std::fs::remove_dir_all(dir);
     }
 

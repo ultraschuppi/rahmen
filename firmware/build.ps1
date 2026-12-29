@@ -21,7 +21,7 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 New-Item -ItemType Directory -Force out | Out-Null
 espflash save-image --chip esp32s3 "$release\rahmen-firmware" "out\rahmen-firmware-$Board.bin"
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
-# The flash size goes into the image's header; 32mb is what the E1002 has.
+# The flash size goes into the image's header; 32mb is what the E1001 and the E1002 have.
 espflash save-image --chip esp32s3 --merge --skip-padding --flash-size 32mb --partition-table partitions.csv --bootloader "$release\bootloader.bin" `
     "$release\rahmen-firmware" "out\rahmen-firmware-$Board-full.bin"
 if ($LASTEXITCODE) { exit $LASTEXITCODE }

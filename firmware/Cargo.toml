@@ -16,6 +16,7 @@ harness = false
 [features]
 default = ["seeed_e1002"]
 # One feature per board; exactly one is built in. See README.md for adding one.
+seeed_e1001 = []
 seeed_e1002 = []
 
 [profile.release]

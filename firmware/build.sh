@@ -5,7 +5,7 @@
 #   <board>.json                       what the web installer needs to know about the full image
 # Needs the ESP Rust toolchain (espup) and espflash. On Windows use build.ps1.
 #
-#   ./build.sh [board]        board defaults to seeed_e1002
+#   ./build.sh [board]        seeed_e1001 or seeed_e1002 (the default)
 set -eu
 cd "$(dirname "$0")"
 board=${1:-seeed_e1002}
@@ -19,7 +19,7 @@ cargo build --release --no-default-features --features "$board"
 
 mkdir -p out
 espflash save-image --chip esp32s3 "$release/rahmen-firmware" "out/rahmen-firmware-$board.bin"
-# The flash size goes into the image's header; 32mb is what the E1002 has.
+# The flash size goes into the image's header; 32mb is what the E1001 and the E1002 have.
 espflash save-image --chip esp32s3 --merge --skip-padding --flash-size 32mb --partition-table partitions.csv \
     --bootloader "$release/bootloader.bin" "$release/rahmen-firmware" "out/rahmen-firmware-$board-full.bin"
 

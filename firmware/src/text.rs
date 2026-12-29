@@ -12,7 +12,7 @@ use embedded_graphics::pixelcolor::BinaryColor;
 use embedded_graphics::prelude::*;
 use embedded_graphics::text::Text;
 
-use crate::board::{Ink, HEIGHT, WIDTH};
+use crate::board::{Ink, BITS, HEIGHT, WIDTH};
 
 const W: usize = WIDTH / 2;
 const H: usize = HEIGHT / 2;
@@ -59,11 +59,14 @@ impl Page {
     /// Fills one row of the panel; for [`crate::board::Panel::show`].
     pub fn row(&self, y: usize, row: &mut [u8]) {
         let line = (y / 2) * W;
-        for (i, b) in row.iter_mut().enumerate() {
-            // One byte is two panel pixels, which is one pixel of the page.
-            let bit = line + i;
+        row.fill(0);
+        for x in 0..WIDTH {
+            // Two panel pixels are one pixel of the page.
+            let bit = line + x / 2;
             let ink = if self.bits[bit / 8] & (0x80 >> (bit % 8)) != 0 { Ink::Black } else { Ink::White } as u8;
-            *b = ink << 4 | ink;
+            // `BITS` per pixel, the leftmost pixel in the highest bits.
+            let at = x * BITS;
+            row[at / 8] |= ink << (8 - BITS - at % 8);
         }
     }
 }

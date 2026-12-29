@@ -1,6 +1,6 @@
 # Pages and tiles
 
-A small panel ([reTerminal E1002](reterminal-e1002.md)) or a display with a
+A small panel (reTerminal [E1002](reterminal-e1002.md) or [E1001](reterminal-e1001.md)) or a display with a
 [picture address](picture-address.md) shows the frame's photos by default. It can show something
 else. Under **Settings › Frame › Pages and schedule** you switch it to *Its own pages*:
 
@@ -29,9 +29,10 @@ The same tiles can stand in the large frame's column: you list them under **Info
 
 A switch on the same page, for panels with rahmen's firmware: the panel looks every minute and
 shows a changed page within minutes, but at most one new picture every five minutes (you can go
-down to three on Spectra 6, as its maker recommends). A new page or a change you saved shows at
+down to three on Spectra 6, as its maker recommends; a black and white panel may change every
+minute). A new page or a change you saved shows at
 once. If its battery runs down after all, it gets the normal times until it charges, and the log
-says so. (The E1002 does not report charging, so it is judged by a falling level.)
+says so. (The E1001 and E1002 do not report charging, so they are judged by a falling level.)
 
 ## Tiles from scripts and assistants
 

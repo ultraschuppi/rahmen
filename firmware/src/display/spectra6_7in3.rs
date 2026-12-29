@@ -12,8 +12,10 @@ use esp_idf_svc::hal::spi::SpiSingleDeviceDriver;
 
 pub const WIDTH: usize = 800;
 pub const HEIGHT: usize = 480;
+/// Bits per pixel.
+pub const BITS: usize = 4;
 /// Bytes in one row; a whole frame is `ROW_BYTES * HEIGHT` = 192 000.
-pub const ROW_BYTES: usize = WIDTH / 2;
+pub const ROW_BYTES: usize = WIDTH * BITS / 8;
 
 /// Codes the panel understands, one per pixel nibble.
 #[allow(dead_code)]

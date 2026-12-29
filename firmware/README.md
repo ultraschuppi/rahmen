@@ -1,7 +1,12 @@
 # Firmware for small panels
 
-What runs on a small e-paper panel that shows what a rahmen server sends. So far one board is
-supported: the **Seeed reTerminal E1002** (ESP32-S3, 7.3" Spectra 6, 800×480, battery).
+What runs on a small e-paper panel that shows what a rahmen server sends. Two boards
+are supported, the same ESP32-S3 with a battery behind different displays:
+
+- **Seeed reTerminal E1002** (`seeed_e1002`): 7.3" Spectra 6, 800×480.
+- **Seeed reTerminal E1001** (`seeed_e1001`): 7.5" black and white, 800×480. Its driver follows
+  GxEPD2's and Seeed's examples and has not painted a real panel yet
+  ([#31](https://github.com/ultraschuppi/rahmen/issues/31)).
 
 The device stays simple: it wakes, asks the server for its picture, paints it if it changed, and
 sleeps for as long as the server said. Everything that decides what is shown lives on the server.
@@ -32,7 +37,7 @@ the server keeps its panels up to date over Wi-Fi.
 
 ```
 POST /api/v1/device/discover
-{"device_id": "e1002_<last six of the MAC>", "mac": "…", "kind": "seeed_e1002", "name": "…", "fw_version": "<build>"}
+{"device_id": "e1002_<last six digits of the MAC>", "mac": "…", "kind": "seeed_e1002", "name": "…", "fw_version": "<build>"}
 ```
 
 Answers `{"registered": true, "device_token": "…"}` once somebody connected the panel. Until
@@ -44,10 +49,11 @@ Authorization: Bearer <device_token>
 If-None-Match: "<fingerprint of the picture the panel shows>"
 ```
 
-- `200`: the body is the raw frame, for this board 192 000 bytes: 4 bits per pixel, two pixels
-  per byte, left pixel in the high nibble, rows top to bottom, values are the panel's ink codes
-  (0 black, 1 white, 2 yellow, 3 red, 5 blue, 6 green). `ETag` is its fingerprint.
-- `304`: the panel already shows this picture and must not refresh (a refresh flickers for 20–30 s).
+- `200`: the body is the raw frame, rows top to bottom, the leftmost pixel in a byte's highest
+  bits, values are the panel's ink codes. `ETag` is its fingerprint.
+  - E1002: 192 000 bytes, 4 bits per pixel (0 black, 1 white, 2 yellow, 3 red, 5 blue, 6 green).
+  - E1001: 48 000 bytes, 1 bit per pixel (0 black, 1 white).
+- `304`: the panel already shows this picture and must not refresh (a refresh flickers, on Spectra 6 for 20–30 s).
 - `204`: the server has no picture yet. `401`: the server does not know the token (any more);
   the panel forgets it and announces itself again.
 - `X-Sleep-Seconds`: how long to sleep before asking again.
@@ -87,10 +93,10 @@ Needs the ESP Rust toolchain ([espup](https://github.com/esp-rs/espup)) and
 [espflash](https://github.com/esp-rs/espflash).
 
 ```sh
-./build.sh seeed_e1002              # Linux, macOS; writes out/
+./build.sh seeed_e1002              # or seeed_e1001; Linux, macOS; writes out/
 ```
 ```powershell
-.\build.ps1                         # Windows; -Flash also flashes over USB (-Port COM5)
+.\build.ps1 -Board seeed_e1002      # Windows; -Flash also flashes over USB (-Port COM5)
 ```
 
 `out/rahmen-firmware-<board>.bin` is the application. Copy it to `firmware/<board>.bin` in a
@@ -115,13 +121,15 @@ data folder as `firmware/<board>-full.bin`.
 ## Adding a board
 
 Nobody should flash a driver that never painted a real panel, so a board is added by someone
-who has one on the desk.
+who has one on the desk, and is called untested everywhere until it has run there.
 
 1. **Server**: an entry in `src/panels.rs` (size, inks, battery curve, `kind`).
 2. **Display**: if the panel type is new, a driver in `src/display/` with the same functions as
-   `spectra6_7in3.rs` (`init`, `start_frame`, `write`, `refresh`, `show`, `sleep`) and the
-   constants `WIDTH`, `HEIGHT`, `ROW_BYTES`, `Ink`.
-3. **Board**: a module in `src/board/` like `seeed_e1002.rs` (pins, battery measurement, the
+   `spectra6_7in3.rs` and `bw_7in5.rs` (`init`, `start_frame`, `write`, `refresh`, `show`, `sleep`) and the
+   constants `WIDTH`, `HEIGHT`, `BITS`, `ROW_BYTES`, `Ink`. The codes and their bits are those
+   of the server's ink set (`src/inks.rs`).
+3. **Board**: a module in `src/board/` like `seeed_e1002.rs`, which shares
+   `seeed_e100x.rs` with the E1001 (pins, battery measurement, the
    button that wakes it, `KIND` as on the server), a cargo feature of the same name in
    `Cargo.toml`, and two lines in `src/board/mod.rs`.
 4. **Builds**: the board in the `matrix` of `.github/workflows/firmware.yml` and
