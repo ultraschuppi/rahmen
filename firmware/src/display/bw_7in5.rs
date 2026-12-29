@@ -16,8 +16,8 @@
 //! and the choice between them follow Seeed_GFX's four greys for the E1001 (`UC8179_Defines.h`,
 //! `uc8179ProbeOtpSupport`; MIT and FreeBSD licences), and Waveshare's `EPD_7in5_V2` for the
 //! waveform in the panel's memory: newer panels have one for greys there, picked by a pretended 95
-//! degrees; older ones get the tables below. Both are the same at every temperature. Not yet run
-//! on a device.
+//! degrees; older ones get the tables below. Both are the same at every temperature. The
+//! greys have been seen to look right on one device.
 
 use anyhow::{bail, Result};
 use esp_idf_svc::hal::delay::FreeRtos;

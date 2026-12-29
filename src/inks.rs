@@ -38,8 +38,8 @@ pub const BW: InkSet = InkSet { key: "bw", pure: &[[0, 0, 0], [255, 255, 255]], 
 
 /// Four greys on the same panel, for photos (#31): black, white, dark, light. The codes are the
 /// brightness 0…3; the firmware's driver sends their high bit as the controller's new picture and
-/// the low one as the old. How dark the two greys come out has not been measured: evenly between
-/// black and white is assumed.
+/// the low one as the old. They look right on one device, but how dark the two greys come out has not
+/// been measured: evenly between black and white is assumed.
 pub const GREY4: InkSet = InkSet {
     key: "grey4",
     pure: &[[0; 3], [255; 3], [85; 3], [170; 3]],
@@ -185,6 +185,12 @@ impl InkSet {
     }
 }
 
+/// The firmware's own code for the two pictures of the controller, run by the tests on a frame made
+/// here. Not inside `tests`: Linux wants every folder of the path to exist, `src/inks/tests` does not.
+#[cfg(test)]
+#[path = "../firmware/src/display/planes.rs"]
+mod planes;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,10 +246,6 @@ mod tests {
             }
         }
     }
-
-    /// The firmware's own code for the two pictures of the controller, run on a frame made here.
-    #[path = "../../../firmware/src/display/planes.rs"]
-    mod planes;
 
     #[test]
     fn four_greys_reach_the_controllers_two_pictures() {
