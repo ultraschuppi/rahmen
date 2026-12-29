@@ -3,9 +3,9 @@
 The black and white sister of the [reTerminal E1002](reterminal-e1002.md): 7.5″, 800 × 480,
 battery, the same board and buttons behind another display.
 
-> **Untested.** The firmware follows the examples of the maker and of the
-> [GxEPD2](https://github.com/ZinggJM/GxEPD2) library, but has not painted a real E1001 yet. If you
-> try it, tell us in [#31](https://github.com/ultraschuppi/rahmen/issues/31) how it went.
+> **Tested** on one device: installed from the web app with an Android phone, and the picture
+> looks good. Battery reading and running time have not been checked yet; tell us in
+> [#31](https://github.com/ultraschuppi/rahmen/issues/31) how they are.
 
 ## Setting it up
 

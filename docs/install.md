@@ -61,7 +61,7 @@ Once per frame. Each kind has its own page:
 |---|---|
 | Samsung EM32DX | [Samsung EM32DX](samsung-em32dx.md): a certificate from your Samsung account, then the frame installs its app from the server |
 | Seeed reTerminal E1002 | [Seeed reTerminal E1002](reterminal-e1002.md): the firmware over USB from a browser, also from an Android phone |
-| Seeed reTerminal E1001 | [Seeed reTerminal E1001](reterminal-e1001.md): the same way, in black and white (untested) |
+| Seeed reTerminal E1001 | [Seeed reTerminal E1001](reterminal-e1001.md): the same way, in black and white |
 | ESPHome, a Raspberry Pi with an Inky Impression, photo frame firmware | [Picture address](picture-address.md): the display fetches a finished picture |
 | An old Kindle | [An old Kindle as a display](kindle.md) |
 
