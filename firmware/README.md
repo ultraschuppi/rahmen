@@ -5,8 +5,8 @@ are supported, the same ESP32-S3 with a battery behind different displays:
 
 - **Seeed reTerminal E1002** (`seeed_e1002`): 7.3" Spectra 6, 800×480.
 - **Seeed reTerminal E1001** (`seeed_e1001`): 7.5" black and white, 800×480. Its driver follows
-  GxEPD2's and Seeed's examples and has not painted a real panel yet
-  ([#31](https://github.com/ultraschuppi/rahmen/issues/31)).
+  GxEPD2's and Seeed's examples.
+  Run on one device.
 
 The device stays simple: it wakes, asks the server for its picture, paints it if it changed, and
 sleeps for as long as the server said. Everything that decides what is shown lives on the server.

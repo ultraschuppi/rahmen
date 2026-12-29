@@ -65,7 +65,7 @@ pub const E1002: Small = Small {
     battery: E100X_BATTERY,
 };
 
-/// The same board and battery behind a black and white display. Not yet run on the device.
+/// The same board and battery behind a black and white display.
 pub const E1001: Small = Small {
     kind: "seeed_e1001",
     id_prefix: "e1001_",
