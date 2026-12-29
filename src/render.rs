@@ -267,6 +267,10 @@ fn balance(img: &RgbImage, strength: f32) -> [f32; 3] {
     let (mut sum, mut weight, mut n) = ([0f64; 3], 0f64, 0f64);
     // every 7th pixel tells as much as all of them
     for p in img.pixels().step_by(7) {
+        // the border around a whole photo is no part of it
+        if p.0 == [0; 3] || p.0 == [255; 3] {
+            continue;
+        }
         let c = p.0.map(|v| v as f32);
         let w = (1.0 - ramp(colourfulness(c[0], c[1], c[2]), 0.12, 0.35)) * ramp(luma(p), 40.0, 90.0) * (1.0 - ramp(c[0].max(c[1]).max(c[2]), 235.0, 252.0));
         for i in 0..3 {
@@ -288,8 +292,10 @@ pub fn apply_tone(img: &mut RgbImage, t: &Tone) {
     let gain = balance(img, t.white_balance);
     if gain != [1.0; 3] {
         for p in img.pixels_mut() {
+            // white stays white: the border, and light that is blown out
+            let k = 1.0 - ramp(p[0].min(p[1]).min(p[2]) as f32, 240.0, 255.0);
             for c in 0..3 {
-                p[c] = (p[c] as f32 * gain[c]).round().min(255.0) as u8;
+                p[c] = (p[c] as f32 * (1.0 + k * (gain[c] - 1.0))).round().min(255.0) as u8;
             }
         }
     }
@@ -628,6 +634,14 @@ mod tests {
         assert!(spread(on.get_pixel(350, 50)) > 150, "the orange faded: {:?}", on.get_pixel(350, 50));
         assert_eq!(balance(&RgbImage::from_pixel(50, 50, Rgb([220, 120, 40])), 1.0), [1.0; 3]);
         assert_eq!(balance(&scene(), 0.0), [1.0; 3]);
+        // shown whole, the same photo is corrected as much, and its border stays white
+        let mut whole = RgbImage::from_pixel(1400, 100, Rgb([255; 3]));
+        imageops::replace(&mut whole, &scene(), 500, 0);
+        for (a, b) in balance(&whole, 0.7).iter().zip(balance(&scene(), 0.7)) {
+            assert!((a - b).abs() < 0.01, "{a} with a border, {b} without");
+        }
+        apply_tone(&mut whole, &Tone { exposure: 1.0, contrast: 1.0, ..t });
+        assert_eq!(whole.get_pixel(10, 50).0, [255; 3]);
     }
 
     /// The library as the frame shows it, simulated: every photo in `RAHMEN_PHOTOS`, with the
