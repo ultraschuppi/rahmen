@@ -247,7 +247,52 @@ fn luma(p: &Rgb<u8>) -> f32 {
     0.299 * p[0] as f32 + 0.587 * p[1] as f32 + 0.114 * p[2] as f32
 }
 
+/// 0 below `a`, 1 above `b`, smooth between.
+fn ramp(v: f32, a: f32, b: f32) -> f32 {
+    let x = ((v - a) / (b - a)).clamp(0.0, 1.0);
+    x * x * (3.0 - 2.0 * x)
+}
+
+/// How colourful a pixel is, 0 (grey) to 1.
+fn colourfulness(r: f32, g: f32, b: f32) -> f32 {
+    let hi = r.max(g).max(b);
+    (hi - r.min(g).min(b)) / hi.max(1.0)
+}
+
+/// The factor per channel that takes `strength` of a photo's colour cast out (lamp light on a
+/// white table). The cast is read from the nearly grey pixels only, so an orange cat or a blue
+/// sky does not count as one; dark and blown-out pixels (and a white border) say nothing, and a
+/// photo with hardly any grey is left alone.
+fn balance(img: &RgbImage, strength: f32) -> [f32; 3] {
+    let (mut sum, mut weight, mut n) = ([0f64; 3], 0f64, 0f64);
+    // every 7th pixel tells as much as all of them
+    for p in img.pixels().step_by(7) {
+        let c = p.0.map(|v| v as f32);
+        let w = (1.0 - ramp(colourfulness(c[0], c[1], c[2]), 0.12, 0.35)) * ramp(luma(p), 40.0, 90.0) * (1.0 - ramp(c[0].max(c[1]).max(c[2]), 235.0, 252.0));
+        for i in 0..3 {
+            sum[i] += (w * c[i]) as f64;
+        }
+        weight += w as f64;
+        n += 1.0;
+    }
+    if weight <= 0.0 {
+        return [1.0; 3];
+    }
+    let m = sum.map(|s| (s / weight) as f32);
+    let grey = 0.299 * m[0] + 0.587 * m[1] + 0.114 * m[2];
+    let s = strength.clamp(0.0, 1.0) * ramp((weight / n) as f32, 0.03, 0.15);
+    m.map(|c| 1.0 + s * ((grey / c.max(1.0)).clamp(0.85, 1.18) - 1.0))
+}
+
 pub fn apply_tone(img: &mut RgbImage, t: &Tone) {
+    let gain = balance(img, t.white_balance);
+    if gain != [1.0; 3] {
+        for p in img.pixels_mut() {
+            for c in 0..3 {
+                p[c] = (p[c] as f32 * gain[c]).round().min(255.0) as u8;
+            }
+        }
+    }
     // One lookup table per channel for the point operations, built from the image's statistics.
     let n = (img.width() * img.height()) as f32;
     let mut hist = [0u32; 256];
@@ -301,7 +346,13 @@ pub fn apply_tone(img: &mut RgbImage, t: &Tone) {
         let g = lut[p[1] as usize];
         let b = lut[p[2] as usize];
         let l = 0.299 * r + 0.587 * g + 0.114 * b;
-        let sat = |c: f32| curve((l + t.saturation * (c - l)).clamp(0.0, 255.0)).round() as u8;
+        // more saturation is for what has a colour: on a nearly grey table it only shows a tint
+        let k = if t.saturation > 1.0 {
+            1.0 + (t.saturation - 1.0) * ramp(colourfulness(p[0] as f32, p[1] as f32, p[2] as f32), 0.08, 0.40)
+        } else {
+            t.saturation
+        };
+        let sat = |c: f32| curve((l + k * (c - l)).clamp(0.0, 255.0)).round() as u8;
         *p = Rgb([sat(r), sat(g), sat(b)]);
     }
     if t.sharpen > 0.0 {
@@ -558,6 +609,47 @@ mod tests {
         let info = reader.info();
         assert_eq!((info.width, info.height), (NATIVE_W, NATIVE_H));
         assert!(r.png.len() < 200_000);
+    }
+
+    /// A warm grey table comes out nearly grey, not yellower; a strong colour stays strong, and
+    /// a photo without any grey keeps its colours.
+    #[test]
+    fn a_colour_cast_is_taken_out_and_colours_stay() {
+        let spread = |p: &Rgb<u8>| p.0.iter().max().unwrap() - p.0.iter().min().unwrap();
+        // a table from dark to light under warm light, something orange beside it
+        let scene = || RgbImage::from_fn(400, 100, |x, y| if x < 300 { let l = 0.1 + y as f32 / 100.0; Rgb([210.0, 200.0, 184.0].map(|v| (v * l) as u8)) } else { Rgb([200, 110, 40]) });
+        let t = Tone { sharpen: 0.0, ..Tone::default() };
+        let off = Tone { white_balance: 0.0, ..t.clone() };
+        let (mut on, mut without) = (scene(), scene());
+        apply_tone(&mut on, &t);
+        apply_tone(&mut without, &off);
+        let (a, b) = (spread(on.get_pixel(100, 50)), spread(without.get_pixel(100, 50)));
+        assert!(b >= 15 && a * 2 < b, "the table is tinted by {a}, without balance by {b}");
+        assert!(spread(on.get_pixel(350, 50)) > 150, "the orange faded: {:?}", on.get_pixel(350, 50));
+        assert_eq!(balance(&RgbImage::from_pixel(50, 50, Rgb([220, 120, 40])), 1.0), [1.0; 3]);
+        assert_eq!(balance(&scene(), 0.0), [1.0; 3]);
+    }
+
+    /// The library as the frame shows it, simulated: every photo in `RAHMEN_PHOTOS`, with the
+    /// tone as it is, into `RAHMEN_OUT`:
+    /// `RAHMEN_PHOTOS=dir RAHMEN_OUT=dir cargo test --release photo_examples -- --ignored`
+    #[test]
+    #[ignore]
+    fn photo_examples() {
+        let dir = |k: &str| std::path::PathBuf::from(std::env::var_os(k).expect(k));
+        let d = Display { mount: "landscape".into(), ..Display::default() };
+        let files: Vec<_> = std::fs::read_dir(dir("RAHMEN_PHOTOS")).unwrap().map(|e| e.unwrap().path()).collect();
+        std::thread::scope(|s| {
+            for part in files.chunks(files.len().div_ceil(4).max(1)) {
+                let (d, out) = (&d, dir("RAHMEN_OUT"));
+                s.spawn(move || {
+                    for f in part {
+                        let r = render_photo(f, None, "auto", d, &Tone::default()).unwrap();
+                        std::fs::write(out.join(f.file_name().unwrap()), r.sim_jpeg).unwrap();
+                    }
+                });
+            }
+        });
     }
 
     #[test]

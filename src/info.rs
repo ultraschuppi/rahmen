@@ -2102,7 +2102,7 @@ mod same_as_before {
         }
         let d: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
         println!("DIGEST {d}");
-        assert_eq!(d, "f585727c19a65aac6801648116a8d34606e90e22e7165b62848679a8674f72e3");
+        assert_eq!(d, "e05d76e9cabd4eb7f86107b979e71369f0b84bdadea3febf2a4f55089c547715");
     }
 }
 

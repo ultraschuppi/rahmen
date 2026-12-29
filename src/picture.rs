@@ -328,8 +328,8 @@ mod tests {
             }
         }
         let got: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
-        // made on main before #46; must not change
-        assert_eq!(got, "4f2b7e5dddf02c0dbedec1ba61cba46d90380b5610c50fc27ea05c39ce337d63");
+        // a new one only with a change of the photos' tone (then `render_hash` changes too)
+        assert_eq!(got, "4e29bce678b10e0dcc4eee3b302daf6c2a4228923cb48827c15ffd14ed327728");
     }
 
     /// Tiles on a sharp screen are drawn at the 7.3" panel's density and enlarged (#49): on a
