@@ -57,7 +57,8 @@ From then on that phone gets in from anywhere.
   shows the address to post to. The steps: [Sharing pictures from an iPhone](iphone-shortcut.md).
   This also works at home only, with the home address.
 - **Setting up a small panel:** with the https address the web app can put the firmware on a
-  panel itself, also from an Android phone. See [Seeed reTerminal E1002](reterminal-e1002.md).
+  panel itself, also from an Android phone. See [Seeed reTerminal E1002](reterminal-e1002.md)
+  (the [E1001](reterminal-e1001.md) goes the same way).
 
 ## Scripts and assistants
 

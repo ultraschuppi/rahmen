@@ -845,6 +845,18 @@ mod examples {
             let mut photo = RgbImage::from_fn(800, 480, |x, y| Rgb([(x / 4) as u8, (y / 2) as u8, 140]));
             strip(&mut photo, &s6, &[slots[3], slots[4], slots[0]], 1_798_000_100);
             photo.save(dir.join("family-strip.png")).unwrap();
+            // the same pages on black and white (E1001), through its frame and back
+            let bw = crate::panels::Hung::flat(&crate::panels::E1001);
+            let shown = |img: &RgbImage| crate::render::simulate(&bw.unpack(&bw.pack(&crate::inks::BW.quantize(img, crate::inks::BW.pure, false))), crate::inks::BW.measured, 800);
+            let lk = crate::inks::BW.look();
+            shown(&draw(800, 480, &lk, "Familie", &slots, "Akku 80 %", 1_798_000_100, tz)).save(dir.join("bw-family-6.png")).unwrap();
+            shown(&draw_page(800, 480, &lk, "Familie", &slots[..3], "", 1_798_000_100, tz, true)).save(dir.join("bw-family-lead.png")).unwrap();
+            let mut photo = RgbImage::from_fn(800, 480, |x, y| Rgb([(x / 4) as u8, (y / 2) as u8, 140]));
+            let band = strip(&mut photo, &lk, &[slots[3], slots[4], slots[0]], 1_798_000_100);
+            let dithered = crate::inks::BW.quantize(&photo, crate::inks::BW.measured, true);
+            let pure = crate::inks::BW.quantize(&photo, crate::inks::BW.pure, false);
+            let idx = image::GrayImage::from_fn(800, 480, |x, y| if y < 480 - band { *dithered.get_pixel(x, y) } else { *pure.get_pixel(x, y) });
+            crate::render::simulate(&bw.unpack(&bw.pack(&idx)), crate::inks::BW.measured, 800).save(dir.join("bw-family-strip.png")).unwrap();
         }
         // a Kindle Paperwhite (#49): as it was, at full density, and enlarged from half size
         let grey = &crate::inks::GREY16;
@@ -937,6 +949,35 @@ mod black_and_white {
         assert!(ok < warn && warn < bad, "{ok} {warn} {bad}");
         let busy = pic(State::Busy);
         assert!(![ok, warn, bad].contains(&busy), "{busy}");
+    }
+
+    /// A page made for the E1002 loses nothing on the E1001: whatever is drawn in any colour there
+    /// is drawn in black here, but for the inside of the state boxes, whose fill says the state.
+    #[test]
+    fn a_colour_page_is_all_there_in_black() {
+        let tile = |key: &str, body: Body| test_tile(json!({ "key": key, "label": format!("Label {key}"), "updated": 1_798_000_000, "changed": 1_798_000_000 }), body);
+        let number = |good, history: Vec<f64>| Body::Number { value: *history.last().unwrap(), unit: String::new(), good, history, state: None };
+        let plain = [
+            tile("up", number(Good::Up, vec![12.0, 20.0, 23.0])),
+            tile("down", number(Good::Up, vec![23.0, 20.0, 12.0])),
+            tile("list", Body::List { lines: (1..=20).map(|i| format!("Line {i}").into()).collect() }),
+            tile("text", Body::Text { text: "Sam until Thursday, then Alex".into() }),
+        ];
+        let states = [State::Ok, State::Warning, State::Problem, State::Busy].map(|s| tile("s", Body::Status { state: s, text: "since this morning".into() }));
+        let ink = |w, h, lk: &Look, slots: &[Slot], now| -> Vec<bool> { draw(w, h, lk, "Page", slots, "Battery 80 %", now, chrono_tz::Europe::Berlin).pixels().map(|p| p.0 != lk.white).collect() };
+        // up to date, and so old that every tile says from when it is
+        for now in [1_798_000_100, 1_799_900_000] {
+            for (w, h) in [(800, 480), (480, 800)] {
+                let slots: Vec<Slot> = plain.iter().map(|t| Slot { key: &t.key, tile: Some(t) }).collect();
+                assert_eq!(ink(w, h, &crate::inks::SPECTRA6.look(), &slots, now), ink(w, h, &BW.look(), &slots, now), "{w}×{h}");
+                let slots: Vec<Slot> = states.iter().map(|t| Slot { key: &t.key, tile: Some(t) }).collect();
+                let (colour, black) = (ink(w, h, &crate::inks::SPECTRA6.look(), &slots, now), ink(w, h, &BW.look(), &slots, now));
+                assert!(black.iter().zip(&colour).all(|(b, c)| !b || *c), "nothing drawn only here");
+                // four boxes at most lose their inside
+                let lost = colour.iter().zip(&black).filter(|(c, b)| **c && !**b).count();
+                assert!(lost > 0 && lost < 4 * 40 * 40, "{lost}");
+            }
+        }
     }
 
     /// Busy is a half-filled box, apart from hatched at a glance (#51): at the sizes a mark has on

@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        board: [seeed_e1002]
+        board: [seeed_e1001, seeed_e1002]
     steps:
       - uses: actions/checkout@v7
       - uses: esp-rs/xtensa-toolchain@67649b28a0139171102259d9982f93106aa2b54a # v1.6

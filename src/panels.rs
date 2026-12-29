@@ -1,7 +1,7 @@
 //! Panels besides the Samsung EM32DX.
 //!
-//! So far one: the Seeed reTerminal E1002 (ESP32-S3, 7.3" Spectra 6, 800×480) running the tafel
-//! firmware. Such a panel has no app that decodes a PNG; it gets its picture as the bytes its
+//! The Seeed reTerminals E1002 (7.3" Spectra 6) and E1001 (7.5" black and white), both ESP32-S3
+//! and 800×480, running the firmware in `firmware/`. Such a panel has no app that decodes a PNG; it gets its picture as the bytes its
 //! display controller takes, in the answer to the frame request itself:
 //!
 //!   GET /api/v1/device/{id}/frame?battery_mv=…&fw=…     (token as for every panel)
@@ -62,8 +62,26 @@ pub const E1002: Small = Small {
     firmware: true,
     upright: false,
     scale: 1,
-    battery: &[(3270.0, 0.0), (3410.0, 10.0), (3750.0, 50.0), (3960.0, 90.0), (4150.0, 100.0)],
+    battery: E100X_BATTERY,
 };
+
+/// The same board and battery behind a black and white display. Not yet run on the device.
+pub const E1001: Small = Small {
+    kind: "seeed_e1001",
+    id_prefix: "e1001_",
+    key: "e1001",
+    name: "reTerminal E1001",
+    w: 800,
+    h: 480,
+    inks: &BW,
+    firmware: true,
+    upright: false,
+    scale: 1,
+    battery: E100X_BATTERY,
+};
+
+/// Seeed names one curve for the whole series; the E1001 and the E1002 have the same 2000 mAh cell.
+const E100X_BATTERY: &[(f64, f64)] = &[(3270.0, 0.0), (3410.0, 10.0), (3750.0, 50.0), (3960.0, 90.0), (4150.0, 100.0)];
 
 /// Picture addresses (#42): a panel of this size and these inks, driven by whatever fetches the
 /// picture (ESPHome, a script on a Pi, another firmware). More only for devices someone has.
@@ -77,7 +95,7 @@ pub const PIC_S6_LARGE: Small = Small { kind: "picture_spectra6_1600x1200", id_p
 pub const PIC_KINDLE: Small = Small { kind: "picture_kindle_600x800", id_prefix: "pic_", key: "kin", name: "Kindle · 600×800", w: 600, h: 800, inks: &GREY16, firmware: false, upright: true, scale: 1, battery: &[] };
 pub const PIC_KINDLE_HD: Small = Small { kind: "picture_kindle_1072x1448", id_prefix: "pic_", key: "kinhd", name: "Kindle · 1072×1448", w: 1072, h: 1448, inks: &GREY16, firmware: false, upright: true, scale: 2, battery: &[] };
 
-pub const ALL: [&Small; 6] = [&E1002, &PIC_S6, &PIC_BW, &PIC_S6_LARGE, &PIC_KINDLE, &PIC_KINDLE_HD];
+pub const ALL: [&Small; 7] = [&E1002, &E1001, &PIC_S6, &PIC_BW, &PIC_S6_LARGE, &PIC_KINDLE, &PIC_KINDLE_HD];
 
 /// A picture address preset by its kind.
 pub fn picture(kind: Option<&str>) -> Option<&'static Small> {
@@ -191,6 +209,7 @@ impl Small {
 
     /// The frame in the panel's own format (`InkSet::pack`).
     pub fn pack(&self, idx: &GrayImage) -> Vec<u8> {
+        debug_assert_eq!(idx.dimensions(), (self.w, self.h), "{}", self.kind);
         self.inks.pack(idx)
     }
 
@@ -233,6 +252,24 @@ mod tests {
         assert_eq!(E1002.unpack(&raw), idx);
     }
 
+    /// What the E1001's driver sends on as it is: 48 000 bytes, the leftmost pixel in the
+    /// highest bit, a set bit is white.
+    #[test]
+    fn a_black_and_white_frame_is_one_bit_per_pixel() {
+        let mut idx = GrayImage::from_pixel(800, 480, Luma([1]));
+        idx.put_pixel(0, 0, Luma([0]));
+        idx.put_pixel(9, 0, Luma([0]));
+        let raw = E1001.pack(&idx);
+        assert_eq!(raw.len(), 48_000);
+        assert_eq!((raw[0], raw[1], raw[2]), (0b0111_1111, 0b1011_1111, 0xFF));
+        for mount in crate::settings::MOUNTS {
+            let hung = Hung::new(&E1001, mount);
+            let mut idx = GrayImage::from_pixel(hung.w(), hung.h(), Luma([1]));
+            idx.put_pixel(3, 0, Luma([0]));
+            assert_eq!(hung.unpack(&hung.pack(&idx)), idx, "{mount}");
+        }
+    }
+
     #[test]
     fn a_turned_panel_is_drawn_upright_and_sent_lying() {
         for mount in crate::settings::MOUNTS {
@@ -272,7 +309,7 @@ mod tests {
 
     #[test]
     fn only_known_kinds_are_small() {
-        assert!(small(Some("seeed_e1002")).is_some());
+        assert!(small(Some("seeed_e1002")).is_some() && small(Some("seeed_e1001")).is_some());
         assert!(small(Some("samsung_em32dx")).is_none() && small(None).is_none());
     }
 }

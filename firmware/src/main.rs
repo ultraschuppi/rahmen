@@ -1,4 +1,4 @@
-//! rahmen firmware for small e-paper panels (so far: the reTerminal E1002, see `board/`).
+//! rahmen firmware for small e-paper panels (the reTerminals E1001 and E1002, see `board/`).
 //!
 //! Each wake-up: join the Wi-Fi, ask the server for the picture, paint it if it changed, then
 //! deep sleep for as long as the server said. A button wakes the device early. Without a Wi-Fi
