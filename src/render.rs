@@ -368,7 +368,8 @@ pub fn quantize(img: &RgbImage, measured: &[[u8; 3]], dither: bool) -> GrayImage
 }
 
 /// RGB → indices of a grey palette by luminance (Rec. 601), dithered on that one channel.
-/// `measured` holds greys (r = g = b); its first channel is taken.
+/// `measured` holds greys, or nearly (the white of black and white panels is a little warm); its
+/// first channel is taken.
 pub fn quantize_grey(img: &RgbImage, measured: &[[u8; 3]], dither: bool) -> GrayImage {
     let (w, h) = img.dimensions();
     let pal: Vec<f32> = measured.iter().map(|c| c[0] as f32).collect();
