@@ -8,7 +8,7 @@
 //! - `WAKE_PIN`: the RTC GPIO whose button wakes the device from deep sleep (low = pressed)
 //! - `HINT_SETUP`, `HINT_RETRY`: how to get into setup and how to try again, for the panel's texts
 //! - `Panel`: its display driver (see `display/`), with `WIDTH`, `HEIGHT`, `BITS` (per
-//!   pixel), `ROW_BYTES`, `Ink`
+//!   pixel), `FRAME_BITS` (the most a frame from the server may have), `Ink`
 //! - `Serial`: the line a computer is plugged into, with `open()` returning a `UartDriver`
 //! - `Light`: the light that is on while the device is awake, with `set(on)`
 //! - `take()`: claims the peripherals and returns the [`Hardware`]

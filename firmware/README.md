@@ -6,7 +6,7 @@ are supported, the same ESP32-S3 with a battery behind different displays:
 - **Seeed reTerminal E1002** (`seeed_e1002`): 7.3" Spectra 6, 800×480.
 - **Seeed reTerminal E1001** (`seeed_e1001`): 7.5" black and white, 800×480. Its driver follows
   GxEPD2's and Seeed's examples.
-  Run on one device.
+  Run on one device in black and white; its four greys for photos have not been on a device yet.
 
 The device stays simple: it wakes, asks the server for its picture, paints it if it changed, and
 sleeps for as long as the server said. Everything that decides what is shown lives on the server.
@@ -44,7 +44,7 @@ Answers `{"registered": true, "device_token": "…"}` once somebody connected th
 then the panel asks again every minute (after half an hour: every half hour).
 
 ```
-GET /api/v1/device/<device_id>/frame?battery_mv=<mV>&fw=<build>
+GET /api/v1/device/<device_id>/frame?battery_mv=<mV>&fw=<build>[&bits=<bits>]
 Authorization: Bearer <device_token>
 If-None-Match: "<fingerprint of the picture the panel shows>"
 ```
@@ -52,7 +52,10 @@ If-None-Match: "<fingerprint of the picture the panel shows>"
 - `200`: the body is the raw frame, rows top to bottom, the leftmost pixel in a byte's highest
   bits, values are the panel's ink codes. `ETag` is its fingerprint.
   - E1002: 192 000 bytes, 4 bits per pixel (0 black, 1 white, 2 yellow, 3 red, 5 blue, 6 green).
-  - E1001: 48 000 bytes, 1 bit per pixel (0 black, 1 white).
+  - E1001: 48 000 bytes, 1 bit per pixel (0 black, 1 white). Firmware that says `bits=2` gets
+    photos as 96 000 bytes, 2 bits per pixel (0 black, 1 dark grey, 2 light grey, 3 white), with
+    the header `X-Bits: 2`. Without that header the frame is in the plain format, as pages of
+    tiles always are. Older firmware says nothing and never gets greys.
 - `304`: the panel already shows this picture and must not refresh (a refresh flickers, on Spectra 6 for 20–30 s).
 - `204`: the server has no picture yet. `401`: the server does not know the token (any more);
   the panel forgets it and announces itself again.
@@ -125,8 +128,9 @@ who has one on the desk, and is called untested everywhere until it has run ther
 
 1. **Server**: an entry in `src/panels.rs` (size, inks, battery curve, `kind`).
 2. **Display**: if the panel type is new, a driver in `src/display/` with the same functions as
-   `spectra6_7in3.rs` and `bw_7in5.rs` (`init`, `start_frame`, `write`, `refresh`, `show`, `sleep`) and the
-   constants `WIDTH`, `HEIGHT`, `BITS`, `ROW_BYTES`, `Ink`. The codes and their bits are those
+   `spectra6_7in3.rs` and `bw_7in5.rs` (`init`, `begin`, `takes_frame_bits`, `start_frame`, `write`,
+   `refresh`, `show`, `sleep`) and the constants `WIDTH`, `HEIGHT`, `BITS`, `FRAME_BITS` (more than
+   `BITS` if photos may come with more inks), `ROW_BYTES`, `Ink`. The codes and their bits are those
    of the server's ink set (`src/inks.rs`).
 3. **Board**: a module in `src/board/` like `seeed_e1002.rs`, which shares
    `seeed_e100x.rs` with the E1001 (pins, battery measurement, the

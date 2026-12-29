@@ -18,10 +18,13 @@ the right one the same way and let it erase the panel.
 
 ## What is different
 
-- **Photos** are dithered in black and white, without greys.
+- **Photos** are dithered in four greys: black, dark, light and white. The panel's firmware has to
+  know them; one from before gets black and white until it has updated itself. The greys
+  have not been tried on a device yet, and they may come out lighter or darker in the cold.
 - **Tiles** say with the filling of a box what the E1002 says with its colour: empty is OK,
   hatched a warning, full a problem, half full something running. The word or the value stands
-  beside it as always. Pages need no change for it.
+  beside it as always. Pages need no change for it. Tiles stay plain black and white, so text is
+  crisp.
 - **A new picture** takes a few seconds instead of half a minute; the screen flashes black and
   white meanwhile.
 

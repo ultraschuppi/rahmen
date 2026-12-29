@@ -115,6 +115,11 @@ on the wall (480×800 upright) and turned into the controller's buffer in `Hung:
 firmware knows nothing of it. Upright, a board has fewer columns and a photo's strip one line
 per tile (`board.rs` decides by `w < h`).
 
+Photos may have more inks than a panel's plain format: `Small::grey` is the same panel with four
+greys (E1001, two bits per pixel), used only when the frame request said `bits=2`
+(`Hung::for_photos`; answer header `X-Bits`). Tiles always go out in the plain inks, and firmware
+that says nothing always gets the plain format.
+
 What it shows is decided in `src/pages.rs` (`pages::show`): by default it mirrors the frame (the
 one schedule, the slot's photo without information, `Sched::ensure_small_render`, files
 `<key>-e1002.bin`); `panel_config.mirror` is the one page it shows then, so the household can

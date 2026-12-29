@@ -503,11 +503,12 @@ impl<'a> Sched<'a> {
         Ok(key)
     }
 
-    /// The small panels this household has connected, each kind once per way of hanging.
+    /// The small panels this household has connected, as photos are made for them, each kind once
+    /// per way of hanging.
     fn small_panels(&self) -> Vec<Hung> {
         let mut all: Vec<Hung> = vec![];
         for d in self.db.devices().iter().filter(|d| d.approved) {
-            if let Some(h) = panels::small(d.kind.as_deref()).map(|p| Hung::new(p, &d.hangs(""))) {
+            if let Some(h) = panels::small(d.kind.as_deref()).map(|p| Hung::new(p, &d.hangs("")).taking(d.bits).for_photos()) {
                 if !all.iter().any(|a| a.key() == h.key()) {
                     all.push(h);
                 }
@@ -602,7 +603,7 @@ impl<'a> Sched<'a> {
                     keep.insert(frame.render_key(&p));
                     keep.insert(frame.slot_render_key(s, &p));
                 }
-                for panel in panels::ALL {
+                for panel in panels::ALL.into_iter().flat_map(|p| [Some(p), p.grey]).flatten() {
                     keep.extend(crate::settings::MOUNTS.iter().map(|m| format!("{}-{}", self.render_key(&p), Hung::new(panel, m).key())));
                 }
             }

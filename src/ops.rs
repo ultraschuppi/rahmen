@@ -463,7 +463,7 @@ fn tiles_preview(st: &Shared, a: &Actor, v: &Map<String, Value>) -> Res {
 fn small(st: &Shared, id: &str) -> Result<(crate::db::Device, Hung), OpErr> {
     let d = st.db.device(id).ok_or_else(|| missing(format!("there is no panel '{id}'")))?;
     let p = panels::small(d.kind.as_deref()).ok_or_else(|| bad("this panel is the large frame: it has no pages of its own, its picture is set up in the web app"))?;
-    let hung = Hung::new(p, &d.hangs(""));
+    let hung = Hung::new(p, &d.hangs("")).taking(d.bits);
     Ok((d, hung))
 }
 

@@ -241,6 +241,9 @@ pub struct Device {
     pub next_wake: Option<i64>,
     /// How this device hangs (one of `settings::MOUNTS`), once somebody said so for it.
     pub mount: Option<String>,
+    /// The most bits per pixel a small panel's firmware takes, as it said with its last frame request.
+    #[serde(skip)]
+    pub bits: Option<u8>,
 }
 
 /// How long after its planned wake a frame may stay silent before we call it missing.
@@ -285,6 +288,7 @@ impl Device {
             ip: r.get("ip")?,
             next_wake: r.get("next_wake")?,
             mount: r.get("mount")?,
+            bits: r.get("bits")?,
         })
     }
 }
@@ -346,6 +350,9 @@ impl Db {
         }
         if !c.prepare("SELECT 1 FROM pragma_table_info('devices') WHERE name='mount'")?.exists([])? {
             c.execute_batch("ALTER TABLE devices ADD COLUMN mount TEXT;")?;
+        }
+        if !c.prepare("SELECT 1 FROM pragma_table_info('devices') WHERE name='bits'")?.exists([])? {
+            c.execute_batch("ALTER TABLE devices ADD COLUMN bits INTEGER;")?;
         }
         Ok(Db(Mutex::new(c)))
     }
@@ -598,7 +605,7 @@ mod wake_tests {
     fn dev(last_seen: Option<i64>, next_wake: Option<i64>) -> Device {
         Device {
             device_id: "x".into(), mac: None, name: None, kind: None, fw_version: None, approved: true,
-            token: None, token_given: false, asks_again: None, first_seen: None, last_seen, ip: None, next_wake, mount: None,
+            token: None, token_given: false, asks_again: None, first_seen: None, last_seen, ip: None, next_wake, mount: None, bits: None,
         }
     }
 

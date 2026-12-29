@@ -69,7 +69,7 @@ pub fn take() -> Result<Hardware> {
         Option::<AnyIOPin>::None,
         Some(pins.gpio10),
         &SpiDriverConfig::new(),
-        &SpiConfig::new().baudrate(Hertz(2_000_000)),
+        &SpiConfig::new().baudrate(Hertz(2_000_000)).duplex(super::PANEL_BUS),
     )?;
     let panel = Panel::new(spi, PinDriver::output(pins.gpio11)?, PinDriver::output(pins.gpio12)?, PinDriver::input(pins.gpio13, Pull::Up)?);
 
