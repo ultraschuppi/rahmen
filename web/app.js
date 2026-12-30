@@ -60,6 +60,15 @@ function toast(msg, ms = 3200) {
 }
 function fail(e) { toast(e.message || String(e), 5000); }
 
+/** Runs `work` with the button locked and a spinner in it, so a tap shows at once that it took. */
+async function working(b, work, label) {
+  const html = b.innerHTML, wide = b.offsetWidth;
+  b.disabled = true; b.setAttribute('aria-busy', 'true');
+  if (wide) b.style.minWidth = wide + 'px';
+  b.innerHTML = `<span class="spinner"></span>${label ? ' ' + esc(label) : ''}`;
+  try { return await work(); } finally { b.disabled = false; b.removeAttribute('aria-busy'); b.style.minWidth = ''; b.innerHTML = html; }
+}
+
 function sheet(html, onOpen) {
   const s = $('#sheet'), card = $('.sheet-card', s);
   card.innerHTML = html; s.hidden = false;
@@ -192,6 +201,7 @@ window.addEventListener('hashchange', route);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && /jetzt|programm|^$/.test(location.hash.replace('#/', ''))) route(); });
 
 // -- Jetzt ------------------------------------------------------------------------
+let previewSoon = false;
 routes.jetzt = async () => {
   const s = await api('/api/state');
   const portrait = s.portrait;
@@ -269,16 +279,22 @@ routes.jetzt = async () => {
     </div>
     ${panelLine}`;
   $('#add').onclick = pickFiles;
+  // the frame's preview of a new choice is drawn in the background: look once more a little later
+  if (previewSoon && next && next.photo && !next.preview) {
+    previewSoon = false;
+    const here = location.hash;
+    setTimeout(() => { if (location.hash === here) route(); }, 20000);
+  }
   $$('[data-reroll]').forEach((b) => b.onclick = async () => {
-    b.disabled = true;
-    try { await api(`/api/slots/${b.dataset.reroll}/reroll`, { method: 'POST' }); route(); } catch (e) { fail(e); b.disabled = false; }
+    try { await working(b, () => api(`/api/slots/${b.dataset.reroll}/reroll`, { method: 'POST' })); previewSoon = true; route(); } catch (e) { fail(e); }
   });
   $$('[data-approve]').forEach((b) => b.onclick = async () => {
-    try { await api(`/api/panels/${b.dataset.approve}/approve`, { method: 'POST' }); toast(t('Connected. It fetches its picture the next time it checks in.', 'Verbunden. Beim nächsten Melden holt er sein Bild.')); route(); } catch (e) { fail(e); }
+    try { await working(b, () => api(`/api/panels/${b.dataset.approve}/approve`, { method: 'POST' })); toast(t('Connected. It fetches its picture the next time it checks in.', 'Verbunden. Beim nächsten Melden holt er sein Bild.')); route(); } catch (e) { fail(e); }
   });
 };
 
 // -- Programm ---------------------------------------------------------------------
+const slotsWaiting = new Map(); // slot key -> the photo chosen (or null), until the server answers
 routes.programm = async () => {
   const [p, occ] = await Promise.all([api('/api/programme?days=7'), api('/api/occasions')]);
   const kinds = { weekend: t('Weekend', 'Wochenende'), holiday: t('Holiday', 'Feiertag'), vacation: t('Vacation', 'Urlaub') };
@@ -315,26 +331,54 @@ routes.programm = async () => {
   html += `</section><button class="primary fab" id="newocc">${t('＋ Occasion', '＋ Anlass')}</button>`;
   view.innerHTML = html;
 
+  // A change shows in its row at once, with a spinner until the server has it; then the
+  // page is drawn anew from the server (or put back, if it refused).
+  const pending = (row, photo) => {
+    row.classList.add('pending');
+    if (photo) {
+      row.classList.add('pinned');
+      const th = $('.thumb', row);
+      if (th) th.outerHTML = `<img class="thumb" src="${photo.thumb}" alt="">`;
+      const [name, sub] = $$('.grow .small', row);
+      if (name) name.textContent = photo.filename;
+      if (sub) sub.textContent = t('kept', 'festgehalten');
+    }
+    const acts = $('.actions', row);
+    if (acts) acts.innerHTML = `<span class="spinner" role="status" aria-label="${t('Saving …', 'Wird gespeichert …')}"></span>`;
+  };
+  const change = async (row, action, photo) => {
+    const key = row.dataset.slot;
+    slotsWaiting.set(key, photo);
+    pending(row, photo);
+    try {
+      await api(`/api/slots/${key}/${action}`, photo ? { method: 'POST', json: { photo_id: photo.id } } : { method: 'POST' });
+      if (photo) toast(t('Kept', 'Festgehalten'));
+    } catch (err) { fail(err); }
+    slotsWaiting.delete(key);
+    route();
+  };
   $$('[data-slot]').forEach((row) => {
     const key = row.dataset.slot;
+    if (slotsWaiting.has(key)) pending(row, slotsWaiting.get(key));
     row.onclick = async (e) => {
+      if (row.classList.contains('pending')) return;
       const btn = e.target.closest('[data-act]');
       if (btn) {
-        e.stopPropagation(); btn.disabled = true;
-        try { await api(`/api/slots/${key}/${btn.dataset.act}`, { method: 'POST' }); route(); } catch (err) { fail(err); btn.disabled = false; }
+        e.stopPropagation();
+        change(row, btn.dataset.act, null);
         return;
       }
       if (row.classList.contains('served')) return;
       const photo = await pickPhoto(t('Picture for ' + key.replace('T', ' at ').slice(5), 'Bild für ' + key.replace('T', ' um ').slice(5)));
       if (photo == null) return;
-      try { await api(`/api/slots/${key}/pin`, { method: 'POST', json: { photo_id: photo } }); toast(t('Kept', 'Festgehalten')); route(); } catch (err) { fail(err); }
+      change(row, 'pin', photo);
     };
   });
   $$('[data-occ]').forEach((row) => row.onclick = () => occasionSheet(occ.occasions.find((o) => o.id == row.dataset.occ)));
   $('#newocc').onclick = () => occasionSheet(null);
 };
 
-/** A sheet with the photo grid; resolves to the picked photo id, or null. */
+/** A sheet with the photo grid; resolves to the picked photo ({id, thumb, filename, …}), or null. */
 function pickPhoto(title) {
   return new Promise(async (resolve) => {
     const { photos } = await api('/api/photos?view=all');
@@ -344,7 +388,7 @@ function pickPhoto(title) {
       <div class="grid">${photos.map((p) => `<button class="cell ${p.enabled ? '' : 'off'}" data-id="${p.id}"><img loading="lazy" src="${p.thumb}" alt="${esc(p.filename)}"></button>`).join('')}</div>`);
     const finish = (v) => { if (done) return; done = true; closeSheet(); resolve(v); };
     $('#cl', card).onclick = () => finish(null);
-    $$('[data-id]', card).forEach((b) => b.onclick = () => finish(Number(b.dataset.id)));
+    $$('[data-id]', card).forEach((b) => b.onclick = () => finish(photos.find((p) => p.id === Number(b.dataset.id)) || null));
     $('#sheet').onclick = (e) => { if (e.target.id === 'sheet') finish(null); };
   });
 }
@@ -372,8 +416,8 @@ function occasionSheet(o, isNew = !o) {
   $('#cl', card).onclick = closeSheet;
   $('#o-pick', card).onclick = async () => {
     const cur = read();
-    const id = await pickPhoto(t('Picture for the occasion', 'Bild für den Anlass'));
-    if (id != null) { cur.photo_id = id; cur.photo = { thumb: `/photos/${id}/thumb` }; }
+    const picked = await pickPhoto(t('Picture for the occasion', 'Bild für den Anlass'));
+    if (picked) { cur.photo_id = picked.id; cur.photo = { thumb: picked.thumb }; }
     occasionSheet(cur, isNew);
   };
   $('#o-save', card).onclick = async () => {
@@ -381,14 +425,14 @@ function occasionSheet(o, isNew = !o) {
     const b = read();
     const body = { name: b.name, month: b.month, day: b.day, year: b.year, photo_id: b.photo_id, text: b.text, enabled: b.enabled };
     try {
-      await api(isNew ? '/api/occasions' : `/api/occasions/${o.id}`, { method: isNew ? 'POST' : 'PUT', json: body });
+      await working($('#o-save', card), () => api(isNew ? '/api/occasions' : `/api/occasions/${o.id}`, { method: isNew ? 'POST' : 'PUT', json: body }), t('Saving …', 'Wird gespeichert …'));
       closeSheet(); toast(t('Saved', 'Gespeichert')); route();
     } catch (e) { fail(e); }
   };
   const del = $('#o-del', card);
   if (del) del.onclick = async () => {
     if (!confirm(t('Delete occasion?', 'Anlass löschen?'))) return;
-    try { await api(`/api/occasions/${o.id}`, { method: 'DELETE' }); closeSheet(); route(); } catch (e) { fail(e); }
+    try { await working(del, () => api(`/api/occasions/${o.id}`, { method: 'DELETE' })); closeSheet(); route(); } catch (e) { fail(e); }
   };
 }
 
@@ -592,8 +636,8 @@ routes.bild = async (id, params) => {
     };
     $('#fav').onclick = async () => { Object.assign(p, await api('/api/photos/' + p.id, { method: 'PATCH', json: { favorite: !p.favorite } })); render(); };
     $('#en').onchange = async (e) => { Object.assign(p, await api('/api/photos/' + p.id, { method: 'PATCH', json: { enabled: e.target.checked } })); toast(p.enabled ? t('Back in rotation', 'Wieder im Wechsel') : t('Paused', 'Pausiert')); };
-    $('#next').onclick = async () => {
-      try { const r = await api(`/api/photos/${p.id}/next`, { method: 'POST' }); toast(t(`Coming ${r.day.toLowerCase()} at ${r.time}`, `Kommt ${r.day.toLowerCase()} um ${r.time}`)); } catch (e) { fail(e); }
+    $('#next').onclick = async (e) => {
+      try { const r = await working(e.currentTarget, () => api(`/api/photos/${p.id}/next`, { method: 'POST' })); toast(t(`Coming ${r.day.toLowerCase()} at ${r.time}`, `Kommt ${r.day.toLowerCase()} um ${r.time}`)); } catch (e) { fail(e); }
     };
     const cam = $('#cam');
     if (cam) {

@@ -1155,6 +1155,59 @@ mod through_the_router {
         (Arc::new(AppState { db, paths, port: 8765, auth: Default::default() }), dir)
     }
 
+    /// Choosing a slot's picture answers without preparing the frame's picture (12-17 s on a
+    /// Pi): the choice is stored, the picture is made later.
+    #[tokio::test]
+    async fn choosing_a_picture_does_not_wait_for_the_render() {
+        let (st, dir) = state();
+        for i in 0..2u8 {
+            let mut jpg = std::io::Cursor::new(Vec::new());
+            image::RgbImage::from_fn(1600, 900, |x, y| image::Rgb([(x / 7) as u8, (y / 4) as u8, 60 * i])).write_to(&mut jpg, image::ImageFormat::Jpeg).unwrap();
+            library::add_bytes(&st.db, &st.paths, jpg.get_ref(), &format!("p{i}.jpg"), "upload", None).unwrap();
+        }
+        let ids: Vec<i64> = st.db.photos("deleted_at IS NULL").iter().map(|p| p.id).collect();
+        let renders = |st: &Shared| std::fs::read_dir(&st.paths.renders).map(|d| d.count()).unwrap_or(0);
+        let before = renders(&st);
+        let next = crate::api::show_next(&st, ids[0]).ok().unwrap();
+        let key = next["slot"].as_str().unwrap().to_string();
+        let sc = crate::sched::Sched::new(&st.db);
+        let slot = sc.slot_by_key(&key).unwrap();
+        assert_eq!(sc.photo_for(&slot, true).map(|p| p.id), Some(ids[0]));
+        crate::api::slot_do(&st, &key, "pin", Some(ids[1])).ok().unwrap();
+        assert_eq!(sc.photo_for(&slot, true).map(|p| p.id), Some(ids[1]));
+        crate::api::slot_do(&st, &key, "unpin", None).ok().unwrap();
+        crate::api::slot_do(&st, &key, "reroll", None).ok().unwrap();
+        assert_eq!(renders(&st), before, "nothing rendered while the request waits");
+
+        // browsing with ↻: the slot waits once, and is drawn once, with the photo it has then
+        let queue = std::sync::Mutex::new(crate::api::Prepare::new());
+        for _ in 0..5 {
+            crate::api::slot_do(&st, &key, "reroll", None).ok().unwrap();
+            queue.lock().unwrap().add(&key);
+        }
+        crate::api::slot_do(&st, &key, "pin", Some(ids[0])).ok().unwrap();
+        crate::api::prepare_queued(&st, &queue);
+        let pngs: Vec<String> = std::fs::read_dir(&st.paths.renders).unwrap().filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| n.ends_with(".png")).collect();
+        assert_eq!(pngs.len(), 1, "{pngs:?}");
+        assert!(pngs[0].contains(&format!("-p{}r", ids[0])), "{pngs:?}");
+        drop(st);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One picture is drawn at a time, and a slot waits at most once behind it.
+    #[test]
+    fn preparing_waits_once_per_slot() {
+        let mut q = crate::api::Prepare::new();
+        assert!(q.add("a"), "the first starts a worker");
+        assert!(!q.add("a") && !q.add("b"), "the worker is running: they wait");
+        assert_eq!(q.next().as_deref(), Some("a"));
+        assert!(!q.add("a") && !q.add("a"), "a waits again, once");
+        assert_eq!(q.next().as_deref(), Some("b"));
+        assert_eq!(q.next().as_deref(), Some("a"));
+        assert_eq!(q.next(), None);
+        assert!(q.add("c"), "the worker ended: a new one starts");
+    }
+
     /// A number too large for its field becomes infinite, is written as `null` and cannot be
     /// read back: it is refused, and the settings stay as they were.
     #[tokio::test]
