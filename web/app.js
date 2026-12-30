@@ -201,6 +201,7 @@ window.addEventListener('hashchange', route);
 document.addEventListener('visibilitychange', () => { if (!document.hidden && /jetzt|programm|^$/.test(location.hash.replace('#/', ''))) route(); });
 
 // -- Jetzt ------------------------------------------------------------------------
+let previewSoon = false;
 routes.jetzt = async () => {
   const s = await api('/api/state');
   const portrait = s.portrait;
@@ -278,8 +279,14 @@ routes.jetzt = async () => {
     </div>
     ${panelLine}`;
   $('#add').onclick = pickFiles;
+  // the frame's preview of a new choice is drawn in the background: look once more a little later
+  if (previewSoon && next && next.photo && !next.preview) {
+    previewSoon = false;
+    const here = location.hash;
+    setTimeout(() => { if (location.hash === here) route(); }, 20000);
+  }
   $$('[data-reroll]').forEach((b) => b.onclick = async () => {
-    try { await working(b, () => api(`/api/slots/${b.dataset.reroll}/reroll`, { method: 'POST' })); route(); } catch (e) { fail(e); }
+    try { await working(b, () => api(`/api/slots/${b.dataset.reroll}/reroll`, { method: 'POST' })); previewSoon = true; route(); } catch (e) { fail(e); }
   });
   $$('[data-approve]').forEach((b) => b.onclick = async () => {
     try { await working(b, () => api(`/api/panels/${b.dataset.approve}/approve`, { method: 'POST' })); toast(t('Connected. It fetches its picture the next time it checks in.', 'Verbunden. Beim nächsten Melden holt er sein Bild.')); route(); } catch (e) { fail(e); }
@@ -287,6 +294,7 @@ routes.jetzt = async () => {
 };
 
 // -- Programm ---------------------------------------------------------------------
+const slotsWaiting = new Map(); // slot key -> the photo chosen (or null), until the server answers
 routes.programm = async () => {
   const [p, occ] = await Promise.all([api('/api/programme?days=7'), api('/api/occasions')]);
   const kinds = { weekend: t('Weekend', 'Wochenende'), holiday: t('Holiday', 'Feiertag'), vacation: t('Vacation', 'Urlaub') };
@@ -339,15 +347,19 @@ routes.programm = async () => {
     if (acts) acts.innerHTML = `<span class="spinner" role="status" aria-label="${t('Saving …', 'Wird gespeichert …')}"></span>`;
   };
   const change = async (row, action, photo) => {
+    const key = row.dataset.slot;
+    slotsWaiting.set(key, photo);
     pending(row, photo);
     try {
-      await api(`/api/slots/${row.dataset.slot}/${action}`, photo ? { method: 'POST', json: { photo_id: photo.id } } : { method: 'POST' });
+      await api(`/api/slots/${key}/${action}`, photo ? { method: 'POST', json: { photo_id: photo.id } } : { method: 'POST' });
       if (photo) toast(t('Kept', 'Festgehalten'));
     } catch (err) { fail(err); }
+    slotsWaiting.delete(key);
     route();
   };
   $$('[data-slot]').forEach((row) => {
     const key = row.dataset.slot;
+    if (slotsWaiting.has(key)) pending(row, slotsWaiting.get(key));
     row.onclick = async (e) => {
       if (row.classList.contains('pending')) return;
       const btn = e.target.closest('[data-act]');

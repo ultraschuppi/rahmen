@@ -250,28 +250,72 @@ pub(crate) fn slot_do(st: &Shared, key: &str, action: &str, photo_id: Option<i64
         "unpin" => sc.unpin(&slot),
         _ => return Err(not_found()),
     }
-    prepare_later(st, slot);
+    prepare_later(st, &slot.key);
     Ok(())
 }
 
-/// Prepares a slot's picture for the frame on a thread of its own. It takes 12-17 s on a
-/// Raspberry Pi, more when another picture is being prepared, and nobody waiting for an answer
-/// needs it: the pages show the photo's thumbnail, the frame's picture is prepared again before
-/// it wakes (`prepare_ahead`) and made when it asks, if it is still missing then.
-fn prepare_later(st: &Shared, slot: crate::sched::SlotAt) {
-    // not in tests: nothing that outlives the test's folder
+/// Slots whose frame picture is to be prepared, in order and each once, and whether a worker
+/// is at it. Someone browsing with ↻ changes a slot faster than a Pi draws it (12-17 s): the
+/// slot then waits once, behind the one picture being drawn, and is drawn with the photo it has
+/// when its turn comes. So a frame asking for its picture waits behind one render at most.
+#[derive(Default)]
+pub(crate) struct Prepare {
+    keys: std::collections::VecDeque<String>,
+    running: bool,
+}
+
+impl Prepare {
+    pub(crate) const fn new() -> Self {
+        Prepare { keys: std::collections::VecDeque::new(), running: false }
+    }
+
+    /// Adds a slot unless it waits already; true if a worker has to be started.
+    pub(crate) fn add(&mut self, key: &str) -> bool {
+        if !self.keys.iter().any(|k| k == key) {
+            self.keys.push_back(key.to_string());
+        }
+        !std::mem::replace(&mut self.running, true)
+    }
+
+    /// The next slot for the worker; None ends it.
+    pub(crate) fn next(&mut self) -> Option<String> {
+        let k = self.keys.pop_front();
+        self.running = k.is_some();
+        k
+    }
+}
+
+static PREPARE: std::sync::Mutex<Prepare> = std::sync::Mutex::new(Prepare::new());
+
+/// Prepares a slot's frame picture later, on a thread of its own. Nobody waiting for an answer
+/// needs it: the pages show the photo's thumbnail, the picture is prepared again before the
+/// frame wakes (`prepare_ahead`) and made when it asks, if it is still missing then.
+fn prepare_later(st: &Shared, key: &str) {
+    let start = PREPARE.lock().unwrap_or_else(|e| e.into_inner()).add(key);
+    // not in tests: nothing that outlives the test's folder (they call `prepare_queued`)
     #[cfg(not(test))]
-    {
+    if start {
         let st2 = st.clone();
-        std::thread::spawn(move || {
-            let sc = Sched::new(&st2.db);
-            if let Some(p) = sc.photo_for(&slot, true) {
-                let _ = sc.ensure_slot_render(&st2.paths, &slot, &p);
-            }
-        });
+        std::thread::spawn(move || prepare_queued(&st2, &PREPARE));
     }
     #[cfg(test)]
-    let _ = (st, slot);
+    let _ = (st, start);
+}
+
+/// Works through the queue, each slot with the photo it has now: a choice replaced while it
+/// waited is never drawn.
+pub(crate) fn prepare_queued(st: &Shared, queue: &std::sync::Mutex<Prepare>) {
+    loop {
+        let Some(key) = queue.lock().unwrap_or_else(|e| e.into_inner()).next() else { return };
+        let sc = Sched::new(&st.db);
+        let Some(slot) = sc.slot_by_key(&key) else { continue };
+        if let Some(p) = sc.photo_for(&slot, true) {
+            if let Err(e) = sc.ensure_slot_render(&st.paths, &slot, &p) {
+                let id = p.id;
+                st.db.event("error", &trh!("Picture {id} could not be prepared: {e}", "Bild {id} ließ sich nicht vorbereiten: {e}"), None);
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -573,7 +617,7 @@ pub(crate) fn show_next(st: &Shared, id: i64) -> Result<Value, ApiError> {
     let slot = sc.next_slot(now()).ok_or_else(|| bad(&tr!("no next slot", "kein nächster Termin")))?;
     sc.pin(&slot, id);
     let v = json!({ "slot": slot.key, "day": day_label(&sc, &slot.date), "time": slot.time });
-    prepare_later(st, slot);
+    prepare_later(st, &slot.key);
     Ok(v)
 }
 

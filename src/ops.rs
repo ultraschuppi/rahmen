@@ -1178,8 +1178,34 @@ mod through_the_router {
         crate::api::slot_do(&st, &key, "unpin", None).ok().unwrap();
         crate::api::slot_do(&st, &key, "reroll", None).ok().unwrap();
         assert_eq!(renders(&st), before, "nothing rendered while the request waits");
+
+        // browsing with ↻: the slot waits once, and is drawn once, with the photo it has then
+        let queue = std::sync::Mutex::new(crate::api::Prepare::new());
+        for _ in 0..5 {
+            crate::api::slot_do(&st, &key, "reroll", None).ok().unwrap();
+            queue.lock().unwrap().add(&key);
+        }
+        crate::api::slot_do(&st, &key, "pin", Some(ids[0])).ok().unwrap();
+        crate::api::prepare_queued(&st, &queue);
+        let pngs: Vec<String> = std::fs::read_dir(&st.paths.renders).unwrap().filter_map(|e| e.ok()?.file_name().into_string().ok()).filter(|n| n.ends_with(".png")).collect();
+        assert_eq!(pngs.len(), 1, "{pngs:?}");
+        assert!(pngs[0].contains(&format!("-p{}r", ids[0])), "{pngs:?}");
         drop(st);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// One picture is drawn at a time, and a slot waits at most once behind it.
+    #[test]
+    fn preparing_waits_once_per_slot() {
+        let mut q = crate::api::Prepare::new();
+        assert!(q.add("a"), "the first starts a worker");
+        assert!(!q.add("a") && !q.add("b"), "the worker is running: they wait");
+        assert_eq!(q.next().as_deref(), Some("a"));
+        assert!(!q.add("a") && !q.add("a"), "a waits again, once");
+        assert_eq!(q.next().as_deref(), Some("b"));
+        assert_eq!(q.next().as_deref(), Some("a"));
+        assert_eq!(q.next(), None);
+        assert!(q.add("c"), "the worker ended: a new one starts");
     }
 
     /// A number too large for its field becomes infinite, is written as `null` and cannot be
