@@ -1155,6 +1155,33 @@ mod through_the_router {
         (Arc::new(AppState { db, paths, port: 8765, auth: Default::default() }), dir)
     }
 
+    /// Choosing a slot's picture answers without preparing the frame's picture (12-17 s on a
+    /// Pi): the choice is stored, the picture is made later.
+    #[tokio::test]
+    async fn choosing_a_picture_does_not_wait_for_the_render() {
+        let (st, dir) = state();
+        for i in 0..2u8 {
+            let mut jpg = std::io::Cursor::new(Vec::new());
+            image::RgbImage::from_fn(1600, 900, |x, y| image::Rgb([(x / 7) as u8, (y / 4) as u8, 60 * i])).write_to(&mut jpg, image::ImageFormat::Jpeg).unwrap();
+            library::add_bytes(&st.db, &st.paths, jpg.get_ref(), &format!("p{i}.jpg"), "upload", None).unwrap();
+        }
+        let ids: Vec<i64> = st.db.photos("deleted_at IS NULL").iter().map(|p| p.id).collect();
+        let renders = |st: &Shared| std::fs::read_dir(&st.paths.renders).map(|d| d.count()).unwrap_or(0);
+        let before = renders(&st);
+        let next = crate::api::show_next(&st, ids[0]).ok().unwrap();
+        let key = next["slot"].as_str().unwrap().to_string();
+        let sc = crate::sched::Sched::new(&st.db);
+        let slot = sc.slot_by_key(&key).unwrap();
+        assert_eq!(sc.photo_for(&slot, true).map(|p| p.id), Some(ids[0]));
+        crate::api::slot_do(&st, &key, "pin", Some(ids[1])).ok().unwrap();
+        assert_eq!(sc.photo_for(&slot, true).map(|p| p.id), Some(ids[1]));
+        crate::api::slot_do(&st, &key, "unpin", None).ok().unwrap();
+        crate::api::slot_do(&st, &key, "reroll", None).ok().unwrap();
+        assert_eq!(renders(&st), before, "nothing rendered while the request waits");
+        drop(st);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A number too large for its field becomes infinite, is written as `null` and cannot be
     /// read back: it is refused, and the settings stay as they were.
     #[tokio::test]

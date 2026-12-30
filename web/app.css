@@ -68,7 +68,11 @@ button.on { background: var(--text); color: #fff; border-color: var(--text); }
 .slot { display: flex; align-items: center; gap: 12px; background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 8px 8px 8px 12px; }
 .slot .time { font-weight: 650; font-variant-numeric: tabular-nums; width: 46px; }
 .slot.served { opacity: .65; }
-.slot .actions { display: flex; gap: 6px; }
+.slot .actions { display: flex; gap: 6px; align-items: center; min-height: 44px; }
+.slot.pending { opacity: .75; }
+.slot.pending .actions { width: 94px; justify-content: center; }
+button[aria-busy] { cursor: progress; }
+button .spinner { vertical-align: -3px; }
 .slot.pinned { border-color: var(--accent); box-shadow: inset 3px 0 0 var(--accent); }
 
 /* photos grid */

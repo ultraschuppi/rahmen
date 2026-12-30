@@ -250,8 +250,28 @@ pub(crate) fn slot_do(st: &Shared, key: &str, action: &str, photo_id: Option<i64
         "unpin" => sc.unpin(&slot),
         _ => return Err(not_found()),
     }
-    let _ = sc.photo_for(&slot, true).map(|p| sc.ensure_slot_render(&st.paths, &slot, &p));
+    prepare_later(st, slot);
     Ok(())
+}
+
+/// Prepares a slot's picture for the frame on a thread of its own. It takes 12-17 s on a
+/// Raspberry Pi, more when another picture is being prepared, and nobody waiting for an answer
+/// needs it: the pages show the photo's thumbnail, the frame's picture is prepared again before
+/// it wakes (`prepare_ahead`) and made when it asks, if it is still missing then.
+fn prepare_later(st: &Shared, slot: crate::sched::SlotAt) {
+    // not in tests: nothing that outlives the test's folder
+    #[cfg(not(test))]
+    {
+        let st2 = st.clone();
+        std::thread::spawn(move || {
+            let sc = Sched::new(&st2.db);
+            if let Some(p) = sc.photo_for(&slot, true) {
+                let _ = sc.ensure_slot_render(&st2.paths, &slot, &p);
+            }
+        });
+    }
+    #[cfg(test)]
+    let _ = (st, slot);
 }
 
 #[derive(Deserialize)]
@@ -552,10 +572,9 @@ pub(crate) fn show_next(st: &Shared, id: i64) -> Result<Value, ApiError> {
     st.db.photo(id).filter(|p| p.deleted_at.is_none()).ok_or_else(not_found)?;
     let slot = sc.next_slot(now()).ok_or_else(|| bad(&tr!("no next slot", "kein nächster Termin")))?;
     sc.pin(&slot, id);
-    if let Some(p) = st.db.photo(id) {
-        let _ = sc.ensure_slot_render(&st.paths, &slot, &p);
-    }
-    Ok(json!({ "slot": slot.key, "day": day_label(&sc, &slot.date), "time": slot.time }))
+    let v = json!({ "slot": slot.key, "day": day_label(&sc, &slot.date), "time": slot.time });
+    prepare_later(st, slot);
+    Ok(v)
 }
 
 pub async fn thumb(State(st): State<Shared>, Path(id): Path<i64>) -> Response {
