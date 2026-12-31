@@ -28,7 +28,7 @@ static REGULAR: &[u8] = include_bytes!("../fonts/FiraSans-Regular.ttf");
 static BOLD: &[u8] = include_bytes!("../fonts/FiraSans-Bold.ttf");
 
 /// Bump when the placeholder data or the drawing changes, so cached renders are redone.
-pub const VERSION: u32 = 21;
+pub const VERSION: u32 = 22;
 
 /// Where the information goes: on a landscape panel a 640 px column of tiles beside a 4:3
 /// photo; on a portrait panel the same tiles in a strip of two columns below the photo. The
@@ -197,8 +197,8 @@ impl WasteLine {
     }
 }
 
-/// The battery as the picture shows it: the icon filled to `pct` (steps of 5 %), beside it the
-/// days left at the current schedule.
+/// The battery as the picture shows it, in the corner of the weather: the icon filled to `pct`
+/// (steps of 5 %), beside it the days left at the current schedule.
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct Battery {
     pub pct: u8,
@@ -207,13 +207,10 @@ pub struct Battery {
 }
 
 impl Battery {
+    /// "15 d"; nothing while charging (the icon shows a bolt).
     fn label(&self) -> String {
-        match self.days {
-            _ if self.charging => trh!("charging", "lädt"),
-            1 => trh!("~1 day left", "noch ~1 Tag"),
-            0 => trh!("almost empty", "fast leer"),
-            d => trh!("~{d} days left", "noch ~{d} Tage"),
-        }
+        let d = self.days;
+        if self.charging { String::new() } else { trh!("{d} d", "{d} T") }
     }
     fn low(&self) -> bool {
         !self.charging && self.days <= 5
@@ -977,13 +974,6 @@ pub fn render_overlay(w: &Weather, path: &Path, crop: Option<Crop>, fit: &str, c
         let (ix, iy, iw) = tile(&mut pen, &ink, tw - 36.0 - bw, 36.0, bw, bh);
         let lw = pen.text(true, 50.0, ix, iy + 48.0, ink.black, &trh!("Today", "Heute"));
         weather_body(&mut pen, &ink, w, ix, iy, iw, lw);
-        if let Some(p) = w.battery {
-            // bottom right of the photo, on a small white plate
-            let th = canvas_h - 36.0 - 44.0;
-            let need = pen.width(false, 24.0, &p.label()) + 15.0 + 46.0 + 32.0;
-            pen.round_rect((tw - 36.0 - need) as i32, th as i32, need as i32, 44, 12, ink.white);
-            battery(&mut pen, &ink, tw - 36.0 - 16.0, th + 10.0, p);
-        }
         if let Some(c) = caption {
             caption_plate(&mut pen, &ink, 36.0, canvas_h - 36.0, tw * 0.5, c);
         }
@@ -992,27 +982,36 @@ pub fn render_overlay(w: &Weather, path: &Path, crop: Option<Crop>, fit: &str, c
     render::finish(&idx, disp, t)
 }
 
-/// A small battery: "noch ~23 Tage" and an icon, right-aligned at `right`, 24 px high from `top`.
-/// Red from five days down. Returns its width.
-fn battery(pen: &mut Pen, ink: &Inks, right: f32, top: f32, b: Battery) -> f32 {
-    let pct = b.pct;
-    let (bw, bh) = (46, 24);
-    let x = right as i32 - bw - 5;
+/// Height of the small battery, and the width of its icon with the tip.
+const BATTERY_H: f32 = 18.0;
+const BATTERY_ICON: f32 = 36.0;
+
+fn battery_width(pen: &Pen, b: Battery) -> f32 {
+    let label = b.label();
+    BATTERY_ICON + if label.is_empty() { 0.0 } else { 6.0 + pen.width(false, 22.0, &label) }
+}
+
+/// A small battery: an icon and the days left ("15 d"), right-aligned at `right`, `BATTERY_H`
+/// high from `top`. Red from five days down, a bolt while charging.
+fn battery(pen: &mut Pen, ink: &Inks, right: f32, top: f32, b: Battery) {
+    let (bw, bh) = (BATTERY_ICON as i32 - 4, BATTERY_H as i32);
+    let x = (right - battery_width(pen, b)) as i32;
     let y = top as i32;
     let color = if b.low() { ink.red } else { ink.black };
-    let fill = color;
-    pen.round_rect(x, y, bw, bh, 5, ink.black);
-    pen.round_rect(x + 3, y + 3, bw - 6, bh - 6, 3, ink.white);
-    pen.rect(x + bw, y + 7, 5, bh - 14, ink.black);
-    let inner = bw - 12;
-    let w = ((inner as f32) * pct as f32 / 100.0).round().max(if pct > 0 { 3.0 } else { 0.0 }) as i32;
-    if w > 0 {
-        pen.rect(x + 6, y + 6, w, bh - 12, fill);
+    pen.round_rect(x, y, bw, bh, 4, ink.black);
+    pen.round_rect(x + 2, y + 2, bw - 4, bh - 4, 2, ink.white);
+    pen.rect(x + bw, y + 5, 4, bh - 10, ink.black);
+    if b.charging {
+        let (cx, cy) = ((x + bw / 2) as f32, (y + bh / 2) as f32);
+        pen.line(cx + 3.0, cy - 5.0, cx - 4.0, cy, 2, ink.black);
+        pen.line(cx - 4.0, cy, cx + 4.0, cy, 2, ink.black);
+        pen.line(cx + 4.0, cy, cx - 3.0, cy + 5.0, 2, ink.black);
+        return;
     }
-    let label = b.label();
-    let tw = pen.width(false, 24.0, &label);
-    pen.text(false, 24.0, x as f32 - 10.0 - tw, top + 20.0, color, &label);
-    bw as f32 + 15.0 + tw
+    let inner = bw - 8;
+    let w = (inner as f32 * b.pct as f32 / 100.0).round().max(if b.pct > 0 { 3.0 } else { 0.0 }) as i32;
+    pen.rect(x + 4, y + 4, w, bh - 8, color);
+    pen.text(false, 22.0, x as f32 + BATTERY_ICON + 6.0, top + 16.0, color, &b.label());
 }
 
 // -- the quarter: a narrow column of tiles ---------------------------------------------
@@ -1074,7 +1073,13 @@ fn weather_body(pen: &mut Pen, ink: &Inks, w: &Weather, ix: f32, iy: f32, iw: f3
     let t = format!("{}°", w.temp);
     let tw = pen.width(true, 44.0, &t);
     pen.text(true, 44.0, ix + iw - tw, iy + 46.0, ink.black, &t);
-    let sky_x = ix + iw - tw - 78.0;
+    // the frame's battery in the tile's corner, above the temperature
+    let mut right = tw;
+    if let Some(b) = w.battery {
+        right = right.max(battery_width(pen, b));
+        battery(pen, ink, ix + iw, iy - 12.0, b);
+    }
+    let sky_x = ix + iw - right - 78.0;
     pen.sky(w.sky, sky_x as i32, (iy - 6.0) as i32, 68, ink);
     // the day's light, tucked between the title and the symbol: a small sun, the times stacked
     if let Some((up, down)) = &w.sun {
@@ -1542,7 +1547,9 @@ fn weather_tile(pen: &mut Pen, ink: &Inks, c: &Col, p: Place) -> Drawn {
     } else {
         short_date(d.date)
     };
-    let dw = pen.text_fit(true, 50.0, ix, iy + 48.0, iw - 150.0, ink.black, &head);
+    // the battery needs a little more room than the temperature under it
+    let side = weather.battery.map_or(150.0, |b| battery_width(pen, b).max(66.0) + 84.0);
+    let dw = pen.text_fit(true, 50.0, ix, iy + 48.0, iw - side, ink.black, &head);
     weather_body(pen, ink, &weather, ix, iy, iw, dw);
     Drawn::ending(p.y + th, p, c)
 }
@@ -1638,7 +1645,9 @@ fn calendar_tile(pen: &mut Pen, ink: &Inks, c: &Col, p: Place) -> Drawn {
 /// second in the first column, the rest in the second.
 fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, u32)], tiles: &[&ColTile], dn: Dense) -> bool {
     let pad = 28.0;
-    let battery_h = if d.weather.battery.is_some() { 30.0 } else { 0.0 };
+    // the battery is part of the weather tile; without that tile it stands under the last column
+    let loose = d.weather.battery.filter(|_| !tiles.iter().any(|t| t.key == "rahmen.weather"));
+    let battery_h = if loose.is_some() { 30.0 } else { 0.0 };
     // left edge, width, top and bottom of a column's tiles
     let inner = |r: (u32, u32, u32, u32)| (r.0 as f32 + pad + 4.0, r.2 as f32 - 2.0 * pad - 4.0, r.1 as f32 + pad, (r.1 + r.3) as f32 - pad - battery_h);
     let c = Col { d, dn, morning: !d.afternoon };
@@ -1667,7 +1676,7 @@ fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, u3
     };
     let mut i = 0;
     if let Some(c2) = cols.get(1) {
-        // the battery sits under the second column, not the first
+        // a battery without the weather tile sits under the second column, not the first
         at.bottom = (cols[0].1 + cols[0].3) as f32 - pad;
         if i < tiles.len() {
             draw(pen, i, &mut at, &mut fits, &[]);
@@ -1695,8 +1704,8 @@ fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, u3
         draw(pen, i, &mut at, &mut fits, &tiles[i + 1..]);
         i += 1;
     }
-    if let Some(p) = d.weather.battery {
-        battery(pen, ink, at.x + at.w - 4.0, at.bottom + 8.0, p);
+    if let Some(b) = loose {
+        battery(pen, ink, at.x + at.w - 4.0, at.bottom + 11.0, b);
     }
     fits
 }
@@ -2102,7 +2111,7 @@ mod same_as_before {
         }
         let d: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
         println!("DIGEST {d}");
-        assert_eq!(d, "e05d76e9cabd4eb7f86107b979e71369f0b84bdadea3febf2a4f55089c547715");
+        assert_eq!(d, "8c31d05f22627eb7aa1a88af78337c35f25559c832ca6362e0078aba350e6bde");
     }
 }
 

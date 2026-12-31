@@ -71,7 +71,8 @@ first column, the rest in the second) – the one exception, decided by Tim on #
 elements become tiles of the column (`col_tile`), no other new layouts. Bump `info::VERSION` when
 drawing changes; the render key holds what a tile shows and whether it is old at the slot, not
 when it was delivered. `golden_renders` compares two builds pixel for pixel. Battery: last
-reported level as days left, bottom right.
+reported level as days left, small in the top right corner of the weather tile (bottom right only
+when the column has no weather tile).
 
 ## Frame and network
 
