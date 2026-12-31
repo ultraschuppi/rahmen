@@ -3,10 +3,12 @@
 While you cook, a recipe can take the place of the picture: ingredients on one side, the numbered
 steps on the other, in type as large as fits.
 
-1. **Write it down once.** In the web app, **Now › Recipes › New recipe**: a name, a line about
-   servings and time, the ingredients and the steps, one per line. The steps get their numbers by
-   themselves; a line ending in a colon becomes a heading (“For the sauce:”). The page shows how
-   it will look.
+1. **Paste the link** to a recipe under **Now › Recipes** and tap **Fetch recipe**. Only title,
+   servings, time, ingredients and steps are kept, nothing of the page around them, and you see
+   how it will look. It works with [Chefkoch](https://www.chefkoch.de),
+   [Emmi kocht einfach](https://emmikochteinfach.de), [Einfach Backen](https://www.einfachbacken.de)
+   and [Einfach Kochen](https://www.einfachkochen.de). On Android with the web app
+   [installed](from-outside.md) you can also share a recipe from the browser to rahmen.
 2. **Tap “Show”** and choose for how long (three hours unless you say otherwise) and, with several
    displays, on which one.
 3. **Press the button on the display**, the green one on a reTerminal. The displays sleep and
@@ -17,11 +19,18 @@ steps on the other, in type as large as fits.
 When the time is over the display wakes up and shows its normal picture again. Earlier: tap
 **Take it off** and press the button once more.
 
+Every recipe stays in the list for the next time, and you can change it there (halve the amounts,
+drop a step). One from elsewhere you enter by hand: ingredients and steps one per line; the steps
+get their numbers by themselves, and a line ending in a colon becomes a heading (“For the sauce:”).
+
+rahmen fetches the one page you name, when you tap, for your own kitchen; it does not search or
+collect recipes.
+
 A recipe too long for a small panel on battery gets several pages, and the button turns them; the
 ingredients stay visible beside the steps. The large frame, panels on mains power and displays
 with a [picture address](picture-address.md) do not turn pages: they use smaller type instead,
 and say so if even that is not enough.
 
-Scripts and assistants with a token of scope `all` can write recipes and put one on a display:
-`recipes_list`, `recipes_set`, `recipes_show`, `recipes_hide`, `recipes_preview`
+Scripts and assistants with a token of scope `all` can fetch or write recipes and put one on a display:
+`recipes_list`, `recipes_import`, `recipes_set`, `recipes_show`, `recipes_hide`, `recipes_preview`
 ([how](tiles-and-scripts.md)). Deleting one is for people only.

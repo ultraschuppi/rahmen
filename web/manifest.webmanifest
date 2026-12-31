@@ -17,6 +17,6 @@
     "action": "/share",
     "method": "POST",
     "enctype": "multipart/form-data",
-    "params": { "files": [{ "name": "photos", "accept": ["image/*"] }] }
+    "params": { "title": "title", "text": "text", "url": "url", "files": [{ "name": "photos", "accept": ["image/*"] }] }
   }
 }

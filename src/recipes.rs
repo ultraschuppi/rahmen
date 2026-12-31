@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS recipes (
     note        TEXT NOT NULL DEFAULT '',
     ingredients TEXT NOT NULL DEFAULT '',
     steps       TEXT NOT NULL DEFAULT '',
+    source      TEXT NOT NULL DEFAULT '',
     updated     INTEGER NOT NULL
 );
 "#;
@@ -53,6 +54,8 @@ pub struct Recipe {
     pub ingredients: String,
     /// One per line, numbered when drawn; a line ending in ":" is a heading.
     pub steps: String,
+    /// The page it was fetched from (`recipe_import.rs`); empty when typed.
+    pub source: String,
     pub updated: i64,
 }
 
@@ -64,6 +67,9 @@ pub struct Input {
     pub note: Option<String>,
     pub ingredients: Option<String>,
     pub steps: Option<String>,
+    /// Set by the import only.
+    #[serde(skip)]
+    pub source: Option<String>,
 }
 
 /// The recipe that is on: where, since when and until when.
@@ -77,7 +83,7 @@ pub struct Showing {
 }
 
 fn from_row(r: &rusqlite::Row) -> rusqlite::Result<Recipe> {
-    Ok(Recipe { id: r.get("id")?, title: r.get("title")?, note: r.get("note")?, ingredients: r.get("ingredients")?, steps: r.get("steps")?, updated: r.get("updated")? })
+    Ok(Recipe { id: r.get("id")?, title: r.get("title")?, note: r.get("note")?, ingredients: r.get("ingredients")?, steps: r.get("steps")?, source: r.get("source")?, updated: r.get("updated")? })
 }
 
 pub fn list(db: &Db) -> Vec<Recipe> {
@@ -117,6 +123,9 @@ pub fn save(db: &Db, id: Option<i64>, input: Input) -> Result<Recipe, String> {
     if let Some(v) = input.steps {
         r.steps = lines(&v);
     }
+    if let Some(v) = input.source {
+        r.source = v;
+    }
     if r.title.is_empty() {
         return Err(tr!("The recipe needs a name.", "Das Rezept braucht einen Namen."));
     }
@@ -133,7 +142,7 @@ pub fn save(db: &Db, id: Option<i64>, input: Input) -> Result<Recipe, String> {
     let c = db.conn();
     match id {
         Some(id) => c.execute("UPDATE recipes SET title=?, note=?, ingredients=?, steps=?, updated=? WHERE id=?", params![r.title, r.note, r.ingredients, r.steps, r.updated, id]),
-        None => c.execute("INSERT INTO recipes(title, note, ingredients, steps, updated) VALUES(?,?,?,?,?)", params![r.title, r.note, r.ingredients, r.steps, r.updated]),
+        None => c.execute("INSERT INTO recipes(title, note, ingredients, steps, source, updated) VALUES(?,?,?,?,?,?)", params![r.title, r.note, r.ingredients, r.steps, r.source, r.updated]),
     }
     .map_err(|e| e.to_string())?;
     if id.is_none() {
@@ -532,6 +541,7 @@ mod tests {
             note: "4 Portionen · 30 Minuten".into(),
             ingredients: "250 g Mehl\n½ l Milch\n3 Eier\n1 Prise Salz\nButter zum Braten".into(),
             steps: "Mehl, Milch, Eier und Salz glatt rühren.\nDen Teig 15 Minuten ruhen lassen.\nIn heißer Butter portionsweise goldbraun braten.".into(),
+            source: String::new(),
             updated: 0,
         }
     }
@@ -544,6 +554,7 @@ mod tests {
             note: "6 Portionen · 2 Stunden · 180 °C Ober-/Unterhitze".into(),
             ingredients: format!("Für die Soße:\n{}\nFür die Béchamel:\n50 g Butter\n50 g Mehl\n700 ml Milch", (1..14).map(|i| format!("{i}00 g Zutat Nummer {i}")).collect::<Vec<_>>().join("\n")),
             steps: (1..15).map(step).collect::<Vec<_>>().join("\n"),
+            source: String::new(),
             updated: 0,
         }
     }

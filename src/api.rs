@@ -372,7 +372,7 @@ pub async fn upload(State(st): State<Shared>, who: Option<axum::Extension<crate:
         crate::tokens::Actor::Person => None,
     });
     let Some(t) = token else {
-        let (added, existing, errors) = receive(&st, &mut mp, Intake::person(who.map(|w| w.0 .0))).await?;
+        let (added, existing, errors, _) = receive(&st, &mut mp, Intake::person(who.map(|w| w.0 .0))).await?;
         return Ok(Json(json!({ "added": added, "existing": existing, "errors": errors })).into_response());
     };
     // a token: its name is the giver, whatever the form says ("Kim's iPhone" for the Shortcut)
@@ -381,7 +381,7 @@ pub async fn upload(State(st): State<Shared>, who: Option<axum::Extension<crate:
         return Err(ApiError(StatusCode::INSUFFICIENT_STORAGE, "the server's disk is nearly full".into()));
     }
     let intake = Intake { by: Some(t.name.clone()), form_by: false, restore: !key, max_files: if key { 1 } else { usize::MAX } };
-    let (added, existing, errors) = receive(&st, &mut mp, intake).await?;
+    let (added, existing, errors, _) = receive(&st, &mut mp, intake).await?;
     if key {
         // an upload key learns how it went, not which pictures the library holds
         return Ok(Json(json!({ "added": added.len(), "existing": existing.len(), "errors": errors })).into_response());
@@ -429,9 +429,11 @@ impl Intake {
     }
 }
 
-/// Reads every file from a multipart form and adds it. Returns (ids added, ids already there, error messages).
+/// Reads every file from a multipart form and adds it. Returns (ids added, ids already there,
+/// error messages, texts sent along: a page shared from another app).
 /// The passkey's name stands in when the form names nobody, as with Android sharing.
-async fn receive(st: &Shared, mp: &mut Multipart, intake: Intake) -> Result<(Vec<i64>, Vec<i64>, Vec<String>), ApiError> {
+async fn receive(st: &Shared, mp: &mut Multipart, intake: Intake) -> Result<(Vec<i64>, Vec<i64>, Vec<String>, Vec<String>), ApiError> {
+    let mut texts = vec![];
     let mut added = vec![];
     let mut existing = vec![];
     let mut errors = vec![];
@@ -443,6 +445,10 @@ async fn receive(st: &Shared, mp: &mut Multipart, intake: Intake) -> Result<(Vec
             if intake.form_by {
                 by = named;
             }
+            continue;
+        }
+        if field.file_name().is_none() && matches!(field.name(), Some("title" | "text" | "url")) {
+            texts.extend(field.text().await.ok().filter(|s| !s.is_empty()));
             continue;
         }
         files += 1;
@@ -489,12 +495,20 @@ async fn receive(st: &Shared, mp: &mut Multipart, intake: Intake) -> Result<(Vec
         // the coming slots were chosen without the new pictures: choose again
         st.db.forget_planned_slots();
     }
-    Ok((added, existing, errors))
+    Ok((added, existing, errors, texts))
 }
 
 /// Android share target: "Teilen → Bilderrahmen" in Google Fotos posts here.
 pub async fn share(State(st): State<Shared>, who: Option<axum::Extension<crate::auth::Who>>, mut mp: Multipart) -> Result<Redirect, ApiError> {
-    let (added, existing, errors) = receive(&st, &mut mp, Intake::person(who.map(|w| w.0 .0))).await?;
+    let (added, existing, errors, texts) = receive(&st, &mut mp, Intake::person(who.map(|w| w.0 .0))).await?;
+    // a recipe shared from the browser or the site's app: its link waits on the recipes page,
+    // where a tap fetches it
+    if added.is_empty() && existing.is_empty() && errors.is_empty() {
+        if let Ok(link) = crate::recipe_import::address(&texts.join(" ")) {
+            let link: String = link.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~/:".contains(&b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect();
+            return Ok(Redirect::to(&format!("/#/rezepte?link={link}")));
+        }
+    }
     if !added.is_empty() {
         // straight to the cutout suggestions for the new pictures
         let ids: Vec<String> = added.iter().map(|i| i.to_string()).collect();

@@ -25,6 +25,7 @@ mod ops;
 mod pages;
 mod panels;
 mod picture;
+mod recipe_import;
 mod recipes;
 mod render;
 mod sched;

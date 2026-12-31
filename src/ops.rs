@@ -303,6 +303,14 @@ pub const ALL: &[Op] = &[
         run: recipes_set,
     },
     Op {
+        name: "recipes_import",
+        about: "Fetches the recipe behind a link and keeps it: title, servings and time, ingredients, steps, without the page around it. From chefkoch.de, emmikochteinfach.de, einfachbacken.de and einfachkochen.de. A link fetched before gives the recipe already kept. Then recipes_show.",
+        needs: Needs::All,
+        reads: false,
+        args: schema!(r#""url": {"type": "string", "description": "the link, or a shared text with the link in it"}"#, r#"["url"]"#),
+        run: |st, _, v| crate::recipe_import::import(&st.db, text(v, "url")?).map(|r| Out::Json(json!(r))).map_err(bad),
+    },
+    Op {
         name: "recipes_delete",
         about: "Deletes a recipe for good.",
         needs: Needs::Person,
@@ -1938,7 +1946,7 @@ mod through_the_router {
         // new since then, for people only
         const NEW: [&str; 3] = ["tokens_grant", "tokens_ungrant", "recipes_delete"];
         // and for people and tokens with everything
-        const NEW_ALL: [&str; 5] = ["recipes_list", "recipes_set", "recipes_show", "recipes_hide", "recipes_preview"];
+        const NEW_ALL: [&str; 6] = ["recipes_import", "recipes_list", "recipes_set", "recipes_show", "recipes_hide", "recipes_preview"];
         assert_eq!(ALL.len(), BEFORE.len() + NEW.len() + NEW_ALL.len(), "a new operation: add it to this table");
         let (st, dir) = state();
         for scope in [Scope::Upload, Scope::Values, Scope::Tiles, Scope::All] {

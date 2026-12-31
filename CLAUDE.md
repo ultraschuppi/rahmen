@@ -140,6 +140,11 @@ changes. A panel on battery with our firmware turns pages by its button: the ser
 request for the page it already has, well before its planned wake, as a press. The rest shrink
 the type instead. Slots are not marked as served meanwhile.
 
+Recipes come from a link (`src/recipe_import.rs`, op `recipes_import`): Chefkoch and three more
+sites, a fixed list of hosts through `registry::Client`, read from the schema.org JSON-LD of the
+one page the household names. No search, no crawling, never the page's layout. `/share` hands a
+shared link to `#/rezepte?link=…`, where a tap fetches it.
+
 ## Tiles, tokens, operations
 
 - `src/tiles.rs`: a tile has a key, a label and a kind the server draws (number, list, status,

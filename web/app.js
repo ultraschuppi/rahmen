@@ -326,16 +326,31 @@ function bindRecipeOn() {
   };
 }
 
-routes.rezepte = async () => {
+routes.rezepte = async (_arg, params) => {
   const [{ recipes }, s] = await Promise.all([op('recipes_list'), api('/api/state')]);
-  view.innerHTML = `<div class="spread"><a class="btn" href="#/jetzt">${t('‹ Now', '‹ Jetzt')}</a><a class="btn primary" href="#/rezept/neu">${t('New recipe', 'Neues Rezept')}</a></div>
+  view.innerHTML = `<div class="spread"><a class="btn" href="#/jetzt">${t('‹ Now', '‹ Jetzt')}</a></div>
     <h1>${t('Recipes', 'Rezepte')}</h1>
+    <section class="card">
+      <label class="field">${t('Link to the recipe', 'Link zum Rezept')}<input type="text" id="rlink" inputmode="url" autocapitalize="off" autocomplete="off" value="${esc((params && params.get('link')) || '')}" placeholder="https://www.chefkoch.de/rezepte/…"></label>
+      <button class="primary big" id="rget">${t('Fetch recipe', 'Rezept holen')}</button>
+      <p class="small muted">${t('From Chefkoch, Emmi kocht einfach, Einfach Backen and Einfach Kochen: only ingredients and steps, no advertising. Another one: <a href="#/rezept/neu">enter it by hand</a>.', 'Von Chefkoch, Emmi kocht einfach, Einfach Backen und Einfach Kochen: nur Zutaten und Schritte, ohne Werbung. Ein anderes: <a href="#/rezept/neu">von Hand eintragen</a>.')}</p>
+    </section>
     <p class="small muted">${t('Tap “Show”, then press the button on the display: the recipe takes the place of the picture for a few hours.', 'Auf „Zeigen“ tippen, dann den Knopf am Display drücken: Das Rezept steht für ein paar Stunden anstelle des Bildes.')}</p>
     ${s.recipe ? recipeOn(s.recipe) : ''}
     ${recipes.length ? recipes.map((r) => `<div class="slot"><a class="grow" href="#/rezept/${r.id}" style="text-decoration:none;color:inherit"><b>${esc(r.title)}</b>${r.note ? `<div class="small muted">${esc(r.note)}</div>` : ''}</a>
       <button class="dark" data-show="${r.id}">${t('Show', 'Zeigen')}</button></div>`).join('')
     : `<div class="hint">${t('No recipes yet.', 'Noch keine Rezepte.')}</div>`}`;
   bindRecipeOn();
+  const get = async () => {
+    const url = $('#rlink').value.trim();
+    if (!url) { $('#rlink').focus(); return; }
+    try {
+      const r = await working($('#rget'), () => op('recipes_import', { url }), t('Fetching …', 'Wird geholt …'));
+      location.hash = `#/rezept/${r.id}`;
+    } catch (e) { fail(e); }
+  };
+  $('#rget').onclick = get;
+  $('#rlink').onkeydown = (e) => { if (e.key === 'Enter') get(); };
   $$('[data-show]').forEach((b) => b.onclick = () => showRecipe(recipes.find((r) => r.id === +b.dataset.show), s.panels));
 };
 
@@ -364,8 +379,10 @@ routes.rezept = async (id) => {
   const [{ recipes }, s] = await Promise.all([op('recipes_list'), api('/api/state')]);
   const r = isNew ? { title: '', note: '', ingredients: '', steps: '' } : recipes.find((x) => x.id === +id);
   if (!r) { location.hash = '#/rezepte'; return; }
-  view.innerHTML = `<div class="spread"><a class="btn" href="#/rezepte">${t('‹ Recipes', '‹ Rezepte')}</a><button class="primary" id="rsave">${t('Save', 'Speichern')}</button></div>
+  view.innerHTML = `<div class="spread"><a class="btn" href="#/rezepte">${t('‹ Recipes', '‹ Rezepte')}</a><button ${isNew ? 'class="primary"' : ''} id="rsave">${t('Save', 'Speichern')}</button></div>
     <h1>${isNew ? t('New recipe', 'Neues Rezept') : esc(r.title)}</h1>
+    ${isNew ? '' : `${r.source ? `<p class="small muted">${t('From', 'Von')} <a href="${esc(r.source)}" target="_blank" rel="noopener noreferrer">${esc(new URL(r.source).hostname.replace(/^www\./, ''))}</a></p>` : ''}
+    <button class="primary big" id="rshow">${t('Show on the display', 'Auf dem Display zeigen')}</button><div id="rprev"></div>`}
     <section class="card">
       <label class="field">${t('Name', 'Name')}<input type="text" id="r-title" maxlength="80" value="${esc(r.title)}" placeholder="${t('Pancakes', 'Pfannkuchen')}"></label>
       <label class="field">${t('Servings, time, oven (optional)', 'Portionen, Zeit, Ofen (optional)')}<input type="text" id="r-note" maxlength="120" value="${esc(r.note)}" placeholder="${t('4 servings · 30 minutes', '4 Portionen · 30 Minuten')}"></label>
@@ -373,8 +390,7 @@ routes.rezept = async (id) => {
       <label class="field">${t('Steps, one per line', 'Schritte, einer je Zeile')}<textarea id="r-steps" rows="10" maxlength="12000">${esc(r.steps)}</textarea></label>
       <p class="small muted">${t('The steps are numbered by themselves. A line ending in a colon becomes a heading (“For the sauce:”).', 'Die Schritte bekommen ihre Nummern von selbst. Eine Zeile mit Doppelpunkt am Ende wird zur Überschrift („Für die Soße:“).')}</p>
     </section>
-    ${isNew ? '' : `<div id="rprev"></div>
-    <div class="row wrap"><button class="dark" id="rshow">${t('Show on the display', 'Auf dem Display zeigen')}</button><button class="danger" id="rdel">${t('Delete', 'Löschen')}</button></div>`}`;
+    ${isNew ? '' : `<div class="row"><button class="danger" id="rdel">${t('Delete', 'Löschen')}</button></div>`}`;
   const read = () => Object.fromEntries(['title', 'note', 'ingredients', 'steps'].map((k) => [k, $(`#r-${k}`).value]));
   const changed = () => { const now = read(); return Object.keys(now).some((k) => now[k] !== r[k]); };
   const save = () => op('recipes_set', isNew ? read() : { id: r.id, ...read() });
