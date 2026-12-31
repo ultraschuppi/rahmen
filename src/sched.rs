@@ -18,6 +18,7 @@ use crate::info;
 use crate::holidays;
 use crate::library::Paths;
 use crate::panels::{self, Hung};
+use crate::recipes;
 use crate::render;
 use crate::settings::{Settings, Slot};
 use crate::sources;
@@ -517,6 +518,26 @@ impl<'a> Sched<'a> {
         all
     }
 
+    /// The recipe for this frame, if that wasn't drawn yet; returns its key (`recipes.rs`).
+    pub fn ensure_recipe_render(&self, paths: &Paths, r: &recipes::Recipe) -> Result<String> {
+        let key = self.recipe_key(r);
+        let png = paths.renders.join(format!("{key}.png"));
+        if png.exists() {
+            return Ok(key);
+        }
+        let _g = RENDER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if !png.exists() {
+            write_render(paths, &key, &render::finish(&recipes::large(self, r), &self.s.display, &self.s.tone)?)?;
+        }
+        Ok(key)
+    }
+
+    pub fn recipe_key(&self, r: &recipes::Recipe) -> String {
+        let text = [&r.title, &r.note, &r.ingredients, &r.steps].map(|s| s.as_str()).join("\0");
+        let sha = sha1_smol::Sha1::from(text.as_bytes()).digest().to_string();
+        format!("rc{}-{}-{}", recipes::VERSION, &sha[..16], self.s.render_hash())
+    }
+
     pub fn ensure_test_pattern(&self, paths: &Paths) -> Result<String> {
         let key = format!("test-{}-{}", self.s.display.mount, self.s.render_hash());
         if !paths.renders.join(format!("{key}.png")).exists() {
@@ -575,6 +596,15 @@ impl<'a> Sched<'a> {
         let small = self.small_panels();
         // one picture per way a frame hangs, not per frame
         let frames: Vec<Sched> = self.frame_mounts().iter().map(|m| self.hung(m)).collect();
+        // a recipe first: somebody is about to press the button
+        if let Some((on, r)) = recipes::showing(self.db, t) {
+            let household = self.db.settings().display.mount;
+            for d in self.db.devices().iter().filter(|d| d.approved && !d.small() && on.panel.as_ref().is_none_or(|p| *p == d.device_id)) {
+                if let Err(e) = self.hung(&d.hangs(&household)).ensure_recipe_render(paths, &r) {
+                    self.db.event("error", &trh!("The recipe could not be prepared: {e}", "Das Rezept ließ sich nicht vorbereiten: {e}"), None);
+                }
+            }
+        }
         for slot in [self.frame_slot(t), self.next_slot(t)].into_iter().flatten() {
             if let Some(p) = self.photo_for(&slot, true).map(|p| self.fresh_webcam(paths, &slot, p)) {
                 for frame in &frames {
@@ -597,6 +627,9 @@ impl<'a> Sched<'a> {
         let mut keep = HashSet::new();
         let t = now();
         let frames: Vec<Sched> = self.frame_mounts().iter().map(|m| self.hung(m)).collect();
+        if let Some((_, r)) = recipes::showing(self.db, t) {
+            keep.extend(frames.iter().map(|f| f.recipe_key(&r)));
+        }
         for (s, p) in self.slots_between(t - 2 * 86400, t + 3 * 86400).iter().map(|s| (s, self.photo_for(s, false))) {
             if let Some(p) = p {
                 for frame in &frames {

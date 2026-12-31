@@ -250,6 +250,9 @@ pub async fn frame(
         if sc.s.display.test_pattern {
             return Ok(Some(sc.ensure_test_pattern(&st2.paths)?));
         }
+        if let Some((_, r)) = crate::recipes::on(&st2.db, &d.device_id, now()) {
+            return Ok(Some(sc.ensure_recipe_render(&st2.paths, &r)?));
+        }
         let Some(slot) = sc.frame_slot(now()) else { return Ok(None) };
         let Some(photo) = sc.photo_for(&slot, true) else { return Ok(None) };
         let key = sc.ensure_slot_render(&st2.paths, &slot, &photo)?;
@@ -397,7 +400,8 @@ pub async fn status(
         "INSERT INTO telemetry(device_id, at, battery_pct, charging, rssi) VALUES(?,?,?,?,?)",
         params![id, t, body.get("battery_pct").and_then(|v| v.as_f64()), charging, body.get("rssi").and_then(|v| v.as_f64())],
     );
-    let wake_at = Sched::new(&st.db).next_wake(t);
+    // a recipe stays until its time is over, whatever the schedule has meanwhile
+    let wake_at = crate::recipes::on(&st.db, &id, t).map(|(s, _)| s.until).unwrap_or_else(|| Sched::new(&st.db).next_wake(t));
     let _ = st.db.conn().execute(
         "UPDATE devices SET next_wake=?, fw_version=COALESCE(?, fw_version) WHERE device_id=?",
         params![wake_at, s(&body, "fw_version"), id],
@@ -535,6 +539,69 @@ mod small_panel {
         // and a press of long ago counts no more
         st.db.set_kv("installer.expects", &(crate::db::now() - 1).to_string()).unwrap();
         assert_eq!(announce("e1002_000003", "seeed_e1002").await, None);
+    }
+
+    /// A recipe: the button brings it, the button turns its pages, and when its time is over
+    /// (or it is taken off) the panel has its normal picture again.
+    #[tokio::test]
+    async fn a_recipe_comes_with_the_button() {
+        use crate::recipes;
+        let dir = std::env::temp_dir().join(format!("rahmen-recipe-{}", rand::random::<u64>()));
+        let paths = library::Paths::new(&dir).unwrap();
+        let db = crate::db::Db::open(&dir.join("rahmen.db")).unwrap();
+        let st: Shared = Arc::new(AppState { db, paths, port: 8765, auth: Default::default() });
+        for (id, kind) in [("e1002_0000aa", "seeed_e1002"), ("em32dx_0000aa", "samsung_em32dx")] {
+            call(&st, "POST", "/api/v1/device/discover", &[], json!({ "device_id": id, "kind": kind })).await;
+        }
+        st.db.conn().execute("UPDATE devices SET approved=1, token='tok', token_given=1", []).unwrap();
+        let mut jpg = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_fn(1600, 900, |x, y| image::Rgb([(x / 7) as u8, (y / 4) as u8, 120])).write_to(&mut jpg, image::ImageFormat::Jpeg).unwrap();
+        library::add_bytes(&st.db, &st.paths, jpg.get_ref(), "test.jpg", "upload", None).unwrap();
+
+        let ask = |has: String| {
+            let st = st.clone();
+            async move {
+                let h = [("authorization", "Bearer tok"), ("if-none-match", has.as_str())];
+                let (code, h, _) = call(&st, "GET", "/api/v1/device/e1002_0000aa/frame", &h, Value::Null).await;
+                (code, h["etag"].to_str().unwrap().to_string(), h["x-sleep-seconds"].to_str().unwrap().parse::<i64>().unwrap())
+            }
+        };
+        let (_, photo, _) = ask(String::new()).await;
+
+        let steps = vec!["Alles fein würfeln, anschwitzen und unter Rühren zehn Minuten garen, bis das Gemüse weich ist."; 14].join("\n");
+        let r = recipes::save(&st.db, None, recipes::Input { title: Some("Eintopf".into()), ingredients: Some("1 Zwiebel".into()), steps: Some(steps), ..Default::default() }).unwrap();
+        recipes::show(&st.db, &r, None, 3).unwrap();
+        // the first press: page one, and it sleeps until the end
+        let (code, one, sleep) = ask(photo.clone()).await;
+        assert!(code == 200 && one.starts_with("\"rc") && (3 * 3600 - 60..=3 * 3600 + 60).contains(&sleep), "{code} {one} {sleep}");
+        // the next one turns the page; an answer that got lost does not
+        let (code, two, _) = ask(one.clone()).await;
+        assert!(code == 200 && two.starts_with("\"rc") && two != one);
+        assert_eq!(ask(one.clone()).await.1, two);
+        // waking by the clock is not a press
+        st.db.conn().execute("UPDATE devices SET next_wake=?", [now()]).unwrap();
+        assert_eq!(ask(two.clone()).await.0, 304);
+
+        // the large frame gets it as well, and sleeps as long
+        let tok = [("authorization", "Bearer tok")];
+        let (_, _, body) = call(&st, "GET", "/api/v1/device/em32dx_0000aa/frame", &tok, Value::Null).await;
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert!(v["render_id"].as_str().unwrap().starts_with("rc"));
+        assert_eq!(call(&st, "GET", v["url"].as_str().unwrap(), &[], Value::Null).await.0, 200);
+        let (_, _, body) = call(&st, "POST", "/api/v1/device/em32dx_0000aa/status", &tok, json!({})).await;
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert!((3 * 3600 - 60..=3 * 3600).contains(&v["next_poll_s"].as_i64().unwrap()));
+
+        // over: the photo again
+        let (on, _) = recipes::showing(&st.db, now()).unwrap();
+        assert!(recipes::showing(&st.db, on.until - 30).is_none());
+        recipes::hide(&st.db).unwrap();
+        assert_eq!(ask(two.clone()).await.1, photo);
+        // only on the display it was meant for
+        recipes::show(&st.db, &r, Some("em32dx_0000aa".into()), 3).unwrap();
+        assert_eq!(ask(photo.clone()).await.0, 304);
+        assert!(recipes::on(&st.db, "em32dx_0000aa", now()).is_some());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

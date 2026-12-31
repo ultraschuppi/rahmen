@@ -17,6 +17,7 @@ use crate::db::now;
 use crate::pages::{self, Entry, Page, PanelConfig};
 use std::collections::BTreeMap;
 use crate::panels::{self, Hung};
+use crate::recipes;
 use crate::sched::Sched;
 use crate::settings::Settings;
 use crate::sources;
@@ -217,7 +218,7 @@ pub const ALL: &[Op] = &[
     },
     Op {
         name: "frame_now",
-        about: "What the large frame shows now and what comes next (slot, time, picture), and whether the programme is paused.",
+        about: "What the large frame shows now and what comes next (slot, time, picture), whether the programme is paused, and the recipe that is on a display in its place (recipes_show).",
         needs: Needs::All,
         reads: true,
         args: schema!("", "[]"),
@@ -281,6 +282,57 @@ pub const ALL: &[Op] = &[
         reads: false,
         args: schema!(r#""id": {"type": "integer"}"#, r#"["id"]"#),
         run: pictures_show_next,
+    },
+    Op {
+        name: "recipes_list",
+        about: "The household's recipes with id, title, note, ingredients and steps, and the one that is on a display now (showing: recipe, panel (null = every display), since, until).",
+        needs: Needs::All,
+        reads: true,
+        args: schema!("", "[]"),
+        run: |st, _, _| Ok(Out::Json(json!({ "recipes": recipes::list(&st.db), "showing": recipes::showing(&st.db, now()).map(|(s, _)| s) }))),
+    },
+    Op {
+        name: "recipes_set",
+        about: "Creates a recipe (without id) or changes one (send only what changes). It is drawn with the ingredients beside or above the numbered steps, so write no numbers or bullets yourself.",
+        needs: Needs::All,
+        reads: false,
+        args: schema!(
+            r#""id": {"type": "integer"}, "title": {"type": "string", "description": "up to 80 characters"}, "note": {"type": "string", "description": "one line under the title, e.g. servings, time, oven; up to 120 characters"}, "ingredients": {"type": "string", "description": "one per line; a line ending in ':' is a heading"}, "steps": {"type": "string", "description": "one per line; a line ending in ':' is a heading"}"#,
+            "[]"
+        ),
+        run: recipes_set,
+    },
+    Op {
+        name: "recipes_delete",
+        about: "Deletes a recipe for good.",
+        needs: Needs::Person,
+        reads: false,
+        args: schema!(r#""id": {"type": "integer"}"#, r#"["id"]"#),
+        run: recipes_delete,
+    },
+    Op {
+        name: "recipes_show",
+        about: "Puts a recipe on a display in place of its normal picture, for some hours; then the display goes back by itself. Displays sleep: it appears when somebody presses the display's button, else at its next planned wake (a panel on mains power within a minute). One recipe at a time; a new one replaces it.",
+        needs: Needs::All,
+        reads: false,
+        args: schema!(r#""id": {"type": "integer"}, "hours": {"type": "integer", "description": "1 to 24, default 3"}, "panel": {"type": "string", "description": "id of the display from panels_list; every display when left out"}"#, r#"["id"]"#),
+        run: recipes_show,
+    },
+    Op {
+        name: "recipes_hide",
+        about: "Takes the recipe off again. A display that sleeps shows it until somebody presses its button or the recipe's time is over.",
+        needs: Needs::All,
+        reads: false,
+        args: schema!("", "[]"),
+        run: |st, _, _| recipes::hide(&st.db).map(|_| Out::Json(json!({ "ok": true }))).map_err(failed),
+    },
+    Op {
+        name: "recipes_preview",
+        about: "A picture of how a recipe looks on a display (panel: id from panels_list, else the large frame, else a reTerminal E1002). page: 1, 2 … on a small panel whose button turns the pages.",
+        needs: Needs::All,
+        reads: true,
+        args: schema!(r#""id": {"type": "integer"}, "panel": {"type": "string"}, "page": {"type": "integer"}"#, r#"["id"]"#),
+        run: recipes_preview,
     },
     Op {
         name: "log_get",
@@ -682,10 +734,80 @@ fn panels_preview(st: &Shared, a: &Actor, v: &Map<String, Value>) -> Res {
         probe.validate(panel.panel.inks.min_every, panel.panel.inks.min_redraw).map_err(bad)?;
     }
     let sc = Sched::new(&st.db);
+    // a recipe comes before the pages; it is the household's, not for a token with a grant
+    if let (None, None, true, Some((_, r))) = (&draft, v.get("page"), a.all(), recipes::on(&st.db, &d.device_id, now())) {
+        return pages::recipe_preview(&sc, &d.device_id, &panel, &r, 0).map(Out::Png).map_err(failed);
+    }
     match pages::preview(&sc, &st.paths, &d.device_id, &panel, draft.as_ref(), v.get("page").and_then(Value::as_str)) {
         Ok(Some(png)) => Ok(Out::Png(png)),
         Ok(None) => Err(missing("nothing to show: the library has no picture for this panel yet")),
         Err(e) => Err(bad(e.to_string())),
+    }
+}
+
+// -- recipes -----------------------------------------------------------------------------
+
+fn recipe(st: &Shared, v: &Map<String, Value>) -> Result<recipes::Recipe, OpErr> {
+    recipes::get(&st.db, number(v, "id")?).ok_or_else(|| missing(tr!("There is no such recipe.", "Dieses Rezept gibt es nicht.")))
+}
+
+/// The connected display an operation names, if it names one.
+fn display(st: &Shared, v: &Map<String, Value>) -> Result<Option<crate::db::Device>, OpErr> {
+    let Some(id) = v.get("panel").and_then(Value::as_str).filter(|p| !p.is_empty()) else { return Ok(None) };
+    st.db.device(id).filter(|d| d.approved).map(Some).ok_or_else(|| missing(format!("there is no panel '{id}'")))
+}
+
+fn recipes_set(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
+    let id = if v.contains_key("id") { Some(recipe(st, v)?.id) } else { None };
+    let mut fields = v.clone();
+    fields.remove("id");
+    let input = serde_json::from_value(Value::Object(fields)).map_err(|e| bad(e.to_string()))?;
+    let r = recipes::save(&st.db, id, input).map_err(bad)?;
+    Ok(Out::Json(json!(r)))
+}
+
+fn recipes_delete(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
+    let r = recipe(st, v)?;
+    if recipes::showing(&st.db, now()).is_some_and(|(s, _)| s.recipe == r.id) {
+        recipes::hide(&st.db).map_err(failed)?;
+    }
+    recipes::delete(&st.db, r.id);
+    let title = &r.title;
+    st.db.event("info", &trh!("Recipe “{title}” deleted", "Rezept „{title}“ gelöscht"), None);
+    Ok(Out::Json(json!({ "ok": true })))
+}
+
+fn recipes_show(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
+    let r = recipe(st, v)?;
+    let hours = if v.contains_key("hours") { number(v, "hours")? } else { recipes::DEFAULT_HOURS };
+    if !recipes::HOURS.contains(&hours) {
+        return Err(bad(tr!("Between 1 and 24 hours.", "Zwischen 1 und 24 Stunden.")));
+    }
+    let panel = display(st, v)?.map(|d| d.device_id);
+    let s = recipes::show(&st.db, &r, panel, hours).map_err(failed)?;
+    let title = &r.title;
+    st.db.event("info", &trh!("Recipe “{title}” waits for the display ({hours} h)", "Rezept „{title}“ wartet aufs Display ({hours} Std.)"), s.panel.as_deref());
+    Ok(Out::Json(json!(s)))
+}
+
+fn recipes_preview(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
+    let r = recipe(st, v)?;
+    let sc = Sched::new(&st.db);
+    let d = display(st, v)?.or_else(|| st.db.main_frame());
+    let page = v.get("page").and_then(Value::as_u64).unwrap_or(1).max(1) as usize - 1;
+    match &d {
+        Some(d) if !d.small() => {
+            let sc = sc.hung(&d.hangs(&st.db.settings().display.mount));
+            let img = crate::render::simulate(&recipes::large(&sc, &r), &sc.s.tone.measured, 1280);
+            let mut out = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut out, image::ImageFormat::Png).map_err(failed)?;
+            Ok(Out::Png(out.into_inner()))
+        }
+        Some(d) => {
+            let (d, hung) = small(st, &d.device_id)?;
+            pages::recipe_preview(&sc, &d.device_id, &hung, &r, page).map(Out::Png).map_err(failed)
+        }
+        None => pages::recipe_preview(&sc, "", &Hung::flat(&panels::E1002), &r, page).map(Out::Png).map_err(failed),
     }
 }
 
@@ -727,7 +849,7 @@ fn frame_now(st: &Shared, _: &Actor, _: &Map<String, Value>) -> Res {
             crate::api::slot_json(&sc, st, &s, p.as_ref())
         })
     };
-    Ok(Out::Json(public(json!({ "now": slot(sc.frame_slot(t)), "next": slot(sc.next_slot(t)), "paused": sc.s.schedule.paused }))))
+    Ok(Out::Json(public(json!({ "now": slot(sc.frame_slot(t)), "next": slot(sc.next_slot(t)), "paused": sc.s.schedule.paused, "recipe": recipes::showing(&st.db, t).map(|(s, r)| json!({ "title": r.title, "panel": s.panel, "until": s.until })) }))))
 }
 
 fn programme_get(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
@@ -1814,14 +1936,19 @@ mod through_the_router {
             ("picture_add", "person"), ("picture_renew", "person"),
         ];
         // new since then, for people only
-        const NEW: [&str; 2] = ["tokens_grant", "tokens_ungrant"];
-        assert_eq!(ALL.len(), BEFORE.len() + NEW.len(), "a new operation: add it to this table");
+        const NEW: [&str; 3] = ["tokens_grant", "tokens_ungrant", "recipes_delete"];
+        // and for people and tokens with everything
+        const NEW_ALL: [&str; 5] = ["recipes_list", "recipes_set", "recipes_show", "recipes_hide", "recipes_preview"];
+        assert_eq!(ALL.len(), BEFORE.len() + NEW.len() + NEW_ALL.len(), "a new operation: add it to this table");
         let (st, dir) = state();
         for scope in [Scope::Upload, Scope::Values, Scope::Tiles, Scope::All] {
             let (t, _) = tokens::create(&st.db, scope.name(), scope, "").unwrap();
             let a = Actor::Token(tokens::get(&st.db, t.id).unwrap());
             for op in ALL {
                 let need = BEFORE.iter().find(|(n, _)| *n == op.name).map(|(_, n)| *n).unwrap_or_else(|| {
+                    if NEW_ALL.contains(&op.name) {
+                        return "all";
+                    }
                     assert!(NEW.contains(&op.name), "{} is not in the table", op.name);
                     "person"
                 });

@@ -169,6 +169,14 @@ pub async fn state(State(st): State<Shared>) -> R {
         };
         let pkg = library::package(&st2.paths);
         let port = st2.port;
+        // a recipe that is on: where, and which of these displays asked since (`recipes.rs`)
+        let recipe = crate::recipes::showing(&st2.db, t).map(|(s, r)| {
+            let on: Vec<_> = approved.iter().filter(|d| s.panel.as_ref().is_none_or(|p| *p == d.device_id)).collect();
+            json!({
+                "id": r.id, "title": r.title, "since": s.since, "until": s.until,
+                "panels": on.iter().map(|d| json!({ "id": d.device_id, "name": d.name, "shown": d.last_seen.unwrap_or(0) >= s.since })).collect::<Vec<_>>(),
+            })
+        });
         let trips = sources::trip_views_in(&st2.db, &sc.s, sc.date_of(t), crate::i18n::lang());
         json!({
             "now": t,
@@ -185,6 +193,7 @@ pub async fn state(State(st): State<Shared>) -> R {
             "package": pkg.map(|p| json!({"version": p.version, "package_id": p.package_id, "size": p.size})),
             "server_url": server_url(port),
             "trips": trips,
+            "recipe": recipe,
         })
     })
     .await?;

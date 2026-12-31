@@ -129,6 +129,17 @@ page: a board of tiles or a photo with a strip of tiles (`src/board.rs`, drawn i
 bump `board::VERSION` when drawing changes). Its photos are chosen with `Sched::choose` and kept
 in `panel_slots`. The large frame is not configured there; its settings format is untouched.
 
+## Recipes (`src/recipes.rs`)
+
+A recipe (table `recipes`) that is shown (kv `recipe.showing`: one at a time, on one device or
+all, for some hours) comes before everything else a device would get: `device::frame` and
+`device::status` for the large frame, `pages::answer`/`show` for small panels and picture
+addresses. The recipe appears when the button wakes the device, which then sleeps until `until`, not the next slot.
+The one full-screen drawing besides photo, column and board; bump `recipes::VERSION` when it
+changes. A panel on battery with our firmware turns pages by its button: the server takes a
+request for the page it already has, well before its planned wake, as a press. The rest shrink
+the type instead. Slots are not marked as served meanwhile.
+
 ## Tiles, tokens, operations
 
 - `src/tiles.rs`: a tile has a key, a label and a kind the server draws (number, list, status,

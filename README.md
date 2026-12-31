@@ -50,7 +50,8 @@ rahmen runs on a Raspberry Pi (or a NAS, or any Linux box) in your home network 
 - suggests crops after an upload (faces, subject, sharpness; on the Pi, no cloud service);
 - shows webcams you add yourself, for example the view at your holiday destination;
 - lets a small panel show pages of its own: boards of tiles (a number, a list, a status, a
-  text) that you, a script or an AI assistant fill. See [Pages and tiles](docs/pages.md).
+  text) that you, a script or an AI assistant fill. See [Pages and tiles](docs/pages.md);
+- puts a recipe on the display while you cook. See [Recipes](docs/recipes.md).
 
 <img src="docs/img/now.png" width="250" alt="The web app on a phone: what is on the frame now"> <img src="docs/img/schedule.png" width="250" alt="The web app: the pictures of the next days"> <img src="docs/img/pictures.png" width="250" alt="The web app: the picture library">
 
@@ -109,6 +110,7 @@ panel with nothing but an Android phone. What it adds and what it takes:
 | [An old Kindle as a display](docs/kindle.md) | a jailbroken Kindle with a small script |
 | [Information beside the picture](docs/information.md) | weather, calendars, rubbish collection, WebUntis, holidays, webcams |
 | [Pages and tiles](docs/pages.md) | what a small panel shows instead of the frame's photos |
+| [Recipes on the display](docs/recipes.md) | a recipe in place of the picture while you cook |
 | [Tiles from scripts and assistants](docs/tiles-and-scripts.md) | access tokens, the HTTP interface, `rahmen api`, MCP |
 | [Coding agents on e-paper](docs/coding-agents.md) | which agent waits for you, worktrees and pull requests from remora |
 | [From outside](docs/from-outside.md) | Tailscale Funnel, passkeys, the web app as an app, sharing from Android |

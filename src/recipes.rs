@@ -1,0 +1,615 @@
+//! Recipes: kept in the web app, and one of them on a display while somebody cooks.
+//!
+//! Showing one puts it before everything else the display would get, for a few hours. The
+//! displays sleep and cannot be called, so it appears when a display next asks: at once when
+//! somebody presses its button. It then sleeps until the recipe's time is over and goes back
+//! to its normal picture by itself.
+//!
+//! A recipe is drawn as large as it fits. A small panel on battery that would need too small a
+//! type gets pages instead: with a recipe on it sleeps until the end, so asking for the page it
+//! already has before then is somebody pressing the button to turn it. Displays that ask by the clock (mains
+//! power, picture addresses) or hold plenty (the large frame) get smaller type.
+
+use anyhow::Result;
+use image::{GrayImage, Rgb, RgbImage};
+use rusqlite::{params, OptionalExtension};
+use serde::{Deserialize, Serialize};
+
+use crate::board;
+use crate::db::{now, Db};
+use crate::info::Pen;
+use crate::inks::Look;
+use crate::pages::Frame;
+use crate::panels::Hung;
+use crate::sched::Sched;
+
+/// Bump when drawing changes, so prepared pictures are made again.
+pub const VERSION: u32 = 1;
+
+pub const SCHEMA: &str = r#"
+CREATE TABLE IF NOT EXISTS recipes (
+    id          INTEGER PRIMARY KEY,
+    title       TEXT NOT NULL,
+    note        TEXT NOT NULL DEFAULT '',
+    ingredients TEXT NOT NULL DEFAULT '',
+    steps       TEXT NOT NULL DEFAULT '',
+    updated     INTEGER NOT NULL
+);
+"#;
+
+const KV_SHOWING: &str = "recipe.showing";
+pub const HOURS: std::ops::RangeInclusive<i64> = 1..=24;
+pub const DEFAULT_HOURS: i64 = 3;
+/// A display that wakes this close to the end (its clock is coarse) gets the normal picture.
+const NEARLY_OVER: i64 = 60;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Recipe {
+    pub id: i64,
+    pub title: String,
+    /// One line under the title: servings, time, oven.
+    pub note: String,
+    /// One per line; a line ending in ":" is a heading.
+    pub ingredients: String,
+    /// One per line, numbered when drawn; a line ending in ":" is a heading.
+    pub steps: String,
+    pub updated: i64,
+}
+
+/// What changes of a recipe; left out stays.
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Input {
+    pub title: Option<String>,
+    pub note: Option<String>,
+    pub ingredients: Option<String>,
+    pub steps: Option<String>,
+}
+
+/// The recipe that is on: where, since when and until when.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Showing {
+    pub recipe: i64,
+    /// One device; all of them when none is named.
+    pub panel: Option<String>,
+    pub since: i64,
+    pub until: i64,
+}
+
+fn from_row(r: &rusqlite::Row) -> rusqlite::Result<Recipe> {
+    Ok(Recipe { id: r.get("id")?, title: r.get("title")?, note: r.get("note")?, ingredients: r.get("ingredients")?, steps: r.get("steps")?, updated: r.get("updated")? })
+}
+
+pub fn list(db: &Db) -> Vec<Recipe> {
+    let c = db.conn();
+    let Ok(mut st) = c.prepare("SELECT * FROM recipes ORDER BY title COLLATE NOCASE, id") else { return vec![] };
+    st.query_map([], from_row).map(|it| it.flatten().collect()).unwrap_or_default()
+}
+
+pub fn get(db: &Db, id: i64) -> Option<Recipe> {
+    db.conn().query_row("SELECT * FROM recipes WHERE id=?", [id], from_row).optional().ok().flatten()
+}
+
+/// One line without control characters.
+fn line(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn lines(s: &str) -> String {
+    s.lines().map(line).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")
+}
+
+/// Creates a recipe (`id` none) or changes one.
+pub fn save(db: &Db, id: Option<i64>, input: Input) -> Result<Recipe, String> {
+    let mut r = match id {
+        Some(id) => get(db, id).ok_or_else(|| tr!("There is no such recipe.", "Dieses Rezept gibt es nicht."))?,
+        None => Recipe::default(),
+    };
+    if let Some(v) = input.title {
+        r.title = line(&v);
+    }
+    if let Some(v) = input.note {
+        r.note = line(&v);
+    }
+    if let Some(v) = input.ingredients {
+        r.ingredients = lines(&v);
+    }
+    if let Some(v) = input.steps {
+        r.steps = lines(&v);
+    }
+    if r.title.is_empty() {
+        return Err(tr!("The recipe needs a name.", "Das Rezept braucht einen Namen."));
+    }
+    if r.ingredients.is_empty() && r.steps.is_empty() {
+        return Err(tr!("The recipe needs ingredients or steps.", "Das Rezept braucht Zutaten oder Schritte."));
+    }
+    for (text, max) in [(&r.title, 80), (&r.note, 120), (&r.ingredients, 4000), (&r.steps, 12_000)] {
+        if text.chars().count() > max {
+            let start: String = text.chars().take(20).collect();
+            return Err(tr!("“{start} …” is too long: at most {max} characters.", "„{start} …“ ist zu lang: höchstens {max} Zeichen."));
+        }
+    }
+    r.updated = now();
+    let c = db.conn();
+    match id {
+        Some(id) => c.execute("UPDATE recipes SET title=?, note=?, ingredients=?, steps=?, updated=? WHERE id=?", params![r.title, r.note, r.ingredients, r.steps, r.updated, id]),
+        None => c.execute("INSERT INTO recipes(title, note, ingredients, steps, updated) VALUES(?,?,?,?,?)", params![r.title, r.note, r.ingredients, r.steps, r.updated]),
+    }
+    .map_err(|e| e.to_string())?;
+    if id.is_none() {
+        r.id = c.last_insert_rowid();
+    }
+    Ok(r)
+}
+
+pub fn delete(db: &Db, id: i64) -> bool {
+    db.conn().execute("DELETE FROM recipes WHERE id=?", [id]).is_ok_and(|n| n > 0)
+}
+
+// -- showing ---------------------------------------------------------------------------
+
+/// Puts a recipe on `panel` (or every display) for `hours`; it takes the place of the one before.
+pub fn show(db: &Db, recipe: &Recipe, panel: Option<String>, hours: i64) -> Result<Showing> {
+    let t = now();
+    let s = Showing { recipe: recipe.id, panel, since: t, until: t + hours * 3600 };
+    db.set_kv(KV_SHOWING, &serde_json::to_string(&s)?)?;
+    // the pages turned the last time
+    db.conn().execute("DELETE FROM settings WHERE key LIKE 'recipe.page.%'", [])?;
+    changed(db);
+    Ok(s)
+}
+
+/// Takes it off again; the displays notice when they next ask.
+pub fn hide(db: &Db) -> Result<()> {
+    db.conn().execute("DELETE FROM settings WHERE key=? OR key LIKE 'recipe.page.%'", [KV_SHOWING])?;
+    changed(db);
+    Ok(())
+}
+
+/// Picture addresses answer from memory for a while: not across this.
+fn changed(db: &Db) {
+    for d in db.devices() {
+        crate::picture::forget(&d.device_id);
+    }
+}
+
+/// The recipe that is on somewhere at `t`.
+pub fn showing(db: &Db, t: i64) -> Option<(Showing, Recipe)> {
+    let s: Showing = serde_json::from_str(&db.get_kv(KV_SHOWING)?).ok()?;
+    if t + NEARLY_OVER >= s.until {
+        return None;
+    }
+    let r = get(db, s.recipe)?;
+    Some((s, r))
+}
+
+/// The recipe this device shows at `t`.
+pub fn on(db: &Db, device_id: &str, t: i64) -> Option<(Showing, Recipe)> {
+    showing(db, t).filter(|(s, _)| s.panel.as_deref().is_none_or(|p| p == device_id))
+}
+
+fn page_key(device_id: &str) -> String {
+    format!("recipe.page.{device_id}")
+}
+
+fn page_of(db: &Db, device_id: &str) -> usize {
+    db.get_kv(&page_key(device_id)).and_then(|v| v.parse().ok()).unwrap_or(0)
+}
+
+/// What a small panel gets while a recipe is on it, and until when. `has` is the picture it
+/// holds: asking for it again before the planned wake was the button, which turns the page.
+pub fn small_frame(db: &Db, device_id: &str, panel: &Hung, t: i64, turns: bool, has: Option<&str>) -> Option<(Showing, Frame)> {
+    let (s, r) = on(db, device_id, t)?;
+    let mut page = page_of(db, device_id);
+    let (mut frame, count) = small(panel, &r, page, turns);
+    let button = || db.device(device_id).and_then(|d| d.next_wake).is_some_and(|w| t + NEARLY_OVER < w);
+    if turns && count > 1 && has == Some(frame.key.as_str()) && button() {
+        page = (page + 1) % count;
+        let _ = db.set_kv(&page_key(device_id), &page.to_string());
+        frame = small(panel, &r, page, turns).0;
+    }
+    Some((s, frame))
+}
+
+/// A page of the recipe as a small panel's frame, and how many pages it has there.
+pub fn small(panel: &Hung, r: &Recipe, page: usize, turns: bool) -> (Frame, usize) {
+    let mut count = 1;
+    let inks = panel.panel.inks;
+    let img = board::scaled(panel.w(), panel.h(), panel.panel.scale, |w, h| {
+        let (img, n) = draw(w, h, &inks.look(), r, page, turns);
+        count = n;
+        img
+    });
+    let bytes = panel.pack(&inks.quantize(&img, inks.pure, false));
+    let sha = sha1_smol::Sha1::from(&bytes).digest().to_string()[..16].to_string();
+    (Frame { key: format!("rc{VERSION}-{sha}"), bytes, bits: inks.bits }, count)
+}
+
+/// The recipe for the large frame, as ink indices seen on the wall.
+pub fn large(sc: &Sched, r: &Recipe) -> GrayImage {
+    let (w, h) = sc.s.display.logical_size();
+    let m = &sc.s.tone.measured;
+    let look = Look { black: m[0], white: m[1], accent: m[4], ..crate::inks::SPECTRA6.look() };
+    crate::render::quantize(&draw(w, h, &look, r, 0, false).0, m, false)
+}
+
+// -- drawing ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq)]
+enum Mark {
+    None,
+    Dot,
+    Number(usize),
+    Heading,
+}
+
+/// An ingredient or a step, wrapped for its column.
+struct Item {
+    mark: Mark,
+    lines: Vec<String>,
+}
+
+/// Leading "- ", "• ", "* ", and for steps "3. " or "3) ": the drawing brings its own.
+fn unmarked(l: &str, numbered: bool) -> &str {
+    let l = l.trim_start_matches(['-', '•', '*', '–']).trim_start();
+    if numbered {
+        let rest = l.trim_start_matches(|c: char| c.is_ascii_digit());
+        if rest.len() < l.len() {
+            if let Some(r) = rest.strip_prefix(['.', ')']).filter(|r| r.starts_with(' ')) {
+                return r.trim_start();
+            }
+        }
+    }
+    l
+}
+
+/// By words into lines of `max_w`; a word longer than a line is broken, nothing is left out.
+fn wrap(pen: &Pen, bold: bool, size: f32, text: &str, max_w: f32) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    let mut cur = String::new();
+    for word in text.split_whitespace() {
+        let longer = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
+        if pen.width(bold, size, &longer) <= max_w {
+            cur = longer;
+            continue;
+        }
+        if !cur.is_empty() {
+            out.push(std::mem::take(&mut cur));
+        }
+        for ch in word.chars() {
+            cur.push(ch);
+            if cur.chars().count() > 1 && pen.width(bold, size, &cur) > max_w {
+                cur.pop();
+                out.push(std::mem::replace(&mut cur, ch.to_string()));
+            }
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn items(pen: &Pen, text: &str, numbered: bool, size: f32, w: f32) -> Vec<Item> {
+    let rows: Vec<&str> = text.lines().map(|l| unmarked(l, numbered)).filter(|l| !l.is_empty()).collect();
+    let steps = rows.iter().filter(|l| !l.ends_with(':')).count();
+    let mut n = 0;
+    rows.iter()
+        .map(|l| {
+            let mark = if l.ends_with(':') {
+                Mark::Heading
+            } else if !numbered {
+                Mark::Dot
+            } else if steps < 2 {
+                Mark::None
+            } else {
+                n += 1;
+                Mark::Number(n)
+            };
+            let heading = mark == Mark::Heading;
+            Item { mark, lines: wrap(pen, heading, size, l, w - indent(mark, size)) }
+        })
+        .collect()
+}
+
+/// Where an item's text starts, beside its mark.
+fn indent(mark: Mark, size: f32) -> f32 {
+    match mark {
+        Mark::None | Mark::Heading => 0.0,
+        Mark::Dot => size * 0.7,
+        Mark::Number(_) => size * 1.5,
+    }
+}
+
+fn line_h(size: f32) -> f32 {
+    (size * 1.25).round()
+}
+
+fn gap(size: f32, numbered: bool) -> f32 {
+    (size * if numbered { 0.45 } else { 0.2 }).round()
+}
+
+fn height(items: &[Item], size: f32, gap: f32) -> f32 {
+    let n: usize = items.iter().map(|i| i.lines.len()).sum();
+    n as f32 * line_h(size) + gap * items.len().saturating_sub(1) as f32
+}
+
+/// A piece of an item on a page: its lines from … to.
+type Piece = (usize, usize, usize);
+
+/// Splits a column into pages of `room`: between items where it can, within one that is longer
+/// than what is left of a fresh page. A heading never stands alone at the bottom.
+fn paginate(items: &[Item], size: f32, gap: f32, room: f32) -> Vec<Vec<Piece>> {
+    let lh = line_h(size);
+    let fits = |h: f32| (h / lh).floor().max(0.0) as usize;
+    let mut pages: Vec<Vec<Piece>> = vec![vec![]];
+    let mut used = 0.0;
+    for (i, it) in items.iter().enumerate() {
+        let n = it.lines.len();
+        let before = if used > 0.0 { gap } else { 0.0 };
+        // a heading needs the first line of what follows
+        let with = if it.mark == Mark::Heading && i + 1 < items.len() { n as f32 * lh + gap + lh } else { n as f32 * lh };
+        if used > 0.0 && used + before + with > room {
+            pages.push(vec![]);
+            used = 0.0;
+        } else {
+            used += before;
+        }
+        let mut from = 0;
+        while from < n {
+            let to = n.min(from + fits(room - used).max(1));
+            pages.last_mut().expect("starts with one").push((i, from, to));
+            used += (to - from) as f32 * lh;
+            from = to;
+            if from < n {
+                pages.push(vec![]);
+                used = 0.0;
+            }
+        }
+    }
+    pages
+}
+
+fn draw_column(pen: &mut Pen, lk: &Look, items: &[Item], page: &[Piece], size: f32, gap: f32, x: f32, top: f32) {
+    let lh = line_h(size);
+    let mut y = top;
+    for (k, (i, from, to)) in page.iter().enumerate() {
+        let it = &items[*i];
+        if k > 0 {
+            y += gap;
+        }
+        let base = y + size * 0.95;
+        if *from == 0 {
+            match it.mark {
+                Mark::Dot => {
+                    let s = (size * 0.24).round() as i32;
+                    pen.rect(x as i32, (base - size * 0.26) as i32 - s / 2, s, s, lk.accent);
+                }
+                Mark::Number(n) => {
+                    pen.text(true, size, x, base, lk.accent, &n.to_string());
+                }
+                Mark::None | Mark::Heading => {}
+            }
+        }
+        for (r, l) in it.lines[*from..*to].iter().enumerate() {
+            pen.text(it.mark == Mark::Heading, size, x + indent(it.mark, size), base + r as f32 * lh, lk.black, l);
+        }
+        y += (to - from) as f32 * lh;
+    }
+}
+
+/// Where things go at one type size.
+struct Plan {
+    size: f32,
+    left: Vec<Item>,
+    right: Vec<Item>,
+    left_pages: Vec<Vec<Piece>>,
+    right_pages: Vec<Vec<Piece>>,
+    /// Upright the ingredients stand in two columns: this many of `left_pages` side by side.
+    across: usize,
+    /// How far the second of them is from the first.
+    step: f32,
+    /// x and top of the steps
+    at: (f32, f32),
+}
+
+impl Plan {
+    fn pages(&self) -> usize {
+        self.left_pages.len().div_ceil(self.across).max(self.right_pages.len())
+    }
+}
+
+/// Lying: ingredients left, no wider than they need, and steps right. Upright: ingredients
+/// above in two columns, steps below.
+fn plan(pen: &Pen, r: &Recipe, size: f32, (x, y, w, h): (f32, f32, f32, f32), between: f32) -> Plan {
+    let (gl, gr) = (gap(size, false), gap(size, true));
+    let both = !r.ingredients.is_empty() && !r.steps.is_empty();
+    if w > h || !both {
+        let lw = if !both {
+            w
+        } else {
+            let widest = r.ingredients.lines().map(|l| pen.width(l.ends_with(':'), size, l)).fold(0.0, f32::max) + indent(Mark::Dot, size);
+            widest.ceil().clamp(w * 0.2, (w - 2.0 * between) * 0.36)
+        };
+        let rx = if !both { x } else { x + lw + 2.0 * between };
+        let left = items(pen, &r.ingredients, false, size, lw);
+        let right = items(pen, &r.steps, true, size, x + w - rx);
+        let (left_pages, right_pages) = (paginate(&left, size, gl, h), paginate(&right, size, gr, h));
+        return Plan { size, left, right, left_pages, right_pages, across: 1, step: 0.0, at: (rx, y) };
+    }
+    let half = (w - between) / 2.0;
+    let left = items(pen, &r.ingredients, false, size, half);
+    let right = items(pen, &r.steps, true, size, w);
+    // as low as two columns get, but never more than half the page
+    let most = h * 0.5;
+    let mut lh = (height(&left, size, gl) / 2.0).min(most);
+    while lh < most && paginate(&left, size, gl, lh).len() > 2 {
+        lh = (lh + size / 2.0).min(most);
+    }
+    let top = y + lh + 2.0 * between;
+    let (left_pages, right_pages) = (paginate(&left, size, gl, lh), paginate(&right, size, gr, y + h - top));
+    Plan { size, left, right, left_pages, right_pages, across: 2, step: half + between, at: (x, top) }
+}
+
+/// One page of a recipe, and how many it has. `turns`: the display's button turns pages, so
+/// the type stays readable; without it everything goes on one page as long as that is possible.
+pub fn draw(w: u32, h: u32, lk: &Look, r: &Recipe, page: usize, turns: bool) -> (RgbImage, usize) {
+    let mut img = RgbImage::from_pixel(w, h, Rgb(lk.white));
+    let mut pen = Pen::new(&mut img);
+    let (wf, hf) = (w as f32, h as f32);
+    let short = wf.min(hf);
+    let m = (short / 20.0).round();
+    let between = m * 0.8;
+
+    // the head: title, what it says about servings and time, a line
+    let title = (short / 11.5).round().min(96.0);
+    let small = (short / 21.0).round().clamp(20.0, 48.0);
+    let mut y = m * 0.6 + title;
+    pen.text_fit(true, title, m, y, wf - 2.0 * m, lk.black, &r.title);
+    if !r.note.is_empty() {
+        y += small * 1.25;
+        pen.text_fit(false, small, m, y, wf - 2.0 * m, lk.black, &r.note);
+    }
+    y += (title * 0.35).round();
+    pen.rect(m as i32, y as i32, (wf - 2.0 * m) as i32, (short / 160.0).round() as i32, lk.black);
+    let top = y + (m * 0.6).round();
+
+    let max = (short / 15.0).round();
+    let min = (short / 24.0).round().clamp(20.0, 32.0);
+    // where nobody can turn a page, smaller type is better than a missing step
+    let least = if turns { min } else { (min * 0.7).round() };
+    let body = |foot: f32| (m, top, wf - 2.0 * m, hf - top - foot);
+    let mut size = max;
+    let mut p = plan(&pen, r, size, body(m * 0.6), between);
+    while p.pages() > 1 && size > least {
+        size -= 1.0;
+        p = plan(&pen, r, size, body(m * 0.6), between);
+    }
+    let foot = (small * 0.9).round();
+    if p.pages() > 1 {
+        p = plan(&pen, r, least, body(foot * 1.7), between);
+    }
+    let count = p.pages();
+    let page = page.min(count - 1);
+    let (rx, ry) = p.at;
+    // a column that ends before the other keeps its last page
+    let left = page.min(p.left_pages.len().div_ceil(p.across) - 1) * p.across;
+    for (k, pieces) in p.left_pages[left..].iter().take(p.across).enumerate() {
+        draw_column(&mut pen, lk, &p.left, pieces, p.size, gap(p.size, false), m + k as f32 * p.step, top);
+    }
+    let right = &p.right_pages[page.min(p.right_pages.len() - 1)];
+    draw_column(&mut pen, lk, &p.right, right, p.size, gap(p.size, true), rx, ry);
+    if !p.left.is_empty() && !p.right.is_empty() {
+        let thin = ((short / 240.0).round() as i32).max(1);
+        if ry > top {
+            pen.rect(m as i32, (ry - between) as i32, (wf - 2.0 * m) as i32, thin, lk.black);
+        } else {
+            pen.rect((rx - between) as i32, top as i32, thin, (hf - top - if count > 1 { foot * 1.7 } else { m * 0.6 }) as i32, lk.black);
+        }
+    }
+    if count > 1 {
+        let n = page + 1;
+        let text = if turns {
+            trh!("Page {n} of {count} · press the button to turn", "Seite {n} von {count} · weiter mit dem Knopf")
+        } else {
+            trh!("Too long for this display: the rest is in the app", "Zu lang für dieses Display: Der Rest steht in der App")
+        };
+        let tw = pen.width(false, foot, &text);
+        pen.text(false, foot, wf - m - tw, hf - foot * 0.5, lk.black, &text);
+    }
+    (img, count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::panels::{E1001, E1002, PIC_KINDLE_HD};
+
+    fn short() -> Recipe {
+        Recipe {
+            id: 1,
+            title: "Pfannkuchen".into(),
+            note: "4 Portionen · 30 Minuten".into(),
+            ingredients: "250 g Mehl\n½ l Milch\n3 Eier\n1 Prise Salz\nButter zum Braten".into(),
+            steps: "Mehl, Milch, Eier und Salz glatt rühren.\nDen Teig 15 Minuten ruhen lassen.\nIn heißer Butter portionsweise goldbraun braten.".into(),
+            updated: 0,
+        }
+    }
+
+    fn long() -> Recipe {
+        let step = |i: usize| format!("Schritt {i}: Die Zwiebeln und das Gemüse fein würfeln, in etwas Öl anschwitzen und unter Rühren zehn Minuten garen, bis alles weich ist.");
+        Recipe {
+            id: 2,
+            title: "Lasagne mit Rinderhackfleischbällchen".into(),
+            note: "6 Portionen · 2 Stunden · 180 °C Ober-/Unterhitze".into(),
+            ingredients: format!("Für die Soße:\n{}\nFür die Béchamel:\n50 g Butter\n50 g Mehl\n700 ml Milch", (1..14).map(|i| format!("{i}00 g Zutat Nummer {i}")).collect::<Vec<_>>().join("\n")),
+            steps: (1..15).map(step).collect::<Vec<_>>().join("\n"),
+            updated: 0,
+        }
+    }
+
+    /// A short recipe is one page everywhere, a long one turns on a panel with a button, and
+    /// the large frame holds it whole.
+    #[test]
+    fn pages_only_where_needed() {
+        for panel in [&E1002, &E1001] {
+            for mount in crate::settings::MOUNTS {
+                let hung = Hung::new(panel, mount);
+                assert_eq!(small(&hung, &short(), 0, true).1, 1, "{mount}");
+                let (first, n) = small(&hung, &long(), 0, true);
+                assert!((2..=5).contains(&n), "{mount}: {n} pages");
+                assert_ne!(first.key, small(&hung, &long(), 1, true).0.key);
+            }
+        }
+        let lk = E1002.inks.look();
+        assert_eq!(draw(2560, 1440, &lk, &long(), 0, false).1, 1);
+        assert_eq!(draw(1440, 2560, &lk, &long(), 0, false).1, 1);
+        assert_eq!(small(&Hung::flat(&PIC_KINDLE_HD), &short(), 0, false).1, 1);
+    }
+
+    /// Every line of a long recipe is on exactly one page.
+    #[test]
+    fn nothing_is_lost_between_pages() {
+        let mut img = RgbImage::new(1, 1);
+        let pen = Pen::new(&mut img);
+        for room in [30.0, 100.0, 260.0, 1000.0] {
+            let all = items(&pen, &long().steps, true, 20.0, 300.0);
+            let pages = paginate(&all, 20.0, 9.0, room);
+            let mut seen: Vec<usize> = vec![0; all.len()];
+            for (i, from, to) in pages.iter().flatten() {
+                assert_eq!(seen[*i], *from);
+                seen[*i] = *to;
+            }
+            assert!(all.iter().zip(&seen).all(|(it, n)| it.lines.len() == *n));
+        }
+        let word = "Donaudampfschifffahrtsgesellschaftskapitän";
+        let broken = wrap(&pen, false, 20.0, word, 100.0);
+        assert!(broken.len() > 1 && broken.concat() == word);
+    }
+
+    #[test]
+    fn marks_people_type_are_not_doubled() {
+        assert_eq!(unmarked("- 200 g Mehl", false), "200 g Mehl");
+        assert_eq!(unmarked("3. Rühren", true), "Rühren");
+        assert_eq!(unmarked("12) Backen", true), "Backen");
+        // amounts stay
+        assert_eq!(unmarked("200 g Mehl unterheben", true), "200 g Mehl unterheben");
+        assert_eq!(unmarked("1.5 l Wasser aufkochen", true), "1.5 l Wasser aufkochen");
+    }
+
+    /// Example pictures: `cargo test --release recipe_examples -- --ignored` (into RAHMEN_OUT).
+    #[test]
+    #[ignore]
+    fn recipe_examples() {
+        let out = std::path::PathBuf::from(std::env::var("RAHMEN_OUT").expect("RAHMEN_OUT"));
+        let lk = E1002.inks.look();
+        for (name, r) in [("short", short()), ("long", long())] {
+            for (w, h, turns) in [(800, 480, true), (480, 800, true), (800, 480, false), (2560, 1440, false), (1440, 2560, false)] {
+                let n = draw(w, h, &lk, &r, 0, turns).1;
+                for p in 0..n {
+                    draw(w, h, &lk, &r, p, turns).0.save(out.join(format!("{name}-{w}x{h}-{turns}-{p}.png"))).unwrap();
+                }
+            }
+        }
+    }
+}

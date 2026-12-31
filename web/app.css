@@ -98,6 +98,7 @@ label.field { display: flex; flex-direction: column; gap: 4px; font-size: 13px; 
 input[type=text], input[type=time], input[type=date], select, input[type=number], input[type=password] {
   font: inherit; font-size: 16px; min-height: 44px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--line); background: #fff; color: var(--text); width: 100%;
 }
+label.field textarea { font: inherit; font-size: 16px; padding: 10px; border-radius: 10px; border: 1px solid var(--line); background: #fff; color: var(--text); width: 100%; resize: vertical; }
 input[type=time] { width: 110px; }
 .switch { display: flex; justify-content: space-between; align-items: center; gap: 12px; min-height: 44px; }
 .switch input { width: 46px; height: 28px; appearance: none; background: #CFCAC0; border-radius: 999px; position: relative; cursor: pointer; flex: none; transition: background .15s; margin: 0; }

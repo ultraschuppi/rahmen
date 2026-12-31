@@ -189,7 +189,7 @@ async function route() {
   const [name, arg] = pathPart.split('/');
   const params = new URLSearchParams(query || '');
   document.body.classList.toggle('locked', name === 'anmelden');
-  const tab = { bild: 'bilder', ausschnitte: 'bilder', kacheln: 'infos', panel: 'einstellungen', zugang: 'einstellungen', sprache: 'einstellungen', zeitplan: 'einstellungen', rahmen: 'einstellungen', farben: 'einstellungen', app: 'einstellungen', version: 'einstellungen', protokoll: 'einstellungen' }[name] || name;
+  const tab = { rezepte: 'jetzt', rezept: 'jetzt', bild: 'bilder', ausschnitte: 'bilder', kacheln: 'infos', panel: 'einstellungen', zugang: 'einstellungen', sprache: 'einstellungen', zeitplan: 'einstellungen', rahmen: 'einstellungen', farben: 'einstellungen', app: 'einstellungen', version: 'einstellungen', protokoll: 'einstellungen' }[name] || name;
   $$('.tabs a').forEach((a) => a.classList.toggle('on', a.dataset.tab === tab));
   const fn = routes[name] || routes.jetzt;
   const key = hash;
@@ -218,7 +218,8 @@ routes.jetzt = async () => {
   const shownSince = cur ? (cur.served ? t(`since ${cur.time} · ${esc(cur.day)}`, `seit ${cur.time} · ${esc(cur.day)}`) : t(`from ${cur.time} · ${esc(cur.day)}`, `ab ${cur.time} · ${esc(cur.day)}`)) : '';
 
   // the preview is computed anew after a change; the frame only fetches it when it wakes (issue #10)
-  const outdated = !s.test_pattern && cur && cur.served && cur.on_frame === false;
+  const recipeHere = !!(s.recipe && panel && s.recipe.panels.some((p) => p.id === panel.device.device_id));
+  const outdated = !recipeHere && !s.test_pattern && cur && cur.served && cur.on_frame === false;
   const wakes = panel && panel.device.next_wake ? when(panel.device.next_wake) : '';
 
   let pending = '';
@@ -247,6 +248,12 @@ routes.jetzt = async () => {
       </div></div></section>`;
   }
 
+  // a recipe on a display in place of its picture (recipes.rs)
+  const rec = s.recipe;
+  let recipeCard = `<a class="card tight" href="#/rezepte" style="text-decoration:none;color:inherit">
+      <div class="spread"><div><b>🍳 ${t('Recipes', 'Rezepte')}</b><div class="small muted">${t('Put one on the display while you cook', 'Beim Kochen eines aufs Display holen')}</div></div><span aria-hidden="true">›</span></div></a>`;
+  if (rec) recipeCard = recipeOn(rec);
+
   let panelLine = '';
   if (panel) {
     const d = panel.device;
@@ -260,12 +267,14 @@ routes.jetzt = async () => {
     ${pending}
     ${s.paused ? `<div class="warn">${t('Changing pictures is paused. The picture stays until you turn it back on under <a href="#/einstellungen">Settings</a>.', 'Der Wechsel ist pausiert. Das Bild bleibt, bis du ihn unter <a href="#/einstellungen">Einstellungen</a> wieder einschaltest.')}</div>` : ''}
     ${s.test_pattern ? `<div class="warn">${t('The frame is getting the test pattern right now. Turn it off under <a href="#/rahmen">Settings › Frame</a>.', 'Der Rahmen bekommt gerade das Testbild. Ausschalten unter <a href="#/rahmen">Einstellungen › Rahmen</a>.')}</div>` : ''}
+    ${rec ? recipeCard : ''}
     <section class="card" style="align-items:center">
-      <div class="spread" style="align-self:stretch"><b class="small">${t('On the frame now', 'Jetzt auf dem Rahmen')}</b><span class="small muted">${shownSince}</span></div>
+      <div class="spread" style="align-self:stretch"><b class="small">${recipeHere ? t('On the frame after the recipe', 'Nach dem Rezept auf dem Rahmen') : t('On the frame now', 'Jetzt auf dem Rahmen')}</b><span class="small muted">${shownSince}</span></div>
       <div class="frame ${portrait ? 'portrait' : 'landscape'}">${curImg}</div>
       ${outdated ? `<p class="hint">${t(`This is the updated picture. The frame still shows the previous version and changes ${wakes ? `when it wakes up ${wakes}` : 'at its next wake-up'}.`, `Das ist das neue Bild. Der Rahmen zeigt noch die vorige Fassung und wechselt ${wakes ? `beim Aufwachen ${wakes}` : 'beim nächsten Aufwachen'}.`)}</p>` : ''}
       <p class="small muted" style="text-align:center">${t('Roughly how it looks: computed with the real ink colors.', 'So etwa sieht er aus: gerechnet mit den echten Tintenfarben.')}</p>
     </section>
+    ${rec ? '' : recipeCard}
     ${nextCard}
     ${(s.trips || []).length ? `<a class="card tight" href="#/infos/urlaube" style="text-decoration:none;color:inherit">${s.trips.map((tr) => `<div>
       <div class="spread"><b>${esc(tr.title)}</b><b style="color:var(--accent)">${esc(tr.when)}</b></div>
@@ -279,6 +288,7 @@ routes.jetzt = async () => {
     </div>
     ${panelLine}`;
   $('#add').onclick = pickFiles;
+  bindRecipeOn();
   // the frame's preview of a new choice is drawn in the background: look once more a little later
   if (previewSoon && next && next.photo && !next.preview) {
     previewSoon = false;
@@ -291,6 +301,102 @@ routes.jetzt = async () => {
   $$('[data-approve]').forEach((b) => b.onclick = async () => {
     try { await working(b, () => api(`/api/panels/${b.dataset.approve}/approve`, { method: 'POST' })); toast(t('Connected. It fetches its picture the next time it checks in.', 'Verbunden. Beim nächsten Melden holt er sein Bild.')); route(); } catch (e) { fail(e); }
   });
+};
+
+// -- Rezepte ----------------------------------------------------------------------
+/** The card about the recipe that is on: where it is, until when, and taking it off. */
+function recipeOn(rec) {
+  const waiting = rec.panels.filter((p) => !p.shown);
+  const name = (p) => esc(p.name || p.id);
+  const line = !rec.panels.length ? t('No display is connected yet.', 'Noch ist kein Display verbunden.')
+    : waiting.length === rec.panels.length ? t('Ready. Now press the button on the display (the green one on a reTerminal).', 'Bereit. Jetzt den Knopf am Display drücken (beim reTerminal den grünen).')
+    : waiting.length ? t(`On the display. Still waiting for the button: ${waiting.map(name).join(', ')}.`, `Auf dem Display. Wartet noch auf den Knopf: ${waiting.map(name).join(', ')}.`)
+    : t('On the display. If it has several pages, the button turns them.', 'Auf dem Display. Hat es mehrere Seiten, blättert der Knopf weiter.');
+  return `<section class="card tight stack"><div><b>🍳 ${esc(rec.title)}</b> <span class="small muted">· ${t('until', 'bis')} ${when(rec.until)}</span><div class="small">${line}</div></div>
+    <div class="row wrap"><button id="recipeoff">${t('Take it off', 'Wegnehmen')}</button><a class="btn" href="#/rezepte">${t('Recipes', 'Rezepte')}</a></div></section>`;
+}
+function bindRecipeOn() {
+  const b = $('#recipeoff');
+  if (b) b.onclick = async () => {
+    try {
+      await working(b, () => op('recipes_hide'));
+      toast(t('Taken off. Press the button on the display to get the picture back right away.', 'Weggenommen. Knopf am Display drücken, dann ist das Bild sofort zurück.'), 6000);
+      route();
+    } catch (e) { fail(e); }
+  };
+}
+
+routes.rezepte = async () => {
+  const [{ recipes }, s] = await Promise.all([op('recipes_list'), api('/api/state')]);
+  view.innerHTML = `<div class="spread"><a class="btn" href="#/jetzt">${t('‹ Now', '‹ Jetzt')}</a><a class="btn primary" href="#/rezept/neu">${t('New recipe', 'Neues Rezept')}</a></div>
+    <h1>${t('Recipes', 'Rezepte')}</h1>
+    <p class="small muted">${t('Tap “Show”, then press the button on the display: the recipe takes the place of the picture for a few hours.', 'Auf „Zeigen“ tippen, dann den Knopf am Display drücken: Das Rezept steht für ein paar Stunden anstelle des Bildes.')}</p>
+    ${s.recipe ? recipeOn(s.recipe) : ''}
+    ${recipes.length ? recipes.map((r) => `<div class="slot"><a class="grow" href="#/rezept/${r.id}" style="text-decoration:none;color:inherit"><b>${esc(r.title)}</b>${r.note ? `<div class="small muted">${esc(r.note)}</div>` : ''}</a>
+      <button class="dark" data-show="${r.id}">${t('Show', 'Zeigen')}</button></div>`).join('')
+    : `<div class="hint">${t('No recipes yet.', 'Noch keine Rezepte.')}</div>`}`;
+  bindRecipeOn();
+  $$('[data-show]').forEach((b) => b.onclick = () => showRecipe(recipes.find((r) => r.id === +b.dataset.show), s.panels));
+};
+
+/** Asks how long (and on which display, when there are several) and puts the recipe on. */
+function showRecipe(r, panels) {
+  const last = localStorage.getItem('rahmen.recipe.panel') || '';
+  const card = sheet(`<div class="spread"><h2>${esc(r.title)}</h2><button id="cl">${t('Cancel', 'Abbrechen')}</button></div>
+    ${panels.length > 1 ? `<label class="field">${t('On which display', 'Auf welchem Display')}<select id="rpanel"><option value="">${t('All of them', 'Auf allen')}</option>${panels.map((p) => `<option value="${esc(p.device.device_id)}" ${p.device.device_id === last ? 'selected' : ''}>${esc(p.device.name || p.model || p.device.device_id)}</option>`).join('')}</select></label>` : ''}
+    <label class="field">${t('For how long', 'Wie lange')}<select id="rhours">${[1, 2, 3, 4, 6, 12].map((h) => `<option value="${h}" ${h === 3 ? 'selected' : ''}>${t(`${h} ${h === 1 ? 'hour' : 'hours'}`, `${h} ${h === 1 ? 'Stunde' : 'Stunden'}`)}</option>`).join('')}</select></label>
+    <button class="primary big" id="rgo">${t('Show on the display', 'Auf dem Display zeigen')}</button>`);
+  $('#cl', card).onclick = closeSheet;
+  $('#rgo', card).onclick = async () => {
+    const panel = $('#rpanel', card) ? $('#rpanel', card).value : '';
+    try {
+      await working($('#rgo', card), () => op('recipes_show', { id: r.id, hours: +$('#rhours', card).value, ...(panel ? { panel } : {}) }));
+      if ($('#rpanel', card)) localStorage.setItem('rahmen.recipe.panel', panel);
+      closeSheet();
+      toast(t('Ready. Now press the button on the display.', 'Bereit. Jetzt den Knopf am Display drücken.'), 6000);
+      if (location.hash === '#/jetzt') route(); else location.hash = '#/jetzt';
+    } catch (e) { fail(e); }
+  };
+}
+
+routes.rezept = async (id) => {
+  const isNew = id === 'neu';
+  const [{ recipes }, s] = await Promise.all([op('recipes_list'), api('/api/state')]);
+  const r = isNew ? { title: '', note: '', ingredients: '', steps: '' } : recipes.find((x) => x.id === +id);
+  if (!r) { location.hash = '#/rezepte'; return; }
+  view.innerHTML = `<div class="spread"><a class="btn" href="#/rezepte">${t('‹ Recipes', '‹ Rezepte')}</a><button class="primary" id="rsave">${t('Save', 'Speichern')}</button></div>
+    <h1>${isNew ? t('New recipe', 'Neues Rezept') : esc(r.title)}</h1>
+    <section class="card">
+      <label class="field">${t('Name', 'Name')}<input type="text" id="r-title" maxlength="80" value="${esc(r.title)}" placeholder="${t('Pancakes', 'Pfannkuchen')}"></label>
+      <label class="field">${t('Servings, time, oven (optional)', 'Portionen, Zeit, Ofen (optional)')}<input type="text" id="r-note" maxlength="120" value="${esc(r.note)}" placeholder="${t('4 servings · 30 minutes', '4 Portionen · 30 Minuten')}"></label>
+      <label class="field">${t('Ingredients, one per line', 'Zutaten, eine je Zeile')}<textarea id="r-ingredients" rows="8" maxlength="4000">${esc(r.ingredients)}</textarea></label>
+      <label class="field">${t('Steps, one per line', 'Schritte, einer je Zeile')}<textarea id="r-steps" rows="10" maxlength="12000">${esc(r.steps)}</textarea></label>
+      <p class="small muted">${t('The steps are numbered by themselves. A line ending in a colon becomes a heading (“For the sauce:”).', 'Die Schritte bekommen ihre Nummern von selbst. Eine Zeile mit Doppelpunkt am Ende wird zur Überschrift („Für die Soße:“).')}</p>
+    </section>
+    ${isNew ? '' : `<div id="rprev"></div>
+    <div class="row wrap"><button class="dark" id="rshow">${t('Show on the display', 'Auf dem Display zeigen')}</button><button class="danger" id="rdel">${t('Delete', 'Löschen')}</button></div>`}`;
+  const read = () => Object.fromEntries(['title', 'note', 'ingredients', 'steps'].map((k) => [k, $(`#r-${k}`).value]));
+  const changed = () => { const now = read(); return Object.keys(now).some((k) => now[k] !== r[k]); };
+  const save = () => op('recipes_set', isNew ? read() : { id: r.id, ...read() });
+  $('#rsave').onclick = async () => {
+    try {
+      const saved = await working($('#rsave'), save);
+      toast(t('Saved', 'Gespeichert'));
+      if (isNew) location.replace(`#/rezept/${saved.id}`); else route();
+    } catch (e) { fail(e); }
+  };
+  if (isNew) return;
+  $('#rshow').onclick = async () => { try { showRecipe(changed() ? await working($('#rshow'), save) : r, s.panels); } catch (e) { fail(e); } };
+  $('#rdel').onclick = async () => {
+    if (!confirm(t(`Delete “${r.title}”?`, `„${r.title}“ löschen?`))) return;
+    try { await op('recipes_delete', { id: r.id }); toast(t('Deleted', 'Gelöscht')); location.hash = '#/rezepte'; } catch (e) { fail(e); }
+  };
+  const last = localStorage.getItem('rahmen.recipe.panel') || '';
+  const panel = s.panels.some((p) => p.device.device_id === last) ? last : (s.panel || { device: {} }).device.device_id;
+  try {
+    const src = await opImage('recipes_preview', { id: r.id, ...(panel ? { panel } : {}) });
+    if ($('#rprev')) $('#rprev').innerHTML = `<p class="small muted">${t('On the display (as saved)', 'Auf dem Display (wie gespeichert)')}</p>${previewImg(src)}`;
+  } catch (e) { fail(e); }
 };
 
 // -- Programm ---------------------------------------------------------------------

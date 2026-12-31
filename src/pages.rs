@@ -336,7 +336,10 @@ pub fn on_battery(db: &Db, device_id: &str, t: i64) -> bool {
 /// new page or photo, and the first picture after its pages were saved, go out at once.
 pub fn answer(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, t: i64, has: Option<&str>) -> Result<Shown> {
     let cfg = config(sc.db, device_id);
-    let mut shown = show(sc, paths, device_id, panel, t)?;
+    let mut shown = match recipe(sc, device_id, panel, t, !cfg.powered, has) {
+        Some(on) => on,
+        None => show(sc, paths, device_id, panel, t)?,
+    };
     if !cfg.powered || !panel.panel.firmware {
         return Ok(shown);
     }
@@ -457,8 +460,17 @@ fn render_page(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, page: &
     Ok(Some(Frame { key, bytes, bits }))
 }
 
+/// The recipe while one is on this panel (`recipes.rs`): it comes before every page.
+fn recipe(sc: &Sched, device_id: &str, panel: &Hung, t: i64, button: bool, has: Option<&str>) -> Option<Shown> {
+    let (s, frame) = crate::recipes::small_frame(sc.db, device_id, panel, t, button && panel.panel.firmware, has)?;
+    Some(Shown { wake_at: s.until, frame: Some(frame), slot: format!("recipe:{}", s.since), held: false })
+}
+
 /// What the panel gets when it asks now, and when it should ask again.
 pub fn show(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, t: i64) -> Result<Shown> {
+    if let Some(on) = recipe(sc, device_id, panel, t, false, None) {
+        return Ok(on);
+    }
     let cfg = config(sc.db, device_id);
     if cfg.own() {
         let (current, next) = cfg.plan(sc.tz, t);
@@ -519,6 +531,12 @@ pub fn preview(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, page: O
         None => render_page(sc, paths, device_id, panel, &cfg.mirror, &framed)?,
     };
     frame.map(|f| simulated(sc, panel, &f)).transpose()
+}
+
+/// A recipe's first page as this small panel will show it.
+pub fn recipe_preview(sc: &Sched, device_id: &str, panel: &Hung, r: &crate::recipes::Recipe, page: usize) -> Result<Vec<u8>> {
+    let turns = panel.panel.firmware && !config(sc.db, device_id).powered;
+    simulated(sc, panel, &crate::recipes::small(panel, r, page, turns).0)
 }
 
 /// One tile alone on a board, to see how it will look.

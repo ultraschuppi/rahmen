@@ -330,6 +330,7 @@ impl Db {
         c.execute_batch(crate::tiles::SCHEMA)?;
         c.execute_batch(crate::tokens::SCHEMA)?;
         c.execute_batch(crate::pages::SCHEMA)?;
+        c.execute_batch(crate::recipes::SCHEMA)?;
         c.execute_batch(crate::oauth::SCHEMA)?;
         // columns added after the first release
         let has = c.prepare("SELECT 1 FROM pragma_table_info('photos') WHERE name='reviewed'")?.exists([])?;
