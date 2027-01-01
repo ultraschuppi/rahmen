@@ -1582,41 +1582,82 @@ fn day_timetable(pen: &mut Pen, ink: &Inks, c: &Col, p: Place) -> f32 {
     timetable_tile(pen, ink, x, y, w, title.as_deref(), src, dn)
 }
 
-/// The children's homework, in the afternoon and evening: always every entry, in full; a long
-/// one wraps onto further lines instead of being shortened. When room runs short, other things
-/// tighten or give way, never the homework.
+/// The children's homework, in the afternoon and evening: always every entry, in full. A long
+/// one wraps onto further lines, a word too long for a line (a link) breaks inside; nothing is
+/// shortened or counted away. When room runs short the type gets smaller, down to 18 px, so the
+/// calendar below keeps its heading and a line; beyond that the homework wins.
 fn homework_tile(pen: &mut Pen, ink: &Inks, c: &Col, p: Place) -> Option<Drawn> {
     if c.morning {
         return None;
     }
-    const FIRST_H: f32 = 44.0;
-    const MORE_H: f32 = 34.0;
     let hw: Vec<(&str, &str)> = c.d.kids.iter().flat_map(|k| k.homework.iter().map(move |h| (k.name.as_str(), h.as_str()))).collect();
     // the inner width of the tile, as `tile` will give it
     let iw = p.w - 48.0;
-    let laid: Vec<(&str, f32, Vec<String>)> = hw
-        .iter()
-        .map(|&(name, text)| {
-            let nw = pen.width(true, 28.0, name) + 10.0;
-            (name, nw, pen.wrap(false, 28.0, text, iw - 36.0 - nw, usize::MAX))
-        })
-        .collect();
-    let rows: f32 = laid.iter().map(|(_, _, l)| FIRST_H + l.len().saturating_sub(1) as f32 * MORE_H).sum();
-    let h = NO_TITLE_H + rows.max(FIRST_H) + 36.0;
+    // type size, first line's pitch, further lines' pitch
+    const SIZES: [(f32, f32, f32); 4] = [(28.0, 44.0, 36.0), (25.0, 39.0, 32.0), (22.0, 34.0, 28.0), (18.0, 28.0, 23.0)];
+    let lay = |pen: &Pen, (size, first, more): (f32, f32, f32)| {
+        let ring = size * 36.0 / 28.0;
+        let rows: Vec<(&str, f32, usize, Vec<String>)> = hw
+            .iter()
+            .map(|&(name, text)| {
+                let nw = pen.width(true, size, name) + size * 10.0 / 28.0;
+                // a long name: the text goes on the lines under it
+                let (off, skip) = if nw > (iw - ring) * 0.4 { (0.0, 1) } else { (nw, 0) };
+                (name, off, skip, wrap_whole(pen, size, text, iw - ring - off))
+            })
+            .collect();
+        let h: f32 = rows.iter().map(|(_, _, skip, l)| first + (skip + l.len()).saturating_sub(1) as f32 * more).sum();
+        (rows, NO_TITLE_H + h.max(first) + 36.0)
+    };
+    let room = p.bottom - p.y + c.dn.gap;
+    let (size, first, more) = *SIZES.iter().find(|&&s| lay(pen, s).1 <= room).unwrap_or(&SIZES[3]);
+    let (rows, h) = lay(pen, (size, first, more));
     let (ix, iy, _) = tile(pen, ink, p.x, p.y, p.w, h);
+    let ring = size * 36.0 / 28.0;
     let mut ty = iy + NO_TITLE_H;
-    if laid.is_empty() {
-        pen.text(false, 28.0, ix, ty + 34.0, ink.black, &trh!("no homework", "keine"));
+    if rows.is_empty() {
+        pen.text(false, size, ix, ty + first - 10.0, ink.black, &trh!("no homework", "keine"));
     }
-    for (name, nw, lines) in laid {
-        pen.ring((ix + 12.0) as i32, (ty + 24.0) as i32, 13, 3, ink.black, ink.white);
-        pen.text(true, 28.0, ix + 36.0, ty + 34.0, ink.black, name);
+    for (name, off, skip, lines) in rows {
+        let base = ty + first - 10.0;
+        let k = size / 28.0;
+        pen.ring((ix + 12.0 * k) as i32, (ty + 24.0 * first / 44.0) as i32, (13.0 * k).round() as i32, 3, ink.black, ink.white);
+        pen.text(true, size, ix + ring, base, ink.black, name);
         for (i, line) in lines.iter().enumerate() {
-            pen.text(false, 28.0, ix + 36.0 + nw, ty + 34.0 + i as f32 * MORE_H, ink.black, line);
+            pen.text(false, size, ix + ring + off, base + (skip + i) as f32 * more, ink.black, line);
         }
-        ty += FIRST_H + lines.len().saturating_sub(1) as f32 * MORE_H;
+        ty += first + (skip + lines.len()).saturating_sub(1) as f32 * more;
     }
     Some(Drawn::ending(p.y + h, p, c))
+}
+
+/// `text` in lines of at most `max_w`, by words; a word wider than a line is broken inside it.
+/// Nothing is left out.
+fn wrap_whole(pen: &Pen, size: f32, text: &str, max_w: f32) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for word in text.split_whitespace() {
+        let joined = if cur.is_empty() { word.to_string() } else { format!("{cur} {word}") };
+        if pen.width(false, size, &joined) <= max_w {
+            cur = joined;
+            continue;
+        }
+        if !cur.is_empty() {
+            lines.push(std::mem::take(&mut cur));
+        }
+        for ch in word.chars() {
+            let longer = format!("{cur}{ch}");
+            if !cur.is_empty() && pen.width(false, size, &longer) > max_w {
+                lines.push(std::mem::replace(&mut cur, ch.to_string()));
+            } else {
+                cur = longer;
+            }
+        }
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    lines
 }
 
 /// The adults' appointments: today's in the morning, in the afternoon today's and tomorrow's;
@@ -1670,6 +1711,9 @@ fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, u3
         if tiles[i].key == "rahmen.calendar" {
             let reserve = if rest.is_empty() { 0.0 } else { measure(ink, &c, rest, p) };
             p.bottom = (p.bottom - reserve).max(p.y + CAL_MIN).min(at.bottom);
+        } else if tiles[i].key == "rahmen.homework" && rest.iter().any(|t| t.key == "rahmen.calendar") {
+            // the homework gets smaller before it pushes the calendar below off the picture
+            p.bottom = (p.bottom - CAL_MIN - dn.gap).max(p.y);
         } else if tiles[i].tile.is_some() {
             let h = measure(ink, &c, &[tiles[i]], p);
             if h > 0.0 && p.y + h - dn.gap > p.bottom {
@@ -1898,6 +1942,27 @@ mod column {
         let mut fifth = d.clone();
         fifth.kids[0].homework[5] = "Task five".into();
         assert_ne!(before, picture(&fifth), "an entry far down is drawn");
+        // a link too long for a line breaks inside, its end is drawn
+        let link = "https://moodle.example.org/course/view.php?id=123456&section=7&task=fractions-extra-sheet";
+        let mut url = d.clone();
+        url.kids[0].homework.push(link.into());
+        let mut url2 = url.clone();
+        *url2.kids[0].homework.last_mut().unwrap() = link.replace("sheet", "shoot");
+        assert_ne!(picture(&url), picture(&url2), "the end of a long link is drawn");
+        // many: the type gets smaller, the last one still lands on the picture, and the
+        // calendar keeps its heading
+        let mut many = d.clone();
+        many.kids[0].homework = (0..16).map(|i| format!("Task number {i} with a few words")).collect();
+        let mut many2 = many.clone();
+        many2.kids[0].homework[15] = "Task number 15 with other words".into();
+        assert_ne!(picture(&many), picture(&many2), "the last of many is on the picture");
+        let mut no_cal = many.clone();
+        no_cal.events.clear();
+        no_cal.spans.clear();
+        if let Some(t) = no_cal.tomorrow.as_mut() {
+            t.events.clear();
+        }
+        assert_ne!(picture(&many), picture(&no_cal), "the calendar is still drawn");
     }
 
     /// The calendar keeps a heading and a line, also under kept tiles that want all the room.
