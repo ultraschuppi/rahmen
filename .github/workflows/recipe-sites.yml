@@ -1,6 +1,7 @@
 # Do the recipe sites still give recipes? Reads two real pages of each once a day and opens an
 # issue when a site's pages can no longer be read (src/recipe_import.rs, recipe_sites_live).
-# Chefkoch refuses GitHub's servers and is not checked here, only when the test runs at home.
+# Chefkoch refuses GitHub's servers and is not checked here; a household's server does that
+# when its source check is on (src/source_check.rs).
 name: Recipe sites
 
 on:
@@ -41,10 +42,10 @@ jobs:
           [ "$open" = 0 ] || exit 0
           {
             echo "The daily check could not read recipes from every site ($RUN)."
-            echo "\"not fetched\" may be the site refusing GitHub's servers or an outage; \"incomplete\" or"
-            echo "\"no recipe\" means the page changed and \`src/recipe_import.rs\` needs a look."
+            echo "\"Unreachable\" may be the site refusing GitHub's servers or an outage; \"Changed\""
+            echo "means the page arrives but cannot be read, and \`src/recipe_import.rs\` needs a look."
             echo '```'
-            grep -E '^(FAILED|https://|no recipes)' result.txt || tail -20 result.txt
+            grep -E '^(FAILED|ok |::warning|no recipes)' result.txt || tail -20 result.txt
             echo '```'
           } > body.md
           gh issue create --title "$TITLE" --label bug --body-file body.md

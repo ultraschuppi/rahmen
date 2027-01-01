@@ -9,6 +9,7 @@ use anyhow::{bail, Result};
 use serde_json::Value;
 
 use crate::recipes::{self, Input, Recipe};
+use crate::source_check::{self, Look, State};
 use crate::sources::registry::Client;
 
 /// Where recipes may come from, by name and host: Chefkoch and the next three in Germany by
@@ -75,6 +76,39 @@ pub fn import(db: &crate::db::Db, text: &str) -> Result<Recipe, String> {
     let mut input = parse(&page).map_err(|e| e.to_string())?;
     input.source = Some(url);
     recipes::save(db, None, input)
+}
+
+/// Two recipes per site, to see whether it can still be read (`source_check`).
+const EXAMPLES: [(&str, [&str; 2]); 4] = [
+    ("chefkoch.de", ["https://www.chefkoch.de/rezepte/745721177147257/Lasagne.html", "https://www.chefkoch.de/rezepte/1208161226570428/Der-perfekte-Pfannkuchen-gelingt-einfach-immer.html"]),
+    ("emmikochteinfach.de", ["https://emmikochteinfach.de/chili-sin-carne-rezept-schnell-einfach/", "https://emmikochteinfach.de/gemuesecurry/"]),
+    ("einfachbacken.de", ["https://www.einfachbacken.de/rezepte/emmerbrot-das-urbrot-grundrezept", "https://www.einfachbacken.de/rezepte/maulwurfkuchen-mit-banane"]),
+    ("einfachkochen.de", ["https://www.einfachkochen.de/rezepte/jaegerpfanne-dein-neues-lieblingsrezept", "https://www.einfachkochen.de/rezepte/hirschgulasch-nach-omas-geheimrezept"]),
+];
+
+/// Whether a site of `SITES` still gives whole recipes. The second page is asked only when the
+/// first fails.
+pub fn look(host: &str) -> Look {
+    let pages = EXAMPLES.iter().find(|(h, _)| *h == host).map(|(_, p)| p.as_slice()).unwrap_or_default();
+    let mut looks = vec![];
+    for url in pages {
+        looks.push(look_at(url));
+        if looks.last().is_some_and(|l| l.is_ok()) {
+            break;
+        }
+    }
+    source_check::any(looks)
+}
+
+fn look_at(url: &str) -> Look {
+    let page = Client::fixed(HOSTS).read(url).map_err(|e| (State::Unreachable, format!("{url}: {e:#}")))?;
+    let r = parse(&page).map_err(|e| (State::Changed, format!("{url}: {e:#}")))?;
+    let count = |t: &Option<String>| t.as_deref().unwrap_or_default().lines().count();
+    let (title, ingredients, steps) = (r.title.clone().unwrap_or_default(), count(&r.ingredients), count(&r.steps));
+    if title.is_empty() || ingredients < 3 || steps < 2 || r.note.is_none_or(|n| n.is_empty()) {
+        return Err((State::Changed, format!("{url}: incomplete, {ingredients} ingredients, {steps} steps")));
+    }
+    Ok(())
 }
 
 /// The recipe in a page.
@@ -388,6 +422,7 @@ mod tests {
             assert!(address(t).is_err(), "{t}");
         }
         for (_, host) in SITES {
+            assert!(EXAMPLES.iter().any(|(h, _)| *h == host), "{host} has no pages to check");
             assert!(HOSTS.contains(&host) && HOSTS.contains(&format!("www.{host}").as_str()));
         }
     }
@@ -449,44 +484,22 @@ mod tests {
     }
 
     /// Every site still gives whole recipes: run daily by `.github/workflows/recipe-sites.yml`.
-    /// Two pages per site, so that one recipe taken down is no alarm; only both failing is.
-    /// Chefkoch refuses GitHub's servers (403): there it counts as not checked, so run this at
-    /// home for Chefkoch.
+    /// Chefkoch refuses GitHub's servers (403): there it counts as not checked; a household's
+    /// server checks it with `source_check`.
     /// `cargo test --release recipe_sites_live -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn recipe_sites_live() {
-        const PAGES: [(&str, [&str; 2]); 4] = [
-            ("chefkoch.de", ["https://www.chefkoch.de/rezepte/745721177147257/Lasagne.html", "https://www.chefkoch.de/rezepte/1208161226570428/Der-perfekte-Pfannkuchen-gelingt-einfach-immer.html"]),
-            ("emmikochteinfach.de", ["https://emmikochteinfach.de/chili-sin-carne-rezept-schnell-einfach/", "https://emmikochteinfach.de/gemuesecurry/"]),
-            ("einfachbacken.de", ["https://www.einfachbacken.de/rezepte/emmerbrot-das-urbrot-grundrezept", "https://www.einfachbacken.de/rezepte/maulwurfkuchen-mit-banane"]),
-            ("einfachkochen.de", ["https://www.einfachkochen.de/rezepte/jaegerpfanne-dein-neues-lieblingsrezept", "https://www.einfachkochen.de/rezepte/hirschgulasch-nach-omas-geheimrezept"]),
-        ];
-        assert!(SITES.iter().all(|(_, host)| PAGES.iter().any(|(site, _)| site == host)), "a site without pages to check");
-        let check = |url: &str| -> Result<()> {
-            let client = Client::fixed(HOSTS);
-            let page = client.read(url).or_else(|_| {
-                std::thread::sleep(std::time::Duration::from_secs(5));
-                client.read(url)
-            });
-            let r = parse(&page.map_err(|e| anyhow::anyhow!("not fetched: {e:#}"))?)?;
-            let count = |t: &Option<String>| t.as_deref().unwrap_or_default().lines().count();
-            let (title, ingredients, steps) = (r.title.clone().unwrap_or_default(), count(&r.ingredients), count(&r.steps));
-            println!("{url}: {title}, {ingredients} ingredients, {steps} steps, {}", r.note.as_deref().unwrap_or_default());
-            if title.is_empty() || ingredients < 3 || steps < 2 || r.note.is_none_or(|n| n.is_empty()) {
-                bail!("incomplete: title \"{title}\", {ingredients} ingredients, {steps} steps");
-            }
-            Ok(())
-        };
+        use crate::source_check::State;
         let mut broken = vec![];
-        for (site, urls) in PAGES {
-            let failed: Vec<String> = urls.iter().filter_map(|u| check(u).err().map(|e| format!("{u}: {e:#}"))).collect();
-            failed.iter().for_each(|f| println!("FAILED {f}"));
-            let refused = failed.iter().all(|f| f.contains("HTTP 403"));
-            if failed.len() == urls.len() && refused && site == "chefkoch.de" && std::env::var_os("GITHUB_ACTIONS").is_some() {
-                println!("::warning::{site} refuses GitHub's servers: not checked");
-            } else if failed.len() == urls.len() {
-                broken.push(site);
+        for (_, host) in SITES {
+            match look(host) {
+                Ok(()) => println!("ok {host}"),
+                Err((State::Unreachable, _)) if host == "chefkoch.de" && std::env::var_os("GITHUB_ACTIONS").is_some() => println!("::warning::{host} refuses GitHub's servers: not checked"),
+                Err((state, why)) => {
+                    why.lines().for_each(|l| println!("FAILED {state:?} {l}"));
+                    broken.push(host);
+                }
             }
         }
         assert!(broken.is_empty(), "no recipes any more from {}", broken.join(", "));

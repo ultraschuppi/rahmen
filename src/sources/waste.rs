@@ -95,6 +95,17 @@ pub fn towns(db: &Db, p: &Provider) -> Result<Vec<Item>> {
     }
 }
 
+/// Whether the address searches that are read from web pages still find their towns.
+pub fn look(db: &Db) -> Vec<(String, crate::source_check::Look)> {
+    use crate::source_check::State;
+    let of = |p: &Provider| match towns(db, p) {
+        Ok(t) if t.is_empty() => Err((State::Changed, format!("{}: no towns in the address search", p.id))),
+        Ok(_) => Ok(()),
+        Err(e) => Err((State::Unreachable, format!("{}: {e:#}", p.id))),
+    };
+    PROVIDERS.iter().filter(|p| matches!(p.kind, Kind::Athos { .. })).map(|p| (p.name.unwrap_or(p.id).to_string(), of(p))).collect()
+}
+
 /// The streets (collection areas) of a town, and a hint what they mean. Empty when the town
 /// needs no choice.
 pub fn streets(db: &Db, p: &Provider, town: &str) -> Result<(Vec<Item>, Option<String>)> {
