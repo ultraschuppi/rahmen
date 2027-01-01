@@ -13,8 +13,8 @@ next holiday. Everything stays at home; you set it up and run it from your phone
 | Device | Panel | Support |
 |---|---|---|
 | [Samsung EM32DX](docs/samsung-em32dx.md) | 32″ colour (E Ink Spectra 6), 2560×1440, mains | tested daily |
-| [Seeed reTerminal E1002](docs/reterminal-e1002.md) | 7.3″ colour (Spectra 6), 800×480, battery | tested |
-| [Seeed reTerminal E1001](docs/reterminal-e1001.md) | 7.5″ black and white, 800×480, battery | tested |
+| [Seeed reTerminal E1002](docs/reterminal-e1002.md) | 7.3″ colour (Spectra 6), 800×480, battery | tested daiy |
+| [Seeed reTerminal E1001](docs/reterminal-e1001.md) | 7.5″ black and white, 800×480, battery | tested daily |
 | Any display that loads a picture from a web address: ESPHome, a Raspberry Pi with a Pimoroni Inky Impression (7.3″ or 13.3″), photo frame firmware | 800×480 or 1600×1200, six colours or black and white | via [picture address](docs/picture-address.md) |
 | An old Kindle (jailbroken; Kindle 3, 4, Touch, Basic, Paperwhite 3/4, Voyage, Oasis 1, Basic 2022/2024) with a small script | 600×800 or 1072×1448, 16 greys | via [picture address](docs/kindle.md), untested |
 
