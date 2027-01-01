@@ -12,6 +12,7 @@
 //! changed in the settings.
 
 use std::future::Future;
+#[cfg(not(test))]
 use std::sync::atomic::{AtomicU8, Ordering};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -46,6 +47,7 @@ impl Lang {
 }
 
 /// 0 = not chosen yet (English until then), 1 = English, 2 = German.
+#[cfg(not(test))]
 static HOUSEHOLD: AtomicU8 = AtomicU8::new(0);
 
 tokio::task_local! {
@@ -59,15 +61,32 @@ pub fn set_household(code: &str) {
         Some(Lang::De) => 2,
         None => 0,
     };
+    #[cfg(not(test))]
     HOUSEHOLD.store(v, Ordering::Relaxed);
+    #[cfg(test)]
+    TEST_HOUSEHOLD.with(|h| h.set(v));
+}
+
+/// The stored household language: in tests per thread, so tests running side by side do not
+/// switch each other's pictures to the other language mid-comparison (#90).
+fn household_code() -> u8 {
+    #[cfg(not(test))]
+    return HOUSEHOLD.load(Ordering::Relaxed);
+    #[cfg(test)]
+    return TEST_HOUSEHOLD.with(|h| h.get());
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_HOUSEHOLD: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
 }
 
 pub fn household() -> Lang {
-    if HOUSEHOLD.load(Ordering::Relaxed) == 2 { Lang::De } else { Lang::En }
+    if household_code() == 2 { Lang::De } else { Lang::En }
 }
 
 pub fn household_chosen() -> bool {
-    HOUSEHOLD.load(Ordering::Relaxed) != 0
+    household_code() != 0
 }
 
 /// The language for a text now: the request's, else the household's.
