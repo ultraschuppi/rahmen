@@ -28,12 +28,16 @@ const HOSTS: &[&str] = &[
     "einfachkochen.de", "www.einfachkochen.de",
 ];
 
-/// The address in what somebody pasted or an app shared ("Look at this: https://…"), without
-/// what only tracks: query and fragment.
-pub fn address(text: &str) -> Result<String, String> {
+/// The first link in what somebody pasted or an app shared ("Look at this: https://…"), to
+/// whatever site.
+pub fn link(text: &str) -> Option<&str> {
     let start = |w: &str| ["https://", "http://", "www."].iter().any(|p| w.starts_with(p)) || HOSTS.iter().any(|h| w.starts_with(h));
-    let word = text.split_whitespace().map(|w| w.trim_matches(['<', '>', '"', '(', ')', ',', '„', '“'])).find(|w| start(&w.to_lowercase()));
-    let word = word.ok_or_else(|| tr!("There is no link in this.", "Darin steht kein Link."))?;
+    text.split_whitespace().map(|w| w.trim_matches(['<', '>', '"', '(', ')', ',', '„', '“'])).find(|w| start(&w.to_lowercase()))
+}
+
+/// The address of a recipe in such a text, without what only tracks: query and fragment.
+pub fn address(text: &str) -> Result<String, String> {
+    let word = link(text).ok_or_else(|| tr!("There is no link in this.", "Darin steht kein Link."))?;
     let rest = word.split_once("://").map_or(word, |(_, r)| r);
     let rest = rest.split(['?', '#']).next().unwrap_or_default();
     let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
@@ -363,6 +367,11 @@ mod tests {
             assert_eq!(address(t).as_deref(), Ok(ok), "{t}");
         }
         assert!(address("einfachbacken.de/rezepte/kuchen").is_ok());
+        // another site is no recipe address, but still a link the recipes page can show
+        let other = "Suppe https://www.example.org/suppe?x=1";
+        assert!(address(other).is_err());
+        assert_eq!(link(other), Some("https://www.example.org/suppe?x=1"));
+        assert_eq!(link("nur Text"), None);
         for t in ["Lasagne", "https://www.chefkoch.de/", "https://example.com/rezepte/1", "https://chefkoch.de.example.com/r/1", "https://chefkoch.de@example.com/r", "https://192.168.1.1/r", "ftp://www.chefkoch.de/r"] {
             assert!(address(t).is_err(), "{t}");
         }
