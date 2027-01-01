@@ -136,9 +136,16 @@ jobs:
           fw=$(ls rahmen-firmware-*.bin 2>/dev/null || true)
           [ -z "$fw" ] || sha256sum $fw > SHA256SUMS-firmware
           notes=$(git -C .. tag -l --format='%(contents)' "$GITHUB_REF_NAME")
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "rahmen ${GITHUB_REF_NAME#v}" \
-            --notes "${notes:-See the commits.}" rahmen-linux-* SHA256SUMS install.sh $desk $([ -z "$desk" ] || echo SHA256SUMS-desktop) \
-            $fw $([ -z "$fw" ] || echo SHA256SUMS-firmware)
+          files="$(ls rahmen-linux-*) SHA256SUMS install.sh $desk $([ -z "$desk" ] || echo SHA256SUMS-desktop) $fw $([ -z "$fw" ] || echo SHA256SUMS-firmware)"
+          repo="--repo $GITHUB_REPOSITORY"
+          # a tag made on GitHub's release page comes with an empty release (best ticked as a
+          # pre-release, so no server takes it for an update yet): fill that one
+          if gh release view "$GITHUB_REF_NAME" $repo > /dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" $repo --clobber $files
+            gh release edit "$GITHUB_REF_NAME" $repo --title "rahmen ${GITHUB_REF_NAME#v}" --notes "${notes:-See the commits.}" --prerelease=false --latest
+          else
+            gh release create "$GITHUB_REF_NAME" $repo --title "rahmen ${GITHUB_REF_NAME#v}" --notes "${notes:-See the commits.}" $files
+          fi
 
   # The web installer (firmware/installer/) with the full images of this release, as the
   # repository's GitHub Pages site. Needs Pages switched on with "GitHub Actions" as source.
