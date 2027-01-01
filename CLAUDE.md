@@ -146,6 +146,12 @@ sites, a fixed list of hosts through `registry::Client`, read from the schema.or
 one page the household names. No search, no crawling, never the page's layout. `/share` hands a
 shared link to `#/rezepte?link=…`, where a tap fetches it.
 
+Which recipe is cooked when: table `recipe_plan`, one a day. The column tile `rahmen.recipe`
+(`info::RECIPE`, only when the household lists it) shows it: in the morning the ingredients,
+later the whole recipe where all of it fits (smaller type, in place of unkept tiles below), else
+the ingredients. `DayData::dish` is filled only when the tile is listed.
+Export and import: the web app's JSON file ↔ op `recipes_add`, in requests of up to 60 KB.
+
 `src/source_check.rs` (off by default, Settings › Version and updates): weekly look at fixed
 example pages of everything read from web pages (`recipe_import::look`, `ski::look`,
 `waste::look`); a changed page, or one gone for days, gets a log entry and a filled-in issue a

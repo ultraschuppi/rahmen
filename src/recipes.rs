@@ -38,6 +38,10 @@ CREATE TABLE IF NOT EXISTS recipes (
     source      TEXT NOT NULL DEFAULT '',
     updated     INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS recipe_plan (
+    date   TEXT PRIMARY KEY,
+    recipe INTEGER NOT NULL
+);
 "#;
 
 const KV_SHOWING: &str = "recipe.showing";
@@ -154,7 +158,78 @@ pub fn save(db: &Db, id: Option<i64>, input: Input) -> Result<Recipe, String> {
 }
 
 pub fn delete(db: &Db, id: i64) -> bool {
-    db.conn().execute("DELETE FROM recipes WHERE id=?", [id]).is_ok_and(|n| n > 0)
+    let c = db.conn();
+    let _ = c.execute("DELETE FROM recipe_plan WHERE recipe=?", [id]);
+    c.execute("DELETE FROM recipes WHERE id=?", [id]).is_ok_and(|n| n > 0)
+}
+
+/// What a list of recipes did (`add`).
+#[derive(Debug, Default, PartialEq, Serialize)]
+pub struct Added {
+    pub added: usize,
+    /// There already: the same source, or the same text.
+    pub skipped: usize,
+    /// Which could not be used, and why.
+    pub errors: Vec<String>,
+}
+
+/// Adds many at once: from our own export, or schema.org recipes as other recipe keepers
+/// export them. What is there already stays as it is.
+pub fn add(db: &Db, items: &[serde_json::Value]) -> Added {
+    let mut out = Added::default();
+    let mut have = list(db);
+    for (i, v) in items.iter().enumerate() {
+        let input = crate::recipe_import::from_json(v);
+        let name = input.as_ref().ok().and_then(|n| n.title.clone()).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| format!("{}", i + 1));
+        let there = |n: &Input| {
+            let same = |a: &Option<String>, b: &str, f: fn(&str) -> String| f(a.as_deref().unwrap_or_default()) == b;
+            have.iter().any(|r| (!r.source.is_empty() && n.source.as_deref() == Some(r.source.as_str())) || (same(&n.title, &r.title, line) && same(&n.ingredients, &r.ingredients, lines) && same(&n.steps, &r.steps, lines)))
+        };
+        match input {
+            Ok(n) if there(&n) => out.skipped += 1,
+            Ok(n) => match save(db, None, n) {
+                Ok(r) => {
+                    have.push(r);
+                    out.added += 1;
+                }
+                Err(e) => out.errors.push(format!("{name}: {e}")),
+            },
+            Err(e) => out.errors.push(format!("{name}: {e}")),
+        }
+    }
+    out
+}
+
+// -- planning --------------------------------------------------------------------------
+
+/// What is cooked on which day.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Planned {
+    pub date: String,
+    pub recipe: i64,
+    pub title: String,
+}
+
+/// Plans a recipe for a day, in place of the one before; none frees the day.
+pub fn plan_day(db: &Db, date: chrono::NaiveDate, recipe: Option<i64>) -> Result<()> {
+    let c = db.conn();
+    match recipe {
+        Some(id) => c.execute("INSERT INTO recipe_plan(date, recipe) VALUES(?,?) ON CONFLICT(date) DO UPDATE SET recipe=excluded.recipe", params![date.to_string(), id])?,
+        None => c.execute("DELETE FROM recipe_plan WHERE date=?", [date.to_string()])?,
+    };
+    Ok(())
+}
+
+/// The plan from a day on, soonest first.
+pub fn planned(db: &Db, from: chrono::NaiveDate) -> Vec<Planned> {
+    let c = db.conn();
+    let Ok(mut st) = c.prepare("SELECT p.date, p.recipe, r.title FROM recipe_plan p JOIN recipes r ON r.id=p.recipe WHERE p.date>=? ORDER BY p.date") else { return vec![] };
+    st.query_map([from.to_string()], |r| Ok(Planned { date: r.get(0)?, recipe: r.get(1)?, title: r.get(2)? })).map(|it| it.flatten().collect()).unwrap_or_default()
+}
+
+/// What is cooked on a day.
+pub fn of_day(db: &Db, date: chrono::NaiveDate) -> Option<Recipe> {
+    db.conn().query_row("SELECT r.* FROM recipe_plan p JOIN recipes r ON r.id=p.recipe WHERE p.date=?", [date.to_string()], from_row).optional().ok().flatten()
 }
 
 // -- showing ---------------------------------------------------------------------------
@@ -562,6 +637,94 @@ impl Head {
     }
 }
 
+/// The day's recipe as a tile of the large frame's column, laid out for a width.
+pub struct Short {
+    size: f32,
+    title: Vec<String>,
+    note: Vec<String>,
+    /// Ingredients in one column or two, whichever is lower.
+    across: usize,
+    left: Vec<Item>,
+    left_pages: Vec<Vec<Piece>>,
+    left_h: f32,
+    step: f32,
+    steps: Vec<Item>,
+    /// The line that says where the steps are when they found no room.
+    hint: Vec<String>,
+    pub height: f32,
+}
+
+const SHORT_LABEL: f32 = 24.0;
+const SHORT_TITLE: f32 = 34.0;
+
+/// `steps`: the whole recipe; `cut`: it should be, but there is no room for the steps.
+pub fn short_form(pen: &Pen, r: &Recipe, w: f32, size: f32, steps: bool, cut: bool) -> Short {
+    let g = gap(size, false);
+    let title = wrap(pen, true, SHORT_TITLE, &r.title, w);
+    let note = wrap(pen, false, SHORT_LABEL, &r.note, w);
+    let one = items(pen, &r.ingredients, false, size, w);
+    let half = (w - size) / 2.0;
+    let two = items(pen, &r.ingredients, false, size, half);
+    let one_h = height(&one, size, g);
+    let mut two_h = (height(&two, size, g) / 2.0).ceil();
+    while two_h < one_h && paginate(&two, size, g, two_h).len() > 2 {
+        two_h += line_h(size) / 2.0;
+    }
+    let (across, left, left_h) = if two.len() > 3 && two_h < one_h { (2, two, two_h) } else { (1, one, one_h) };
+    let left_pages = paginate(&left, size, g, left_h + 1.0);
+    let steps = if steps { items(pen, &r.steps, true, size, w) } else { vec![] };
+    let hint = if cut && !r.steps.is_empty() { wrap(pen, false, SHORT_LABEL, &trh!("The steps: Now › Recipes › Show", "Die Schritte: Jetzt › Rezepte › Zeigen"), w) } else { vec![] };
+    let mut h = SHORT_LABEL * 1.3 + title.len() as f32 * line_h(SHORT_TITLE) + note.len() as f32 * line_h(SHORT_LABEL);
+    if !left.is_empty() {
+        h += size * 0.6 + left_h;
+    }
+    if !steps.is_empty() {
+        h += size * 1.2 + height(&steps, size, gap(size, true));
+    }
+    if !hint.is_empty() {
+        h += size * 0.6 + hint.len() as f32 * line_h(SHORT_LABEL);
+    }
+    Short { size, title, note, across, left, left_pages, left_h, step: half + size, steps, hint, height: h.ceil() }
+}
+
+impl Short {
+    pub fn draw(&self, pen: &mut Pen, lk: &Look, x: f32, y: f32, w: f32) {
+        let size = self.size;
+        let mut y = y;
+        let mut put = |pen: &mut Pen, bold: bool, s: f32, ink, text: &str| {
+            pen.text(bold, s, x, y + s * 0.95, ink, text);
+            y += line_h(s);
+        };
+        put(pen, false, SHORT_LABEL, lk.accent, &trh!("Cooking today", "Heute gibt’s"));
+        for l in &self.title {
+            put(pen, true, SHORT_TITLE, lk.black, l);
+        }
+        for l in &self.note {
+            put(pen, false, SHORT_LABEL, lk.black, l);
+        }
+        if !self.left.is_empty() {
+            y += size * 0.6;
+            for (k, p) in self.left_pages.iter().take(self.across).enumerate() {
+                draw_column(pen, lk, &self.left, p, size, gap(size, false), x + k as f32 * self.step, y);
+            }
+            y += self.left_h;
+        }
+        if !self.steps.is_empty() {
+            pen.rect(x as i32, (y + size * 0.55) as i32, w as i32, 2, lk.black);
+            y += size * 1.2;
+            let all: Vec<Piece> = self.steps.iter().enumerate().map(|(i, it)| (i, 0, it.lines.len())).collect();
+            draw_column(pen, lk, &self.steps, &all, size, gap(size, true), x, y);
+        }
+        if !self.hint.is_empty() {
+            y += size * 0.6;
+            for l in &self.hint {
+                pen.text(false, SHORT_LABEL, x, y + SHORT_LABEL * 0.95, lk.black, l);
+                y += line_h(SHORT_LABEL);
+            }
+        }
+    }
+}
+
 /// One page of a recipe, and how many it has. `turns`: the display's button turns pages, so
 /// the type stays readable; without it everything goes on one page as long as that is possible.
 pub fn draw(w: u32, h: u32, lk: &Look, r: &Recipe, page: usize, turns: bool) -> (RgbImage, usize) {
@@ -690,6 +853,53 @@ mod tests {
     fn many_ingredients_still_fit_the_large_frame() {
         let r = Recipe { ingredients: (1..37).map(|i| format!("{i}00 g Zutat Nummer {i}")).collect::<Vec<_>>().join("\n"), ..long() };
         assert_eq!(draw(2560, 1440, &E1002.inks.look(), &r, 0, false).1, 1);
+    }
+
+    fn db() -> Db {
+        let dir = std::env::temp_dir().join(format!("rahmen-recipes-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Db::open(&dir.join("rahmen.db")).unwrap()
+    }
+
+    /// An export comes back whole, and a second time adds nothing.
+    #[test]
+    fn an_export_comes_back() {
+        let a = db();
+        save(&a, None, Input { title: Some("Tee".into()), steps: Some("Ziehen lassen.".into()), source: Some("https://www.chefkoch.de/rezepte/1/Tee.html".into()), ..Default::default() }).unwrap();
+        save(&a, None, Input { title: Some("Brot".into()), ingredients: Some("Mehl\nWasser".into()), ..Default::default() }).unwrap();
+        let out: Vec<serde_json::Value> = list(&a).iter().map(|r| serde_json::to_value(r).unwrap()).collect();
+        let b = db();
+        assert_eq!(add(&b, &out), Added { added: 2, skipped: 0, errors: vec![] });
+        let texts = |d: &Db| list(d).into_iter().map(|r| (r.title, r.note, r.ingredients, r.steps, r.source)).collect::<Vec<_>>();
+        assert_eq!(texts(&a), texts(&b));
+        assert_eq!(add(&b, &out).skipped, 2);
+        // another program's recipe; something else; a source that is no recipe page is left out
+        let other = [
+            serde_json::json!({ "@type": "Recipe", "name": "Suppe", "recipeIngredient": ["1 Zwiebel"], "recipeInstructions": "Kochen." }),
+            serde_json::json!({ "title": "Leer" }),
+            serde_json::json!("x"),
+            serde_json::json!({ "title": "Link", "steps": "a", "source": "javascript:alert(1)" }),
+        ];
+        let r = add(&b, &other);
+        assert_eq!((r.added, r.errors.len()), (2, 2), "{r:?}");
+        assert!(list(&b).iter().any(|r| r.title == "Link" && r.source.is_empty()));
+    }
+
+    #[test]
+    fn a_day_has_one_dish() {
+        let d = db();
+        let day = |s: &str| s.parse::<chrono::NaiveDate>().unwrap();
+        let a = save(&d, None, Input { title: Some("A".into()), steps: Some("a".into()), ..Default::default() }).unwrap();
+        let b = save(&d, None, Input { title: Some("B".into()), steps: Some("b".into()), ..Default::default() }).unwrap();
+        plan_day(&d, day("2027-01-02"), Some(a.id)).unwrap();
+        plan_day(&d, day("2027-01-02"), Some(b.id)).unwrap();
+        plan_day(&d, day("2027-01-03"), Some(a.id)).unwrap();
+        assert_eq!(of_day(&d, day("2027-01-02")).unwrap().title, "B");
+        assert_eq!(planned(&d, day("2027-01-03")).len(), 1);
+        plan_day(&d, day("2027-01-02"), None).unwrap();
+        assert!(of_day(&d, day("2027-01-02")).is_none());
+        delete(&d, a.id);
+        assert!(planned(&d, day("2027-01-01")).is_empty());
     }
 
     /// Every line of a long recipe is on exactly one page.

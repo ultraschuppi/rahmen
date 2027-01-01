@@ -37,6 +37,25 @@ it and installing it again from Chrome's menu does it at once.
 On an iPhone, copy the link and paste it under **Now › Recipes**; the
 [Shortcut](iphone-shortcut.md) sends pictures only.
 
+## Planning what to cook
+
+Under **Now › Recipes** the 📅 beside a recipe plans it for a day. Add the tile **Recipe of the
+day** to the [column](information.md#what-the-column-shows), and the large frame shows it on
+that day: in the morning the dish with its ingredients, for the shopping; at midday and in the
+evening the whole recipe with its steps.
+
+The column is narrow, so the recipe is set smaller to fit, and takes the place of tiles below it
+that are not kept. One that is too long even then shows its ingredients only; for the steps, put
+it on the whole display with “Show”. Small panels can show the dish and its ingredients as a tile
+of their own pages (`rahmen.recipe`).
+
+## Many at once: export and import
+
+Paste several links, one per line, and **Fetch recipe** gets them all. At the bottom of the page
+**Export all** saves every recipe into one JSON file, as a backup or for somebody else's rahmen,
+and **Import a file** reads it back. What is there already is skipped. The plan is not part of
+the file. Files of other recipe apps work too, when they hold schema.org recipes as JSON.
+
 ## Good to know
 
 Every recipe stays in the list for the next time, and you can change it there (halve the amounts,
@@ -53,5 +72,5 @@ with a [picture address](picture-address.md) do not turn pages: they use smaller
 and say so if even that is not enough.
 
 Scripts and assistants with a token of scope `all` can fetch or write recipes and put one on a display:
-`recipes_list`, `recipes_import`, `recipes_set`, `recipes_show`, `recipes_hide`, `recipes_preview`
+`recipes_list`, `recipes_import`, `recipes_add` (many at once), `recipes_plan`, `recipes_set`, `recipes_show`, `recipes_hide`, `recipes_preview`
 ([how](tiles-and-scripts.md)). Deleting one is for people only.

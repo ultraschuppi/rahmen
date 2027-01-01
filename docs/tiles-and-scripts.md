@@ -78,7 +78,7 @@ The operations: `tiles_kinds`, `tiles_list`, `tiles_get`, `tiles_set`, `tiles_de
 `panels_preview`. The two previews answer with a picture, so an assistant can look at what it
 made. With scope `all` there are also `frame_now`, `programme_get`, `programme_set`,
 `pictures_list`, `pictures_update`, `pictures_delete`, `pictures_restore`, `pictures_show_next`,
-`recipes_list`, `recipes_import`, `recipes_set`, `recipes_show`, `recipes_hide`, `recipes_preview`
+`recipes_list`, `recipes_import`, `recipes_add`, `recipes_plan`, `recipes_set`, `recipes_show`, `recipes_hide`, `recipes_preview`
 ([Recipes](recipes.md)), `log_get`, `settings_get` and `settings_set`. Settings come without calendars' links and school
 logins, and `settings_set` takes only what changes:
 

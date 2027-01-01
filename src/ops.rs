@@ -285,11 +285,11 @@ pub const ALL: &[Op] = &[
     },
     Op {
         name: "recipes_list",
-        about: "The household's recipes with id, title, note, ingredients and steps, and the one that is on a display now (showing: recipe, panel (null = every display), since, until).",
+        about: "The household's recipes with id, title, note, ingredients and steps, the one that is on a display now (showing: recipe, panel (null = every display), since, until), and what is planned from today on (plan: date, recipe, title).",
         needs: Needs::All,
         reads: true,
         args: schema!("", "[]"),
-        run: |st, _, _| Ok(Out::Json(json!({ "recipes": recipes::list(&st.db), "showing": recipes::showing(&st.db, now()).map(|(s, _)| s) }))),
+        run: |st, _, _| Ok(Out::Json(json!({ "recipes": recipes::list(&st.db), "showing": recipes::showing(&st.db, now()).map(|(s, _)| s), "plan": recipes::planned(&st.db, today(st)) }))),
     },
     Op {
         name: "recipes_set",
@@ -309,6 +309,22 @@ pub const ALL: &[Op] = &[
         reads: false,
         args: schema!(r#""url": {"type": "string", "description": "the link, or a shared text with the link in it"}"#, r#"["url"]"#),
         run: |st, _, v| crate::recipe_import::import(&st.db, text(v, "url")?).map(|r| Out::Json(json!(r))).map_err(bad),
+    },
+    Op {
+        name: "recipes_add",
+        about: "Adds many recipes at once, up to 200 a call: objects as recipes_list gives them (title, note, ingredients, steps, source), or schema.org recipes as other programs export them. What is there already is skipped. Answers added, skipped and errors.",
+        needs: Needs::All,
+        reads: false,
+        args: schema!(r#""recipes": {"type": "array", "items": {"type": "object"}}"#, r#"["recipes"]"#),
+        run: recipes_add,
+    },
+    Op {
+        name: "recipes_plan",
+        about: "Plans a recipe for a day (one a day; a new one replaces it); without id the day is free again. The tile rahmen.recipe shows the day's dish: in the morning picture with its ingredients, later the whole recipe where it fits.",
+        needs: Needs::All,
+        reads: false,
+        args: schema!(r#""date": {"type": "string", "description": "YYYY-MM-DD"}, "id": {"type": ["integer", "null"]}"#, r#"["date"]"#),
+        run: recipes_plan,
     },
     Op {
         name: "recipes_delete",
@@ -774,6 +790,31 @@ fn recipes_set(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
     Ok(Out::Json(json!(r)))
 }
 
+/// Today where the household lives.
+fn today(st: &Shared) -> chrono::NaiveDate {
+    chrono::Utc::now().with_timezone(&Sched::new(&st.db).tz).date_naive()
+}
+
+fn recipes_add(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
+    let items = v.get("recipes").and_then(Value::as_array).filter(|a| a.len() <= 200).ok_or_else(|| bad("'recipes' is needed: a list of at most 200"))?;
+    let r = recipes::add(&st.db, items);
+    if r.added > 0 {
+        let n = r.added;
+        st.db.event("info", &trh!("{n} recipes imported", "{n} Rezepte importiert"), None);
+    }
+    Ok(Out::Json(json!(r)))
+}
+
+fn recipes_plan(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
+    let date = text(v, "date")?.parse::<chrono::NaiveDate>().map_err(|_| bad("'date' is needed as YYYY-MM-DD"))?;
+    let id = match v.get("id") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(recipe(st, v)?.id),
+    };
+    recipes::plan_day(&st.db, date, id).map_err(failed)?;
+    Ok(Out::Json(json!({ "plan": recipes::planned(&st.db, today(st)) })))
+}
+
 fn recipes_delete(st: &Shared, _: &Actor, v: &Map<String, Value>) -> Res {
     let r = recipe(st, v)?;
     if recipes::showing(&st.db, now()).is_some_and(|(s, _)| s.recipe == r.id) {
@@ -1089,8 +1130,15 @@ fn respond(r: Res) -> Response {
 }
 
 fn parse(body: &Bytes) -> Result<Value, OpErr> {
-    if body.len() > tokens::MAX_BODY {
-        return Err(OpErr { status: StatusCode::PAYLOAD_TOO_LARGE, msg: format!("at most {} bytes", tokens::MAX_BODY) });
+    parse_up_to(body, tokens::MAX_BODY)
+}
+
+/// A recipe alone may be longer than what the other operations take.
+const RECIPES_BODY: usize = 60 * 1024;
+
+fn parse_up_to(body: &Bytes, max: usize) -> Result<Value, OpErr> {
+    if body.len() > max {
+        return Err(OpErr { status: StatusCode::PAYLOAD_TOO_LARGE, msg: format!("at most {max} bytes") });
     }
     if body.iter().all(u8::is_ascii_whitespace) {
         return Ok(Value::Null);
@@ -1106,7 +1154,8 @@ pub async fn index(Extension(actor): Extension<Actor>) -> Response {
 
 /// `POST /api/op/<name>` with the arguments as JSON.
 pub async fn http(State(st): State<Shared>, Extension(actor): Extension<Actor>, Path(name): Path<String>, body: Bytes) -> Response {
-    match parse(&body) {
+    let max = if name.starts_with("recipes_") { RECIPES_BODY } else { tokens::MAX_BODY };
+    match parse_up_to(&body, max) {
         Ok(args) => respond(call(&st, &actor, &name, args).await),
         Err(e) => respond(Err(e)),
     }
@@ -1946,7 +1995,7 @@ mod through_the_router {
         // new since then, for people only
         const NEW: [&str; 3] = ["tokens_grant", "tokens_ungrant", "recipes_delete"];
         // and for people and tokens with everything
-        const NEW_ALL: [&str; 6] = ["recipes_import", "recipes_list", "recipes_set", "recipes_show", "recipes_hide", "recipes_preview"];
+        const NEW_ALL: [&str; 8] = ["recipes_add", "recipes_plan", "recipes_import", "recipes_list", "recipes_set", "recipes_show", "recipes_hide", "recipes_preview"];
         assert_eq!(ALL.len(), BEFORE.len() + NEW.len() + NEW_ALL.len(), "a new operation: add it to this table");
         let (st, dir) = state();
         for scope in [Scope::Upload, Scope::Values, Scope::Tiles, Scope::All] {

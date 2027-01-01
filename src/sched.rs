@@ -445,6 +445,8 @@ impl<'a> Sched<'a> {
         let afternoon = !slot.first_of_day;
         let mut d = sources::day_data(self.db, &self.s, date, afternoon, slot.evening).unwrap_or_else(|| info::placeholder(date, afternoon, forced).evening(slot.evening));
         d.column = sources::column(self.db, &self.s);
+        // only for the tile: without it a planned dish changes no picture
+        d.dish = d.column.iter().any(|c| c.key == info::RECIPE).then(|| recipes::of_day(self.db, date)).flatten().map(|r| recipes::Recipe { id: 0, updated: 0, source: String::new(), ..r });
         d.tz = self.tz;
         d.at = slot.ts;
         d.stale_from = d.column.iter().filter_map(|c| c.tile.as_ref()).filter(|t| t.stale(slot.ts)).map(|t| (t.key.clone(), t.updated)).collect();
