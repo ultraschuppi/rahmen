@@ -78,10 +78,8 @@ pub fn last(db: &Db) -> Last {
     db.get_kv(KV_LAST).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
-fn keep(db: &Db, l: &Last) {
-    if let Ok(t) = serde_json::to_string(l) {
-        let _ = db.set_kv(KV_LAST, &t);
-    }
+fn keep(db: &Db, l: &Last) -> bool {
+    serde_json::to_string(l).is_ok_and(|t| db.set_kv(KV_LAST, &t).is_ok())
 }
 
 /// Whether it is time again.
@@ -120,10 +118,16 @@ pub fn run(db: &Db) -> Option<Last> {
         Err(std::sync::TryLockError::WouldBlock) => return None,
     };
     let mut l = last(db);
-    // noted first: whatever goes wrong below, it is not tried again every minute
-    l.at = now();
-    keep(db, &l);
-    let t = l.at;
+    let t = now();
+    // a failure long ago says nothing about one now when nobody looked in between
+    if t - l.at > 2 * DAY {
+        l.found.iter_mut().filter(|f| !f.report).for_each(|f| f.since = t);
+    }
+    // noted first: whatever goes wrong below, the sites are not asked again every minute
+    l.at = t;
+    if !keep(db, &l) {
+        return Some(l);
+    }
     let found: Vec<Found> = scope_sync(Lang::En, || looks(db)).into_iter().map(|(name, look)| judge(&l.found, name, look, t)).collect();
     for f in &found {
         let name = &f.name;

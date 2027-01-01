@@ -97,8 +97,8 @@ instance with drawn pictures and a frame that does not exist.*
   Running the install script again works too.
 - **Notice early when a site changes:** rahmen reads some things from web pages (recipes, snow
   reports, the address search of a rubbish collection), and a redesign can break that. Switch on
-  **Check the sources now and then** under **Settings › Version and updates**: once a week the
-  server looks at a few fixed example pages. What can no longer be read appears there and in the
+  **Check the sources now and then** under **Settings › Version and updates**: once a week
+  (daily while something is wrong) the server looks at a few fixed example pages. What can no longer be read appears there and in the
   log, with a button that opens a filled-in GitHub issue for you to send. Nothing is reported by
   itself, and the report contains nothing of your household. Off unless you switch it on.
 - **Forgot the password:** `sudo rahmen set-password` on the Pi.
