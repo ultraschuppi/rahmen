@@ -7,8 +7,8 @@ steps on the other, in type as large as fits.
    servings, time, ingredients and steps are kept, nothing of the page around them, and you see
    how it will look. It works with [Chefkoch](https://www.chefkoch.de),
    [Emmi kocht einfach](https://emmikochteinfach.de), [Einfach Backen](https://www.einfachbacken.de)
-   and [Einfach Kochen](https://www.einfachkochen.de). On Android with the web app
-   [installed](from-outside.md) you can also share a recipe from the browser to rahmen.
+   and [Einfach Kochen](https://www.einfachkochen.de). On Android you can
+   [share the page from Chrome](#sharing-from-the-phone) instead of copying the link.
 2. **Tap “Show”** and choose for how long (three hours unless you say otherwise) and, with several
    displays, on which one.
 3. **Press the button on the display**, the green one on a reTerminal. The displays sleep and
@@ -20,6 +20,24 @@ steps on the other, in type as large as fits.
 A recipe of several pages turns them first, and the line at the bottom says what the next press
 does. Everywhere else tap **Take it off** in the web app. Without either, the display goes back by
 itself when the time is over.
+
+## Sharing from the phone
+
+On Android: open the recipe in Chrome, **⋮ › Share › rahmen**. rahmen opens with the link filled
+in; tap **Fetch recipe** and go on with “Show” as above. If the recipe was fetched before, you get
+the one in your list, with your changes.
+
+This needs the web app installed on the phone, and for that the address
+[from outside](from-outside.md#3-on-the-phone).
+
+**rahmen only shows up for pictures?** Then the app on the phone is from before 0.10.0, when it
+took pictures only. Chrome renews installed web apps by itself, but in its own time; uninstalling
+it and installing it again from Chrome's menu does it at once.
+
+On an iPhone, copy the link and paste it under **Now › Recipes**; the
+[Shortcut](iphone-shortcut.md) sends pictures only.
+
+## Good to know
 
 Every recipe stays in the list for the next time, and you can change it there (halve the amounts,
 drop a step). One from elsewhere you enter by hand: ingredients and steps one per line; the steps

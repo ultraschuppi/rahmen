@@ -567,7 +567,7 @@ routes.bilder = async (_arg, params) => {
     const n = Number(params.get('added')), x = Number(params.get('existing') || 0), e = Number(params.get('errors') || 0);
     const text = !n && x && !e
       ? t(`Already there: ${x === 1 ? 'this picture is' : 'these pictures are'} in the library already.`, `Schon da: ${x === 1 ? 'dieses Bild ist' : 'diese Bilder sind'} bereits in der Sammlung.`)
-      : !n && !x && !e ? t('Nothing arrived: the share contained no picture.', 'Nichts angekommen: im Teilen war kein Bild.')
+      : !n && !x && !e ? t('Nothing arrived: the share contained neither a picture nor a link.', 'Nichts angekommen: Es war weder ein Bild noch ein Link dabei.')
       : uploadSummary(n, x, e);
     shareNote = `<p class="${e || (!n && !x) ? 'warn' : 'hint'}">${text}</p>`;
     history.replaceState(null, '', '#/bilder');
@@ -1999,7 +1999,7 @@ const passkeyError = (e) => e.name === 'NotAllowedError' ? t('Cancelled.', 'Abge
 routes.anmelden = async (_, params) => {
   const a = await api('/api/auth');
   if (a.signed_in) return afterLogin();
-  const shared = params.get('geteilt') ? `<div class="warn">${t('The shared picture did not arrive because you were not signed in. Please share it again after signing in.', 'Das geteilte Bild ist nicht angekommen, weil du nicht angemeldet warst. Bitte nach dem Anmelden noch einmal teilen.')}</div>` : '';
+  const shared = params.get('geteilt') ? `<div class="warn">${t('What you shared did not arrive because you were not signed in. Please share it again after signing in.', 'Das Geteilte ist nicht angekommen, weil du nicht angemeldet warst. Bitte nach dem Anmelden noch einmal teilen.')}</div>` : '';
   const head = `<div class="login stack"><div style="text-align:center"><img src="/icon.svg" width="72" height="72" alt=""><h1>${t('Photo frame', 'Bilderrahmen')}</h1></div>${shared}`;
   const code = params.get('code') || '';
   if (a.lan && a.setup) {

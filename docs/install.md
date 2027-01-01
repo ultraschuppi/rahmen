@@ -21,7 +21,7 @@ this:
 | Frame, photos, information, schedule | yes | yes |
 | Signing in | household password | at home the password, from outside only passkeys |
 | The web app when you are away | no | yes |
-| Installing the web app on a phone, **Share → rahmen** on Android | no | yes |
+| Installing the web app on a phone, **Share → rahmen** on Android (pictures, recipes) | no | yes |
 | Setting up a small panel from the web app, also from an Android phone | no; use the [installer page](https://ultraschuppi.github.io/rahmen/) on a computer | yes |
 | Sharing pictures from an iPhone (Shortcut) | at home | at home and away |
 | Scripts and assistants with an access token | at home | from anywhere; assistants that sign in themselves (MCP with OAuth) usually need it |

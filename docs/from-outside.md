@@ -51,7 +51,8 @@ From then on that phone gets in from anywhere.
 - **Share → rahmen (Android):** after installing, **rahmen** appears in the share menu of Google
   Photos and the gallery. Shared pictures land in the library with the passkey's name, and the
   app says when a picture was there already. Android only offers web apps as share targets over
-  https, which is why this needs the address from outside.
+  https, which is why this needs the address from outside. Sharing a recipe's page from Chrome
+  works too: [Recipes](recipes.md#sharing-from-the-phone).
 - **iPhone:** Safari offers no share target for web apps, so an Apple Shortcut sends the picture
   instead. **Settings › Access › Share from iPhone** makes a key that can only add pictures and
   shows the address to post to. The steps: [Sharing pictures from an iPhone](iphone-shortcut.md).
