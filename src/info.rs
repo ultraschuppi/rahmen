@@ -1609,7 +1609,7 @@ fn homework_tile(pen: &mut Pen, ink: &Inks, c: &Col, p: Place) -> Option<Drawn> 
         let h: f32 = rows.iter().map(|(_, _, skip, l)| first + (skip + l.len()).saturating_sub(1) as f32 * more).sum();
         (rows, NO_TITLE_H + h.max(first) + 36.0)
     };
-    let room = p.bottom - p.y + c.dn.gap;
+    let room = p.bottom - p.y;
     let (size, first, more) = *SIZES.iter().find(|&&s| lay(pen, s).1 <= room).unwrap_or(&SIZES[3]);
     let (rows, h) = lay(pen, (size, first, more));
     let (ix, iy, _) = tile(pen, ink, p.x, p.y, p.w, h);
@@ -1621,7 +1621,7 @@ fn homework_tile(pen: &mut Pen, ink: &Inks, c: &Col, p: Place) -> Option<Drawn> 
     for (name, off, skip, lines) in rows {
         let base = ty + first - 10.0;
         let k = size / 28.0;
-        pen.ring((ix + 12.0 * k) as i32, (ty + 24.0 * first / 44.0) as i32, (13.0 * k).round() as i32, 3, ink.black, ink.white);
+        pen.ring((ix + 12.0 * k) as i32, (ty + (first - 10.0 - 10.0 * k)) as i32, (13.0 * k).round() as i32, (3.0 * k).round().max(2.0) as i32, ink.black, ink.white);
         pen.text(true, size, ix + ring, base, ink.black, name);
         for (i, line) in lines.iter().enumerate() {
             pen.text(false, size, ix + ring + off, base + (skip + i) as f32 * more, ink.black, line);
