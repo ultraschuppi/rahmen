@@ -51,7 +51,8 @@ rahmen runs on a Raspberry Pi (or a NAS, or any Linux box) in your home network 
 - shows webcams you add yourself, for example the view at your holiday destination;
 - lets a small panel show pages of its own: boards of tiles (a number, a list, a status, a
   text) that you, a script or an AI assistant fill. See [Pages and tiles](docs/pages.md);
-- puts a recipe on the display while you cook. See [Recipes](docs/recipes.md).
+- puts a recipe on the display while you cook, fetched from a link you paste or share from your
+  phone (Chefkoch and three more German sites). See [Recipes](docs/recipes.md).
 
 <img src="docs/img/now.png" width="250" alt="The web app on a phone: what is on the frame now"> <img src="docs/img/schedule.png" width="250" alt="The web app: the pictures of the next days"> <img src="docs/img/pictures.png" width="250" alt="The web app: the picture library">
 

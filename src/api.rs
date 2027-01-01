@@ -502,9 +502,11 @@ async fn receive(st: &Shared, mp: &mut Multipart, intake: Intake) -> Result<(Vec
 pub async fn share(State(st): State<Shared>, who: Option<axum::Extension<crate::auth::Who>>, mut mp: Multipart) -> Result<Redirect, ApiError> {
     let (added, existing, errors, texts) = receive(&st, &mut mp, Intake::person(who.map(|w| w.0 .0))).await?;
     // a recipe shared from the browser or the site's app: its link waits on the recipes page,
-    // where a tap fetches it
+    // where a tap fetches it. A link to any other site goes there too: the page says which
+    // sites work and offers to enter the recipe by hand.
     if added.is_empty() && existing.is_empty() && errors.is_empty() {
-        if let Ok(link) = crate::recipe_import::address(&texts.join(" ")) {
+        let text = texts.join(" ");
+        if let Some(link) = crate::recipe_import::address(&text).ok().or_else(|| crate::recipe_import::link(&text).map(str::to_string)) {
             let link: String = link.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~/:".contains(&b) { char::from(b).to_string() } else { format!("%{b:02X}") }).collect();
             return Ok(Redirect::to(&format!("/#/rezepte?link={link}")));
         }
