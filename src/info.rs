@@ -28,7 +28,7 @@ static REGULAR: &[u8] = include_bytes!("../fonts/FiraSans-Regular.ttf");
 static BOLD: &[u8] = include_bytes!("../fonts/FiraSans-Bold.ttf");
 
 /// Bump when the placeholder data or the drawing changes, so cached renders are redone.
-pub const VERSION: u32 = 22;
+pub const VERSION: u32 = 23;
 
 /// Where the information goes: on a landscape panel a 640 px column of tiles beside a 4:3
 /// photo; on a portrait panel the same tiles in a strip of two columns below the photo. The
@@ -1181,8 +1181,6 @@ struct Dense {
     note_lines: usize,
     /// Height of the lesson blocks, as a share of the full size.
     block: f32,
-    /// Homework lines; the rest is counted in the title.
-    homework: usize,
     /// The next hours under the weather.
     hours: bool,
     /// The holidays in the weather tile: 2 with weather and snow there, 1 the countdowns and
@@ -1191,10 +1189,10 @@ struct Dense {
 }
 
 const DENSE: [Dense; 4] = [
-    Dense { gap: 24.0, note_lines: 2, block: 1.0, homework: 99, hours: true, trip: 2 },
-    Dense { gap: 16.0, note_lines: 1, block: 1.0, homework: 3, hours: true, trip: 1 },
-    Dense { gap: 12.0, note_lines: 1, block: 0.82, homework: 2, hours: true, trip: 0 },
-    Dense { gap: 12.0, note_lines: 1, block: 0.82, homework: 1, hours: false, trip: 0 },
+    Dense { gap: 24.0, note_lines: 2, block: 1.0, hours: true, trip: 2 },
+    Dense { gap: 16.0, note_lines: 1, block: 1.0, hours: true, trip: 1 },
+    Dense { gap: 12.0, note_lines: 1, block: 0.82, hours: true, trip: 0 },
+    Dense { gap: 12.0, note_lines: 1, block: 0.82, hours: false, trip: 0 },
 ];
 
 fn timetable_tile(pen: &mut Pen, ink: &Inks, x: f32, y: f32, w: f32, title: Option<&str>, d: &DayData, dn: Dense) -> f32 {
@@ -1584,29 +1582,39 @@ fn day_timetable(pen: &mut Pen, ink: &Inks, c: &Col, p: Place) -> f32 {
     timetable_tile(pen, ink, x, y, w, title.as_deref(), src, dn)
 }
 
-/// The children's homework, in the afternoon and evening; tight, the first few and a line
-/// with how many more.
+/// The children's homework, in the afternoon and evening: always every entry, in full; a long
+/// one wraps onto further lines instead of being shortened. When room runs short, other things
+/// tighten or give way, never the homework.
 fn homework_tile(pen: &mut Pen, ink: &Inks, c: &Col, p: Place) -> Option<Drawn> {
     if c.morning {
         return None;
     }
+    const FIRST_H: f32 = 44.0;
+    const MORE_H: f32 = 34.0;
     let hw: Vec<(&str, &str)> = c.d.kids.iter().flat_map(|k| k.homework.iter().map(move |h| (k.name.as_str(), h.as_str()))).collect();
-    let more = hw.len().saturating_sub(c.dn.homework);
-    let hw: Vec<(&str, &str)> = hw.into_iter().take(c.dn.homework).collect();
-    let h = NO_TITLE_H + (hw.len().max(1) + (more > 0) as usize) as f32 * 44.0 + 36.0;
-    let (ix, iy, iw) = tile(pen, ink, p.x, p.y, p.w, h);
+    // the inner width of the tile, as `tile` will give it
+    let iw = p.w - 48.0;
+    let laid: Vec<(&str, f32, Vec<String>)> = hw
+        .iter()
+        .map(|&(name, text)| {
+            let nw = pen.width(true, 28.0, name) + 10.0;
+            (name, nw, pen.wrap(false, 28.0, text, iw - 36.0 - nw, usize::MAX))
+        })
+        .collect();
+    let rows: f32 = laid.iter().map(|(_, _, l)| FIRST_H + l.len().saturating_sub(1) as f32 * MORE_H).sum();
+    let h = NO_TITLE_H + rows.max(FIRST_H) + 36.0;
+    let (ix, iy, _) = tile(pen, ink, p.x, p.y, p.w, h);
     let mut ty = iy + NO_TITLE_H;
-    if hw.is_empty() {
+    if laid.is_empty() {
         pen.text(false, 28.0, ix, ty + 34.0, ink.black, &trh!("no homework", "keine"));
     }
-    for (name, text) in hw {
+    for (name, nw, lines) in laid {
         pen.ring((ix + 12.0) as i32, (ty + 24.0) as i32, 13, 3, ink.black, ink.white);
-        let nw = pen.text(true, 28.0, ix + 36.0, ty + 34.0, ink.black, name) + 10.0;
-        pen.text_fit(false, 28.0, ix + 36.0 + nw, ty + 34.0, iw - 36.0 - nw, ink.black, text);
-        ty += 44.0;
-    }
-    if more > 0 {
-        pen.text(false, 26.0, ix + 36.0, ty + 34.0, ink.black, &trh!("+ {more} more", "+ {more} weitere"));
+        pen.text(true, 28.0, ix + 36.0, ty + 34.0, ink.black, name);
+        for (i, line) in lines.iter().enumerate() {
+            pen.text(false, 28.0, ix + 36.0 + nw, ty + 34.0 + i as f32 * MORE_H, ink.black, line);
+        }
+        ty += FIRST_H + lines.len().saturating_sub(1) as f32 * MORE_H;
     }
     Some(Drawn::ending(p.y + h, p, c))
 }
@@ -1869,6 +1877,27 @@ mod column {
         let above = [("a", false), ("b", false), ("c", false), ("d", false)];
         let m = (0..4).position(|m| kept == with(&[&above[..m], &[("e", true)]].concat())).expect("e stays, some above go");
         assert_eq!(m + 1, k, "as many as before");
+    }
+
+    /// Homework is always shown in full: every entry, also the last of many in a crowded
+    /// afternoon, and the end of a long one (it wraps, nothing is cut or counted away).
+    #[test]
+    fn homework_is_shown_in_full() {
+        crate::i18n::set_household("en");
+        let date = NaiveDate::from_ymd_opt(2027, 1, 12).unwrap();
+        let mut d = placeholder(date, true, true);
+        for i in 0..9 {
+            d.events.push(Event { time: format!("{}:00", 8 + i), text: format!("Appointment {i}") });
+        }
+        let long = "Maths workbook page 42 numbers 3 to 6 and the extra sheet with the fractions, checked by a parent";
+        d.kids[0].homework = (0..6).map(|i| format!("Task {i}")).chain([long.to_string()]).collect();
+        let before = picture(&d);
+        let mut last = d.clone();
+        *last.kids[0].homework.last_mut().unwrap() = long.replace("a parent", "a teacher");
+        assert_ne!(before, picture(&last), "the end of the last, long entry is drawn");
+        let mut fifth = d.clone();
+        fifth.kids[0].homework[5] = "Task five".into();
+        assert_ne!(before, picture(&fifth), "an entry far down is drawn");
     }
 
     /// The calendar keeps a heading and a line, also under kept tiles that want all the room.
