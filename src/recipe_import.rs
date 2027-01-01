@@ -427,6 +427,45 @@ mod tests {
         }
     }
 
+    /// Every site still gives whole recipes: run daily by `.github/workflows/recipe-sites.yml`.
+    /// Two pages per site, so that one recipe taken down is no alarm; only both failing is.
+    /// `cargo test --release recipe_sites_live -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn recipe_sites_live() {
+        const PAGES: [(&str, [&str; 2]); 4] = [
+            ("chefkoch.de", ["https://www.chefkoch.de/rezepte/745721177147257/Lasagne.html", "https://www.chefkoch.de/rezepte/1208161226570428/Der-perfekte-Pfannkuchen-gelingt-einfach-immer.html"]),
+            ("emmikochteinfach.de", ["https://emmikochteinfach.de/chili-sin-carne-rezept-schnell-einfach/", "https://emmikochteinfach.de/gemuesecurry/"]),
+            ("einfachbacken.de", ["https://www.einfachbacken.de/rezepte/emmerbrot-das-urbrot-grundrezept", "https://www.einfachbacken.de/rezepte/maulwurfkuchen-mit-banane"]),
+            ("einfachkochen.de", ["https://www.einfachkochen.de/rezepte/jaegerpfanne-dein-neues-lieblingsrezept", "https://www.einfachkochen.de/rezepte/hirschgulasch-nach-omas-geheimrezept"]),
+        ];
+        assert!(SITES.iter().all(|(_, host)| PAGES.iter().any(|(site, _)| site == host)), "a site without pages to check");
+        let check = |url: &str| -> Result<()> {
+            let client = Client::fixed(HOSTS);
+            let page = client.read(url).or_else(|_| {
+                std::thread::sleep(std::time::Duration::from_secs(5));
+                client.read(url)
+            });
+            let r = parse(&page.map_err(|e| anyhow::anyhow!("not fetched: {e:#}"))?)?;
+            let count = |t: &Option<String>| t.as_deref().unwrap_or_default().lines().count();
+            let (title, ingredients, steps) = (r.title.clone().unwrap_or_default(), count(&r.ingredients), count(&r.steps));
+            println!("{url}: {title}, {ingredients} ingredients, {steps} steps, {}", r.note.as_deref().unwrap_or_default());
+            if title.is_empty() || ingredients < 3 || steps < 2 || r.note.is_none_or(|n| n.is_empty()) {
+                bail!("incomplete: title \"{title}\", {ingredients} ingredients, {steps} steps");
+            }
+            Ok(())
+        };
+        let mut broken = vec![];
+        for (site, urls) in PAGES {
+            let failed: Vec<String> = urls.iter().filter_map(|u| check(u).err().map(|e| format!("{u}: {e:#}"))).collect();
+            failed.iter().for_each(|f| println!("FAILED {f}"));
+            if failed.len() == urls.len() {
+                broken.push(site);
+            }
+        }
+        assert!(broken.is_empty(), "no recipes any more from {}", broken.join(", "));
+    }
+
     /// Real pages, by address or saved: `RAHMEN_RECIPE=https://… cargo test --release recipe_live -- --ignored --nocapture`
     #[test]
     #[ignore]

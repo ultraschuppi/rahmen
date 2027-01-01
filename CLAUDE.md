@@ -144,7 +144,9 @@ the type instead. Slots are not marked as served meanwhile.
 Recipes come from a link (`src/recipe_import.rs`, op `recipes_import`): Chefkoch and three more
 sites, a fixed list of hosts through `registry::Client`, read from the schema.org JSON-LD of the
 one page the household names. No search, no crawling, never the page's layout. `/share` hands a
-shared link to `#/rezepte?link=…`, where a tap fetches it.
+shared link to `#/rezepte?link=…`, where a tap fetches it. `recipe_sites_live` reads two real pages
+per site daily (`.github/workflows/recipe-sites.yml`) and opens an issue when a site breaks; a new
+site needs its pages there.
 
 ## Tiles, tokens, operations
 
