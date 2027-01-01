@@ -30,6 +30,7 @@ mod recipes;
 mod render;
 mod sched;
 mod settings;
+mod source_check;
 mod sources;
 mod samsung;
 mod tailscale;
@@ -197,6 +198,8 @@ pub fn app(state: Shared) -> Router {
         .route("/api/log", get(api::log))
         .route("/api/update", get(api::update_check).post(api::update_apply))
         .route("/api/update/auto", post(api::update_auto))
+        .route("/api/source-check", get(api::source_check).post(api::source_check_switch))
+        .route("/api/source-check/run", post(api::source_check_run))
         .route("/api/battery", get(api::battery_history))
         .route("/photos/{id}/thumb", get(api::thumb))
         .route("/photos/{id}/image", get(api::photo_image))
@@ -342,6 +345,7 @@ fn worker(st: Shared) {
                     firmware::keep_current(&st2, kinds);
                     sc.prune_renders(&st2.paths);
                 }
+                source_check::tick(&st2);
                 if update::nightly(&st2.db, &st2.paths.data, sc.tz) {
                     // systemd starts the new program
                     std::process::exit(0);

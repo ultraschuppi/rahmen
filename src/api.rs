@@ -1645,6 +1645,28 @@ pub async fn update_auto(State(st): State<Shared>, Json(r): Json<AutoReq>) -> R 
     Ok(Json(json!({ "auto": r.on })).into_response())
 }
 
+fn source_check_json(db: &crate::db::Db) -> Response {
+    use crate::source_check as check;
+    Json(json!({ "on": check::is_on(db), "last": check::last(db), "version": crate::update::CURRENT, "repo": crate::update::REPO })).into_response()
+}
+
+/// Whether the sources are checked now and then, and what the last look gave.
+pub async fn source_check(State(st): State<Shared>) -> R {
+    Ok(source_check_json(&st.db))
+}
+
+pub async fn source_check_switch(State(st): State<Shared>, Json(r): Json<AutoReq>) -> R {
+    crate::source_check::switch(&st.db, r.on)?;
+    Ok(source_check_json(&st.db))
+}
+
+/// Looks at every source now.
+pub async fn source_check_run(State(st): State<Shared>) -> R {
+    let st2 = st.clone();
+    blocking(move || crate::source_check::run(&st2.db)).await?.ok_or_else(|| bad(&tr!("The check is running already.", "Die Prüfung läuft schon.")))?;
+    Ok(source_check_json(&st.db))
+}
+
 #[derive(serde::Deserialize)]
 pub struct UpdateReq {
     version: String,

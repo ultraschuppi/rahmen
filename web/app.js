@@ -1276,7 +1276,9 @@ routes.app = async () => {
 routes.version = async () => {
   view.innerHTML = `<div class="spread"><a href="#/einstellungen" class="btn">${t('‹ Settings', '‹ Einstellungen')}</a></div><h1>${t('Version and updates', 'Version und Updates')}</h1>
     <section class="card" id="upd"><p class="muted">${t('Asking GitHub for the latest version …', 'Frage GitHub nach der neuesten Version …')}</p></section>
-    <section class="card" id="auto"></section>`;
+    <section class="card" id="auto"></section>
+    <section class="card stack" id="srccheck"></section>`;
+  api('/api/source-check').then(sourceCheck, fail);
   const u = await api('/api/update');
   const box = $('#upd');
   const notes = u.latest && u.latest.notes ? `<details><summary>${t(`What’s new in ${esc(u.latest.version)}`, `Was ist neu in ${esc(u.latest.version)}`)}</summary><p class="small" style="white-space:pre-wrap">${esc(u.latest.notes)}</p></details>` : '';
@@ -1311,6 +1313,34 @@ routes.version = async () => {
     } catch (err) { fail(err); go.disabled = false; go.textContent = t('Update now', 'Jetzt aktualisieren'); }
   };
 };
+
+/** The source check (source_check.rs): switch, what the last look gave, a report to send. */
+function sourceCheck(c) {
+  const box = $('#srccheck');
+  if (!box) return;
+  const row = (f) => {
+    const state = f.state === 'ok' ? t('fine', 'in Ordnung') : f.state === 'changed' ? t('can no longer be read', 'lässt sich nicht mehr lesen') : t('not reachable', 'nicht erreichbar');
+    return `<div><div class="spread"><b>${esc(f.name)}</b><span class="small ${f.state === 'ok' ? 'muted' : ''}">${f.state === 'ok' ? '✓' : '⚠'} ${state}</span></div>
+      ${f.state === 'ok' ? '' : `<div class="small muted" style="white-space:pre-wrap;overflow-wrap:anywhere">${t('since', 'seit')} ${when(f.since)}\n${esc(f.detail)}</div>`}
+      ${f.report ? `<div class="row wrap"><a class="btn" href="${esc(reportLink(c, f))}" target="_blank" rel="noopener noreferrer">${t('Report on GitHub', 'Auf GitHub melden')}</a><a class="btn" href="${esc(`https://github.com/${c.repo}/issues?q=${encodeURIComponent(`is:issue "${f.name}"`)}`)}" target="_blank" rel="noopener noreferrer">${t('Known already?', 'Schon bekannt?')}</a></div>` : ''}</div>`;
+  };
+  box.innerHTML = `<label class="switch"><span>${t('Check the sources now and then', 'Quellen ab und zu prüfen')}<br><span class="small muted">${t('Once a week, daily while something is wrong: can the recipe sites, bergfex and the rubbish collection’s address search still be read? Helps to notice early when a site changes. Nothing is reported by itself.', 'Einmal pro Woche, bei Problemen täglich: Lassen sich die Rezeptseiten, bergfex und die Adresssuche der Müllabfuhr noch lesen? So fällt früh auf, wenn eine Seite sich ändert. Gemeldet wird nichts von selbst.')}</span></span><input type="checkbox" id="sc-on" ${c.on ? 'checked' : ''}></label>
+    ${c.last.found.map(row).join('')}
+    ${c.last.at ? `<p class="small muted">${t('Last checked', 'Zuletzt geprüft')}: ${when(c.last.at)}</p>` : ''}
+    <button id="sc-run">${t('Check now', 'Jetzt prüfen')}</button>`;
+  $('#sc-on').onchange = async (e) => {
+    const on = e.target.checked;
+    try { sourceCheck(await api('/api/source-check', { method: 'POST', json: { on } })); } catch (err) { fail(err); e.target.checked = !on; }
+  };
+  $('#sc-run').onclick = async () => {
+    try { sourceCheck(await working($('#sc-run'), () => api('/api/source-check/run', { method: 'POST' }), t('Checking …', 'Wird geprüft …'))); } catch (err) { fail(err); }
+  };
+}
+/** An issue filled in for a person to send. In English, and with nothing of the household. */
+const reportLink = (c, f) => `https://github.com/${c.repo}/issues/new?` + new URLSearchParams({
+  title: `Source can no longer be read: ${f.name}`,
+  body: `The source check of rahmen ${c.version} found: ${f.state === 'changed' ? 'the page arrives but cannot be read' : 'the page does not arrive'}, since ${new Date(f.since * 1000).toISOString().slice(0, 10)}.\n\n\`\`\`\n${f.detail}\n\`\`\`\n`,
+});
 
 // -- Protokoll --------------------------------------------------------------------
 routes.protokoll = async (_arg, params) => {

@@ -95,6 +95,17 @@ pub fn towns(db: &Db, p: &Provider) -> Result<Vec<Item>> {
     }
 }
 
+/// Whether the address searches that are read from web pages still find their towns.
+pub fn look(db: &Db) -> Vec<(String, crate::source_check::Look)> {
+    use crate::source_check::State;
+    let of = |p: &Provider| match towns(db, p) {
+        Ok(t) if t.is_empty() => Err((State::Changed, format!("{}: no towns in the address search", p.id))),
+        Ok(_) => Ok(()),
+        Err(e) => Err((state_of(&e), format!("{}: {e:#}", p.id))),
+    };
+    PROVIDERS.iter().filter(|p| matches!(p.kind, Kind::Athos { .. })).map(|p| (p.name.unwrap_or(p.id).to_string(), of(p))).collect()
+}
+
 /// The streets (collection areas) of a town, and a hint what they mean. Empty when the town
 /// needs no choice.
 pub fn streets(db: &Db, p: &Provider, town: &str) -> Result<(Vec<Item>, Option<String>)> {
@@ -207,6 +218,21 @@ fn url_encode(s: &str) -> String {
 
 // -- Athos (AWB Landkreis Karlsruhe) ---------------------------------------------------------
 
+/// The provider answered, but not in the way this is written for: its page has changed.
+#[derive(Debug)]
+struct Unread(String);
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Unread {}
+
+fn state_of(e: &anyhow::Error) -> crate::source_check::State {
+    use crate::source_check::State;
+    if e.is::<Unread>() { State::Changed } else { State::Unreachable }
+}
+
 /// One pass through the form: the start page's hidden fields carry the session.
 struct Form {
     /// One client for the whole pass: one time budget.
@@ -233,7 +259,7 @@ impl Form {
             }
         }
         if !hidden.iter().any(|(k, _)| k == "SessionId") {
-            bail!(tr!("The provider's form looks different than expected", "Das Formular des Anbieters sieht anders aus als erwartet"));
+            bail!(Unread(tr!("The provider's form looks different than expected", "Das Formular des Anbieters sieht anders aus als erwartet")));
         }
         Ok(Form { c, base, hidden })
     }
@@ -262,14 +288,15 @@ impl Form {
             let status = resp.status().as_u16();
             bail!(tr!("HTTP {status} from the provider", "HTTP {status} vom Anbieter"));
         }
-        Ok(serde_json::from_str(&resp.body_mut().read_to_string()?)?)
+        let body = resp.body_mut().read_to_string()?;
+        serde_json::from_str(&body).map_err(|e| Unread(e.to_string()).into())
     }
 
     /// The items the page offers for a select after an event.
     fn items(&self, action: &str, fields: &[(&str, &str)], select: &str) -> Result<Vec<String>> {
         let v = self.event(action, fields)?;
-        let values = v["Response"]["values"].as_array().ok_or_else(|| anyhow!(tr!("The provider's answer could not be read", "Antwort des Anbieters unverständlich")))?;
-        let field = values.iter().find(|f| f["name"] == select).ok_or_else(|| anyhow!(tr!("The provider's answer lacks {select}", "Antwort des Anbieters ohne {select}")))?;
+        let values = v["Response"]["values"].as_array().ok_or_else(|| Unread(tr!("The provider's answer could not be read", "Antwort des Anbieters unverständlich")))?;
+        let field = values.iter().find(|f| f["name"] == select).ok_or_else(|| Unread(tr!("The provider's answer lacks {select}", "Antwort des Anbieters ohne {select}")))?;
         Ok(field["items"]
             .as_array()
             .map(|a| a.iter().filter_map(|i| i["item"].as_str()).filter(|s| !s.is_empty()).map(str::to_string).collect())
@@ -370,6 +397,13 @@ fn strip_tags(html: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_changed_form_is_told_from_an_outage() {
+        use crate::source_check::State;
+        assert_eq!(super::state_of(&super::Unread("x".into()).into()), State::Changed);
+        assert_eq!(super::state_of(&anyhow::anyhow!("HTTP 503")), State::Unreachable);
+    }
+
     use super::*;
 
     #[test]

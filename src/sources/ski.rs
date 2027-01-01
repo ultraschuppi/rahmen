@@ -121,6 +121,22 @@ fn get_patient(c: &super::registry::Client, url: &str) -> Result<String> {
     Err(last.unwrap())
 }
 
+/// Whether bergfex can still be read: one large resort's report and the list of resorts.
+pub fn look() -> crate::source_check::Look {
+    use crate::source_check::State;
+    let page = |url: &str| get_patient(&super::registry::Client::fixed(HOSTS), url).map_err(|e| (State::Unreachable, format!("{url}: {e:#}")));
+    let url = "https://www.bergfex.at/soelden/schneebericht/";
+    if parse(&page(url)?).is_none() {
+        return Err((State::Changed, format!("{url}: no snow report")));
+    }
+    let (country, url) = INDEX[0];
+    let n = index_links(&page(url)?, "https://www.bergfex.at", country).len();
+    if n < 20 {
+        return Err((State::Changed, format!("{url}: only {n} resorts")));
+    }
+    Ok(())
+}
+
 /// Reads the report out of the page; None when the page is not a snow report.
 pub fn parse(html: &str) -> Option<Snow> {
     let pairs = dt_dd(html);
