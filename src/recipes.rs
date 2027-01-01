@@ -26,7 +26,7 @@ use crate::panels::Hung;
 use crate::sched::Sched;
 
 /// Bump when drawing changes, so prepared pictures are made again.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 pub const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS recipes (
@@ -443,7 +443,7 @@ struct Plan {
     right: Vec<Item>,
     left_pages: Vec<Vec<Piece>>,
     right_pages: Vec<Vec<Piece>>,
-    /// Upright the ingredients stand in two columns: this many of `left_pages` side by side.
+    /// Columns of ingredients: this many of `left_pages` side by side.
     across: usize,
     /// How far the second of them is from the first.
     step: f32,
@@ -457,23 +457,29 @@ impl Plan {
     }
 }
 
+/// The ingredients beside the steps: in how many columns, and how much of the width they may
+/// take. Which is best depends on the recipe (one long ingredient makes the column wide, many
+/// short ones make it long), so they are tried. The first is the calm one a short recipe gets.
+const SPLITS: [(usize, f32); 6] = [(1, 0.36), (1, 0.3), (1, 0.24), (2, 0.5), (2, 0.42), (2, 0.34)];
+
 /// Lying: ingredients left, no wider than they need, and steps right. Upright: ingredients
 /// above in two columns, steps below.
-fn plan(pen: &Pen, r: &Recipe, size: f32, (x, y, w, h): (f32, f32, f32, f32), between: f32) -> Plan {
+fn plan(pen: &Pen, r: &Recipe, size: f32, (x, y, w, h): (f32, f32, f32, f32), between: f32, (across, most): (usize, f32)) -> Plan {
     let (gl, gr) = (gap(size, false), gap(size, true));
     let both = !r.ingredients.is_empty() && !r.steps.is_empty();
     if w > h || !both {
+        let inner = (across - 1) as f32 * between;
         let lw = if !both {
-            w
+            (w - inner) / across as f32
         } else {
             let widest = r.ingredients.lines().map(|l| pen.width(l.ends_with(':'), size, l)).fold(0.0, f32::max) + indent(Mark::Dot, size);
-            widest.ceil().clamp(w * 0.2, (w - 2.0 * between) * 0.36)
+            widest.ceil().min(((w - 2.0 * between) * most - inner) / across as f32).max(w * 0.2 / across as f32)
         };
-        let rx = if !both { x } else { x + lw + 2.0 * between };
+        let rx = if !both { x } else { x + lw * across as f32 + inner + 2.0 * between };
         let left = items(pen, &r.ingredients, false, size, lw);
         let right = items(pen, &r.steps, true, size, x + w - rx);
         let (left_pages, right_pages) = (paginate(&left, size, gl, h), paginate(&right, size, gr, h));
-        return Plan { size, left, right, left_pages, right_pages, across: 1, step: 0.0, at: (rx, y) };
+        return Plan { size, left, right, left_pages, right_pages, across, step: lw + between, at: (rx, y) };
     }
     let half = (w - between) / 2.0;
     let left = items(pen, &r.ingredients, false, size, half);
@@ -489,6 +495,73 @@ fn plan(pen: &Pen, r: &Recipe, size: f32, (x, y, w, h): (f32, f32, f32, f32), be
     Plan { size, left, right, left_pages, right_pages, across: 2, step: half + between, at: (x, top) }
 }
 
+/// The best way to divide the page at one type size: the fewest pages.
+fn best(pen: &Pen, r: &Recipe, size: f32, body: (f32, f32, f32, f32), between: f32) -> Plan {
+    // upright, and with ingredients or steps alone, there is one way
+    let one = body.2 <= body.3 || r.ingredients.is_empty() || r.steps.is_empty();
+    let mut out = plan(pen, r, size, body, between, SPLITS[0]);
+    for split in SPLITS.into_iter().skip(1).take(if one { 0 } else { SPLITS.len() }) {
+        if out.pages() == 1 {
+            break;
+        }
+        let p = plan(pen, r, size, body, between, split);
+        if p.pages() < out.pages() {
+            out = p;
+        }
+    }
+    out
+}
+
+/// The largest type from `least` to `max` at which everything is on one page, if any is.
+fn one_page(pen: &Pen, r: &Recipe, (least, max): (f32, f32), body: (f32, f32, f32, f32), between: f32) -> Option<Plan> {
+    let fits = |size: f32| Some(best(pen, r, size, body, between)).filter(|p| p.pages() == 1);
+    if let Some(p) = fits(max) {
+        return Some(p);
+    }
+    let mut found = fits(least)?;
+    let (mut low, mut high) = (least, max);
+    while high - low > 1.0 {
+        let mid = ((low + high) / 2.0).round();
+        match fits(mid) {
+            Some(p) => (found, low) = (p, mid),
+            None => high = mid,
+        }
+    }
+    Some(found)
+}
+
+/// The head: title, what it says about servings and time, a line.
+struct Head {
+    title: f32,
+    small: f32,
+    /// Baselines of the title, of the note, and the line's top.
+    title_y: f32,
+    note_y: f32,
+    line_y: f32,
+    /// The note stands at the right beside the title.
+    beside: bool,
+    /// Where the recipe starts.
+    top: f32,
+}
+
+impl Head {
+    /// `low`: smaller and with the note beside the title, for a recipe that needs the room.
+    fn new(pen: &Pen, r: &Recipe, w: f32, short: f32, low: bool) -> Head {
+        let m = (short / 20.0).round();
+        let mut title = (short / 11.5).round().min(96.0);
+        let mut small = (short / 21.0).round().clamp(20.0, 48.0);
+        if low {
+            title = (title * 0.66).round();
+            small = small.min((title * 0.75).round());
+        }
+        let title_y = m * if low { 0.35 } else { 0.6 } + title;
+        let beside = low && pen.width(true, title, &r.title) + pen.width(false, small, &r.note) + m <= w - 2.0 * m;
+        let note_y = if r.note.is_empty() || beside { title_y } else { title_y + small * 1.25 };
+        let line_y = note_y + (title * 0.35).round();
+        Head { title, small, title_y, note_y, line_y, beside, top: line_y + (m * 0.6).round() }
+    }
+}
+
 /// One page of a recipe, and how many it has. `turns`: the display's button turns pages, so
 /// the type stays readable; without it everything goes on one page as long as that is possible.
 pub fn draw(w: u32, h: u32, lk: &Look, r: &Recipe, page: usize, turns: bool) -> (RgbImage, usize) {
@@ -499,36 +572,35 @@ pub fn draw(w: u32, h: u32, lk: &Look, r: &Recipe, page: usize, turns: bool) -> 
     let m = (short / 20.0).round();
     let between = m * 0.8;
 
-    // the head: title, what it says about servings and time, a line
-    let title = (short / 11.5).round().min(96.0);
-    let small = (short / 21.0).round().clamp(20.0, 48.0);
-    let mut y = m * 0.6 + title;
-    pen.text_fit(true, title, m, y, wf - 2.0 * m, lk.black, &r.title);
-    if !r.note.is_empty() {
-        y += small * 1.25;
-        pen.text_fit(false, small, m, y, wf - 2.0 * m, lk.black, &r.note);
-    }
-    y += (title * 0.35).round();
-    pen.rect(m as i32, y as i32, (wf - 2.0 * m) as i32, (short / 160.0).round() as i32, lk.black);
-    let top = y + (m * 0.6).round();
-
     let max = (short / 15.0).round();
     let min = (short / 24.0).round().clamp(20.0, 32.0);
     // where nobody can turn a page, smaller type is better than a missing step
     let least = if turns { min } else { (min * 0.7).round() };
-    let body = |foot: f32| (m, top, wf - 2.0 * m, hf - top - foot);
+    let (high, low) = (Head::new(&pen, r, wf, short, false), Head::new(&pen, r, wf, short, true));
     // the line at the bottom that says what the button does
-    let foot = (small * 0.9).round();
+    let foot = (high.small * 0.9).round();
     let alone = if turns { foot * 1.7 } else { m * 0.6 };
-    let mut size = max;
-    let mut p = plan(&pen, r, size, body(alone), between);
-    while p.pages() > 1 && size > least {
-        size -= 1.0;
-        p = plan(&pen, r, size, body(alone), between);
+    let body = |head: &Head, foot: f32| (m, head.top, wf - 2.0 * m, hf - head.top - foot);
+    // type that reads well from the stove; below it the head gives up some of its room
+    let easy = (short / 30.0).round().max(min);
+    let (head, p) = match one_page(&pen, r, (easy, max), body(&high, alone), between) {
+        Some(p) => (high, p),
+        None => {
+            let p = one_page(&pen, r, (least, max), body(&low, alone), between);
+            let p = p.unwrap_or_else(|| best(&pen, r, least, body(&low, foot * 1.7), between));
+            (low, p)
+        }
+    };
+    let top = head.top;
+    let room = if head.beside { wf - 3.0 * m - pen.width(false, head.small, &r.note) } else { wf - 2.0 * m };
+    pen.text_fit(true, head.title, m, head.title_y, room, lk.black, &r.title);
+    if head.beside {
+        let nw = pen.width(false, head.small, &r.note);
+        pen.text(false, head.small, wf - m - nw, head.note_y, lk.black, &r.note);
+    } else if !r.note.is_empty() {
+        pen.text_fit(false, head.small, m, head.note_y, wf - 2.0 * m, lk.black, &r.note);
     }
-    if p.pages() > 1 {
-        p = plan(&pen, r, least, body(foot * 1.7), between);
-    }
+    pen.rect(m as i32, head.line_y as i32, (wf - 2.0 * m) as i32, (short / 160.0).round() as i32, lk.black);
     let count = p.pages();
     let page = page.min(count - 1);
     let (rx, ry) = p.at;
@@ -611,6 +683,13 @@ mod tests {
         assert_eq!(draw(2560, 1440, &lk, &long(), 0, false).1, 1);
         assert_eq!(draw(1440, 2560, &lk, &long(), 0, false).1, 1);
         assert_eq!(small(&Hung::flat(&PIC_KINDLE_HD), &short(), 0, false).1, 1);
+    }
+
+    /// Two recipes in one, 36 ingredients: too long for one column of them, so they get two.
+    #[test]
+    fn many_ingredients_still_fit_the_large_frame() {
+        let r = Recipe { ingredients: (1..37).map(|i| format!("{i}00 g Zutat Nummer {i}")).collect::<Vec<_>>().join("\n"), ..long() };
+        assert_eq!(draw(2560, 1440, &E1002.inks.look(), &r, 0, false).1, 1);
     }
 
     /// Every line of a long recipe is on exactly one page.
