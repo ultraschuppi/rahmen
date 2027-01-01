@@ -26,7 +26,7 @@ use crate::panels::Hung;
 use crate::sched::Sched;
 
 /// Bump when drawing changes, so prepared pictures are made again.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 pub const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS recipes (
@@ -460,8 +460,15 @@ fn paginate(items: &[Item], size: f32, gap: f32, room: f32) -> Vec<Vec<Piece>> {
     for (i, it) in items.iter().enumerate() {
         let n = it.lines.len();
         let before = if used > 0.0 { gap } else { 0.0 };
-        // a heading needs the first line of what follows
-        let with = if it.mark == Mark::Heading && i + 1 < items.len() { n as f32 * lh + gap + lh } else { n as f32 * lh };
+        // a heading needs what follows: all of it, as it moves whole, or the first line of an
+        // item longer than a page
+        let with = match items.get(i + 1).filter(|_| it.mark == Mark::Heading) {
+            Some(next) => {
+                let whole = (n + next.lines.len()) as f32 * lh + gap;
+                if whole <= room { whole } else { (n + 1) as f32 * lh + gap }
+            }
+            None => n as f32 * lh,
+        };
         if used > 0.0 && used + before + with > room {
             pages.push(vec![]);
             used = 0.0;
@@ -637,7 +644,8 @@ impl Head {
     }
 }
 
-/// The day's recipe as a tile of the large frame's column, laid out for a width.
+/// The day's recipe as a tile of the large frame's column, laid out for a width. Part of the
+/// column's picture: bump `info::VERSION` when this changes, not the one here.
 pub struct Short {
     size: f32,
     title: Vec<String>,
@@ -657,14 +665,20 @@ pub struct Short {
 const SHORT_LABEL: f32 = 24.0;
 const SHORT_TITLE: f32 = 34.0;
 
+/// `short_form` at this size: the dish alone, where not even its ingredients have room.
+pub const NAME_ONLY: f32 = 0.0;
+
 /// `steps`: the whole recipe; `cut`: it should be, but there is no room for the steps.
 pub fn short_form(pen: &Pen, r: &Recipe, w: f32, size: f32, steps: bool, cut: bool) -> Short {
+    let name_only = size == NAME_ONLY;
+    let size = if name_only { 20.0 } else { size };
+    let ingredients = if name_only { "" } else { r.ingredients.as_str() };
     let g = gap(size, false);
     let title = wrap(pen, true, SHORT_TITLE, &r.title, w);
     let note = wrap(pen, false, SHORT_LABEL, &r.note, w);
-    let one = items(pen, &r.ingredients, false, size, w);
+    let one = items(pen, ingredients, false, size, w);
     let half = (w - size) / 2.0;
-    let two = items(pen, &r.ingredients, false, size, half);
+    let two = items(pen, ingredients, false, size, half);
     let one_h = height(&one, size, g);
     let mut two_h = (height(&two, size, g) / 2.0).ceil();
     while two_h < one_h && paginate(&two, size, g, two_h).len() > 2 {
@@ -673,7 +687,9 @@ pub fn short_form(pen: &Pen, r: &Recipe, w: f32, size: f32, steps: bool, cut: bo
     let (across, left, left_h) = if two.len() > 3 && two_h < one_h { (2, two, two_h) } else { (1, one, one_h) };
     let left_pages = paginate(&left, size, g, left_h + 1.0);
     let steps = if steps { items(pen, &r.steps, true, size, w) } else { vec![] };
-    let hint = if cut && !r.steps.is_empty() { wrap(pen, false, SHORT_LABEL, &trh!("The steps: Now › Recipes › Show", "Die Schritte: Jetzt › Rezepte › Zeigen"), w) } else { vec![] };
+    let hint = if name_only {
+        wrap(pen, false, SHORT_LABEL, &trh!("The recipe: Now › Recipes › Show", "Das Rezept: Jetzt › Rezepte › Zeigen"), w)
+    } else if cut && !r.steps.is_empty() { wrap(pen, false, SHORT_LABEL, &trh!("The steps: Now › Recipes › Show", "Die Schritte: Jetzt › Rezepte › Zeigen"), w) } else { vec![] };
     let mut h = SHORT_LABEL * 1.3 + title.len() as f32 * line_h(SHORT_TITLE) + note.len() as f32 * line_h(SHORT_LABEL);
     if !left.is_empty() {
         h += size * 0.6 + left_h;
@@ -883,6 +899,15 @@ mod tests {
         let r = add(&b, &other);
         assert_eq!((r.added, r.errors.len()), (2, 2), "{r:?}");
         assert!(list(&b).iter().any(|r| r.title == "Link" && r.source.is_empty()));
+    }
+
+    /// A heading goes with the whole item after it, which would move on without it.
+    #[test]
+    fn a_heading_keeps_its_item() {
+        let it = |mark, n: usize| Item { mark, lines: vec!["x".into(); n] };
+        let items = [it(Mark::Dot, 2), it(Mark::Heading, 1), it(Mark::Dot, 3)];
+        let pages = paginate(&items, 20.0, 5.0, line_h(20.0) * 5.0);
+        assert_eq!(pages, vec![vec![(0, 0, 2)], vec![(1, 0, 1), (2, 0, 3)]]);
     }
 
     #[test]

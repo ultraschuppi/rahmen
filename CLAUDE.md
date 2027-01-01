@@ -149,7 +149,7 @@ shared link to `#/rezepte?link=…`, where a tap fetches it.
 Which recipe is cooked when: table `recipe_plan`, one a day. The column tile `rahmen.recipe`
 (`info::RECIPE`, only when the household lists it) shows it: in the morning the ingredients,
 later the whole recipe where all of it fits (smaller type, in place of unkept tiles below), else
-the ingredients. `DayData::dish` is filled only when the tile is listed.
+the ingredients, at the least its name. `DayData::dish` is filled only when the tile is listed.
 Export and import: the web app's JSON file ↔ op `recipes_add`, in requests of up to 60 KB.
 
 `src/source_check.rs` (off by default, Settings › Version and updates): weekly look at fixed

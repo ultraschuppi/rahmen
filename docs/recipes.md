@@ -45,7 +45,7 @@ that day: in the morning the dish with its ingredients, for the shopping; at mid
 evening the whole recipe with its steps.
 
 The column is narrow, so the recipe is set smaller to fit, and takes the place of tiles below it
-that are not kept. One that is too long even then shows its ingredients only; for the steps, put
+that are not kept. One that is too long even then shows its ingredients only, on a very full day just its name; for the steps, put
 it on the whole display with “Show”. Small panels can show the dish and its ingredients as a tile
 of their own pages (`rahmen.recipe`).
 

@@ -1425,21 +1425,39 @@ pub const RECIPE: &str = "rahmen.recipe";
 /// Its type at each packing of `DENSE`, and what the whole recipe may shrink to beyond that:
 /// 16 px are 12 pt on the 32 inch panel, the size of a book.
 const RECIPE_TYPE: [f32; DENSE.len()] = [28.0, 26.0, 24.0, 22.0];
+use crate::recipes::NAME_ONLY;
+const RECIPE_FRAME: f32 = 40.0;
 const RECIPE_SMALL: [f32; 5] = [20.0, 19.0, 18.0, 17.0, 16.0];
 
 /// From loose to tight: the first packing where every tile gets its room wins. When even the
 /// tightest does not do, tiles go from the bottom of the list up, except the kept ones; when
 /// that does not do either, everything kept at the tightest packing. The day's recipe shows
-/// its steps only where all of them fit.
+/// its steps only where all of them fit, and shrinks before another tile goes.
 fn draw_quarter(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, u32)]) {
     let morning = !d.afternoon;
     // tiles with nothing to show in this picture take no place, also not in the strip's rule
     let all: Vec<ColTile> = d.entries().into_iter().filter(|e| shows(d, e)).collect();
+    // the recipe's type, where it has room at all with (or without) its steps
+    let sizes = |steps: bool| -> Vec<f32> {
+        let Some(r) = d.dish.as_ref().filter(|_| all.iter().any(|e| e.key == RECIPE)) else { return vec![] };
+        let (w, room) = (cols[0].2 as f32 - 60.0 - 48.0, cols.iter().map(|c| c.3).max().unwrap_or(0) as f32 - 56.0);
+        let mut scratch = RgbImage::new(1, 1);
+        let pen = Pen::new(&mut scratch);
+        RECIPE_TYPE.into_iter().chain(RECIPE_SMALL).filter(|s| crate::recipes::short_form(&pen, r, w, *s, steps, !morning && !steps).height + RECIPE_FRAME <= room).collect()
+    };
+    let (whole, short) = (if morning { vec![] } else { sizes(true) }, sizes(false));
+    // every packing with the recipe's type for it, then its smaller types
+    let packings = |recipe: &[f32]| -> Vec<(Dense, f32)> {
+        if recipe.is_empty() {
+            return DENSE.into_iter().map(|dn| (dn, NAME_ONLY)).collect();
+        }
+        DENSE.into_iter().zip(RECIPE_TYPE).chain(RECIPE_SMALL.map(|s| (DENSE[DENSE.len() - 1], s))).filter(|(_, s)| recipe.contains(s)).collect()
+    };
     let droppable: Vec<usize> = (0..all.len()).rev().filter(|&i| !all[i].keep).collect();
     let without = |gone: &[usize]| -> Vec<&ColTile> { all.iter().enumerate().filter(|(i, _)| !gone.contains(i)).map(|(_, e)| e).collect() };
     let clean = pen.img.clone();
     let fits = |pen: &mut Pen, shown: &[&ColTile], dn: Dense, recipe: (f32, bool)| {
-        let ok = quarter_at(pen, ink, d, cols, shown, dn, recipe);
+        let ok = quarter_at(pen, ink, d, cols, shown, dn, recipe).wants;
         if !ok {
             *pen.img = clean.clone();
         }
@@ -1448,11 +1466,11 @@ fn draw_quarter(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, 
     let tight = DENSE[DENSE.len() - 1];
     // the whole recipe, if it fits: set smaller than anything else if need be, and in place of
     // tiles below it; those go only when that makes it fit
-    if let Some(r) = all.iter().position(|e| e.key == RECIPE).filter(|_| !morning) {
+    if let Some(r) = all.iter().position(|e| e.key == RECIPE).filter(|_| !whole.is_empty()) {
         let below: Vec<usize> = droppable.iter().copied().filter(|&i| i > r).collect();
         for n in 0..=below.len() {
             let shown = without(&below[..n]);
-            for (dn, size) in DENSE.into_iter().zip(RECIPE_TYPE).chain(RECIPE_SMALL.map(|s| (tight, s))) {
+            for (dn, size) in packings(&whole) {
                 if fits(pen, &shown, dn, (size, true)) {
                     return;
                 }
@@ -1461,14 +1479,21 @@ fn draw_quarter(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, 
     }
     for n in 0..=droppable.len() {
         let shown = without(&droppable[..n]);
-        for (dn, size) in DENSE.into_iter().zip(RECIPE_TYPE) {
+        for (dn, size) in packings(&short) {
             if fits(pen, &shown, dn, (size, false)) {
                 return;
             }
         }
     }
     let kept: Vec<&ColTile> = all.iter().filter(|e| e.keep).collect();
-    quarter_at(pen, ink, d, cols, &kept, tight, (RECIPE_TYPE[DENSE.len() - 1], false));
+    // the largest type of the recipe that leaves every other kept tile its least, else its name
+    for size in short.into_iter().filter(|s| *s <= RECIPE_TYPE[DENSE.len() - 1]) {
+        if quarter_at(pen, ink, d, cols, &kept, tight, (size, false)).complete {
+            return;
+        }
+        *pen.img = clean.clone();
+    }
+    quarter_at(pen, ink, d, cols, &kept, tight, (NAME_ONLY, false));
 }
 
 /// Whether a tile is drawn in this picture at all: homework not in the morning, a tile from
@@ -1531,7 +1556,7 @@ fn col_tile(pen: &mut Pen, ink: &Inks, c: &Col, e: &ColTile, p: Place) -> Option
 fn recipe_tile(pen: &mut Pen, ink: &Inks, c: &Col, r: &crate::recipes::Recipe, p: Place) -> Drawn {
     let (size, steps) = c.recipe;
     let short = crate::recipes::short_form(pen, r, p.w - 48.0, size, steps, !c.morning && !steps);
-    let h = short.height + 40.0;
+    let h = short.height + RECIPE_FRAME;
     let (ix, iy, iw) = tile(pen, ink, p.x, p.y, p.w, h);
     short.draw(pen, &look(ink), ix, iy, iw);
     Drawn::ending(p.y + h, p, c)
@@ -1693,10 +1718,16 @@ fn calendar_tile(pen: &mut Pen, ink: &Inks, c: &Col, p: Place) -> Drawn {
     Drawn { next: end + c.dn.gap, fits }
 }
 
-/// The tiles at one packing; false when one of them did not get the room it wants.
+/// How one packing went: every tile got the room it wants; every tile is there at least.
+struct Packed {
+    wants: bool,
+    complete: bool,
+}
+
+/// The tiles at one packing.
 /// `cols`: one column for everything, or two: the first tile and, if it fits under it, the
 /// second in the first column, the rest in the second.
-fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, u32)], tiles: &[&ColTile], dn: Dense, recipe: (f32, bool)) -> bool {
+fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, u32)], tiles: &[&ColTile], dn: Dense, recipe: (f32, bool)) -> Packed {
     let pad = 28.0;
     // the battery is part of the weather tile; without that tile it stands under the last column
     let loose = d.weather.battery.filter(|_| !tiles.iter().any(|t| t.key == "rahmen.weather"));
@@ -1707,6 +1738,7 @@ fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, u3
     let (x, w, top, bottom) = inner(cols[0]);
     let mut at = Place { x, w, y: top, bottom };
     let mut fits = true;
+    let complete = std::cell::Cell::new(true);
     // the calendar takes what is left, minus what the tiles after it in its column need, but
     // keeps a heading and a line; the column's own tiles fit themselves into the room, one from
     // outside is drawn only where it fits whole
@@ -1715,15 +1747,22 @@ fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, u3
         if tiles[i].key == "rahmen.calendar" {
             let reserve = if rest.is_empty() { 0.0 } else { measure(ink, &c, rest, p) };
             p.bottom = (p.bottom - reserve).max(p.y + CAL_MIN).min(at.bottom);
+            if p.bottom - p.y < CAL_MIN {
+                complete.set(false);
+            }
         } else if tiles[i].tile.is_some() || tiles[i].key == RECIPE {
             let h = measure(ink, &c, &[tiles[i]], p);
             if h > 0.0 && p.y + h - dn.gap > p.bottom {
                 *fits = false;
+                complete.set(false);
                 return;
             }
         }
         if let Some(t) = col_tile(pen, ink, &c, tiles[i], p) {
             at.y = t.next;
+            if tiles[i].key != "rahmen.calendar" && !t.fits {
+                complete.set(false);
+            }
             *fits &= t.fits;
         }
     };
@@ -1760,7 +1799,7 @@ fn quarter_at(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, u3
     if let Some(b) = loose {
         battery(pen, ink, at.x + at.w - 4.0, at.bottom + 11.0, b);
     }
-    fits
+    Packed { wants: fits, complete: complete.get() }
 }
 
 /// How much room `tiles` take one below the other from `p` on, the gaps included: drawn on a
@@ -1942,6 +1981,44 @@ mod column {
         assert!(!gone[0] && gone.contains(&true) && gone.last() == Some(&false), "{gone:?}");
     }
 
+    /// The standard four and the recipe, all kept, on a full afternoon: each of them is there,
+    /// wherever the recipe stands. One that can never fit shows its name and pushes out no other.
+    #[test]
+    fn a_kept_recipe_leaves_the_others_their_place() {
+        let day = || placeholder(NaiveDate::from_ymd_opt(2027, 1, 12).unwrap(), true, true);
+        let ink = Inks::of(&Tone::default());
+        let draw = |d: &DayData| {
+            let mut img = RgbImage::from_pixel(640, 1440, Rgb([255, 255, 255]));
+            draw_quarter(&mut Pen::new(&mut img), &ink, d, &[(0, 0, 640, 1440)]);
+            img
+        };
+        let recipe = |n: usize| crate::recipes::Recipe { title: "Eintopf".into(), note: "4 Portionen".into(), ingredients: vec!["1 Dose Kidneybohnen (Abtropfgewicht 500 g)"; n].join("\n"), steps: "Alles fein würfeln und anschwitzen. ".repeat(50), ..Default::default() };
+        for (at, n) in [(4, 12), (1, 12), (4, 16), (1, 16)] {
+            let mut d = day();
+            d.column = DEFAULT_COLUMN.iter().map(|k| ct(k, true, None)).collect();
+            d.column.insert(at, ct(RECIPE, true, None));
+            d.dish = Some(recipe(n));
+            let with = draw(&d);
+            // each tile matters to the picture: changing what it shows changes it
+            let differs = |f: &dyn Fn(&mut DayData)| {
+                let mut other = d.clone();
+                f(&mut other);
+                draw(&other) != with
+            };
+            assert!(differs(&|o| o.dish.as_mut().unwrap().title = "Auflauf".into()), "recipe at {at}");
+            assert!(differs(&|o| o.tomorrow.as_mut().unwrap().events.iter_mut().chain(&mut o.events).for_each(|e| e.text = "Anders".into())), "calendar with the recipe at {at}");
+        }
+        let mut d = day();
+        d.column = vec![ct("rahmen.weather", true, None), ct(RECIPE, true, None), ct("solar", false, Some(list_tile("solar", 3)))];
+        d.dish = Some(recipe(90));
+        let too_long = draw(&d);
+        d.column[2].tile = None;
+        assert!(too_long != draw(&d), "the tile below is there");
+        d.dish.as_mut().unwrap().title = "Auflauf".into();
+        d.column[2].tile = Some(list_tile("solar", 3));
+        assert!(too_long != draw(&d), "and so is the name");
+    }
+
     /// Too much for the column: tiles go from the bottom up, the kept ones stay.
     #[test]
     fn tiles_drop_from_the_bottom_kept_ones_stay() {
@@ -2011,7 +2088,7 @@ mod column {
         let mut img = RgbImage::new(2560, 1440);
         let mut pen = Pen::new(&mut img);
         let ink = Inks::of(&Tone::default());
-        let fits = DENSE.iter().any(|dn| quarter_at(&mut pen, &ink, &d, &Layout::Quarter.columns(), &tiles, *dn, (28.0, false)));
+        let fits = DENSE.iter().any(|dn| quarter_at(&mut pen, &ink, &d, &Layout::Quarter.columns(), &tiles, *dn, (28.0, false)).wants);
         assert!(fits, "everything fits: the calendar shortened for the tile below it");
     }
 }

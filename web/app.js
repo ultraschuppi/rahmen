@@ -360,7 +360,9 @@ routes.rezepte = async (_arg, params) => {
   const get = async () => {
     const url = $('#rlink').value.trim();
     if (!url) { $('#rlink').focus(); return; }
-    const links = [...new Set(url.split(/\s+/).filter((w) => /^(https?:\/\/|www\.)/i.test(w)))];
+    // a shared text may name the site besides the link: bare www. words count only without one
+    const words = url.split(/\s+/), full = words.filter((w) => /^https?:\/\//i.test(w));
+    const links = [...new Set(full.length ? full : words.filter((w) => /^www\./i.test(w)))];
     if (links.length > 1) {
       // one after the other, so no site gets a rush of requests
       const bad = [];
@@ -428,7 +430,7 @@ async function importRecipes(files) {
     // pictures, reviews and the like of other apps stay here
     const keep = ['@type', '@graph', 'mainEntity', 'name', 'url', 'recipeYield', 'totalTime', 'prepTime', 'cookTime', 'recipeIngredient', 'ingredients', 'recipeInstructions', 'title', 'note', 'steps', 'source'];
     const slim = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).filter(([k]) => keep.includes(k))) : x);
-    all.push(...(Array.isArray(v) ? v : v && Array.isArray(v.recipes) ? v.recipes : v && Array.isArray(v['@graph']) ? v['@graph'] : [v]).map(slim));
+    all.push(...(Array.isArray(v) ? v : v && Array.isArray(v.recipes) ? v.recipes : v && Array.isArray(v['@graph']) ? v['@graph'].filter((x) => x && [].concat(x['@type']).includes('Recipe')) : [v]).map(slim));
   }
   // the server takes small requests: as many recipes at a time as go into one
   const sum = { added: 0, skipped: 0, errors: [] };

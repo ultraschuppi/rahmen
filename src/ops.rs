@@ -312,7 +312,7 @@ pub const ALL: &[Op] = &[
     },
     Op {
         name: "recipes_add",
-        about: "Adds many recipes at once, up to 200 a call: objects as recipes_list gives them (title, note, ingredients, steps, source), or schema.org recipes as other programs export them. What is there already is skipped. Answers added, skipped and errors.",
+        about: "Adds many recipes at once, up to 200 and 60 KB a call: objects as recipes_list gives them (title, note, ingredients, steps, source), or schema.org recipes as other programs export them. What is there already is skipped. Answers added, skipped and errors.",
         needs: Needs::All,
         reads: false,
         args: schema!(r#""recipes": {"type": "array", "items": {"type": "object"}}"#, r#"["recipes"]"#),
