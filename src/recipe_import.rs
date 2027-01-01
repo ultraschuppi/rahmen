@@ -28,16 +28,25 @@ const HOSTS: &[&str] = &[
     "einfachkochen.de", "www.einfachkochen.de",
 ];
 
-/// The first link in what somebody pasted or an app shared ("Look at this: https://…"), to
-/// whatever site.
-pub fn link(text: &str) -> Option<&str> {
+/// The links in what somebody pasted or an app shared ("Look at this: https://…"), to whatever
+/// site. A page's title may name its site too ("Lasagne | chefkoch.de").
+fn links(text: &str) -> impl Iterator<Item = &str> {
     let start = |w: &str| ["https://", "http://", "www."].iter().any(|p| w.starts_with(p)) || HOSTS.iter().any(|h| w.starts_with(h));
-    text.split_whitespace().map(|w| w.trim_matches(['<', '>', '"', '(', ')', ',', '„', '“'])).find(|w| start(&w.to_lowercase()))
+    text.split_whitespace().map(|w| w.trim_matches(['<', '>', '"', '(', ')', ',', '„', '“'])).filter(move |w| start(&w.to_lowercase()))
+}
+
+/// The link to show when none of them is a recipe's: a whole address before a mere host.
+pub fn link(text: &str) -> Option<&str> {
+    links(text).find(|w| w.contains("://")).or_else(|| links(text).next())
 }
 
 /// The address of a recipe in such a text, without what only tracks: query and fragment.
 pub fn address(text: &str) -> Result<String, String> {
-    let word = link(text).ok_or_else(|| tr!("There is no link in this.", "Darin steht kein Link."))?;
+    let first = link(text).ok_or_else(|| tr!("There is no link in this.", "Darin steht kein Link."))?;
+    links(text).find_map(|w| recipe_address(w).ok()).map_or_else(|| recipe_address(first), Ok)
+}
+
+fn recipe_address(word: &str) -> Result<String, String> {
     let rest = word.split_once("://").map_or(word, |(_, r)| r);
     let rest = rest.split(['?', '#']).next().unwrap_or_default();
     let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
@@ -372,6 +381,9 @@ mod tests {
         assert!(address(other).is_err());
         assert_eq!(link(other), Some("https://www.example.org/suppe?x=1"));
         assert_eq!(link("nur Text"), None);
+        // the site's name in the title is not the link
+        assert_eq!(address("Lasagne | chefkoch.de https://www.chefkoch.de/rezepte/123/Lasagne.html").as_deref(), Ok(ok));
+        assert_eq!(link("Suppe | www.example.org https://www.example.org/suppe"), Some("https://www.example.org/suppe"));
         for t in ["Lasagne", "https://www.chefkoch.de/", "https://example.com/rezepte/1", "https://chefkoch.de.example.com/r/1", "https://chefkoch.de@example.com/r", "https://192.168.1.1/r", "ftp://www.chefkoch.de/r"] {
             assert!(address(t).is_err(), "{t}");
         }
