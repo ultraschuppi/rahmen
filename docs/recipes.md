@@ -46,7 +46,8 @@ get their numbers by themselves, and a line ending in a colon becomes a heading 
 rahmen fetches the one page you name, when you tap, for your own kitchen; it does not search or
 collect recipes.
 
-A recipe too long for a small panel on battery gets several pages, which the button turns; the
+A long recipe gets smaller type, a lower title and, lying, if need be two columns of ingredients, so
+that it stays on one page; the large frame holds even long ones whole. A recipe too long for a small panel on battery gets several pages, which the button turns; the
 ingredients stay visible beside the steps. The large frame, panels on mains power and displays
 with a [picture address](picture-address.md) do not turn pages: they use smaller type instead,
 and say so if even that is not enough.
