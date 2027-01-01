@@ -1,5 +1,6 @@
 # Do the recipe sites still give recipes? Reads two real pages of each once a day and opens an
 # issue when a site's pages can no longer be read (src/recipe_import.rs, recipe_sites_live).
+# Chefkoch refuses GitHub's servers and is not checked here, only when the test runs at home.
 name: Recipe sites
 
 on:

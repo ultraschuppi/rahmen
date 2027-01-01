@@ -429,6 +429,8 @@ mod tests {
 
     /// Every site still gives whole recipes: run daily by `.github/workflows/recipe-sites.yml`.
     /// Two pages per site, so that one recipe taken down is no alarm; only both failing is.
+    /// Chefkoch refuses GitHub's servers (403): there it counts as not checked, so run this at
+    /// home for Chefkoch.
     /// `cargo test --release recipe_sites_live -- --ignored --nocapture`
     #[test]
     #[ignore]
@@ -459,7 +461,10 @@ mod tests {
         for (site, urls) in PAGES {
             let failed: Vec<String> = urls.iter().filter_map(|u| check(u).err().map(|e| format!("{u}: {e:#}"))).collect();
             failed.iter().for_each(|f| println!("FAILED {f}"));
-            if failed.len() == urls.len() {
+            let refused = failed.iter().all(|f| f.contains("HTTP 403"));
+            if failed.len() == urls.len() && refused && site == "chefkoch.de" && std::env::var_os("GITHUB_ACTIONS").is_some() {
+                println!("::warning::{site} refuses GitHub's servers: not checked");
+            } else if failed.len() == urls.len() {
                 broken.push(site);
             }
         }
