@@ -16,8 +16,10 @@ steps on the other, in type as large as fits.
    when the display wakes next anyway; a panel set to
    [mains power](pages.md#on-mains-power) has it within a minute or so.
 
-When the time is over the display wakes up and shows its normal picture again. Earlier: tap
-**Take it off** and press the button once more.
+**Done cooking?** On a reTerminal on battery, press the button again: the normal picture is back.
+A recipe of several pages turns them first, and the line at the bottom says what the next press
+does. Everywhere else tap **Take it off** in the web app. Without either, the display goes back by
+itself when the time is over.
 
 Every recipe stays in the list for the next time, and you can change it there (halve the amounts,
 drop a step). One from elsewhere you enter by hand: ingredients and steps one per line; the steps
@@ -26,7 +28,7 @@ get their numbers by themselves, and a line ending in a colon becomes a heading 
 rahmen fetches the one page you name, when you tap, for your own kitchen; it does not search or
 collect recipes.
 
-A recipe too long for a small panel on battery gets several pages, and the button turns them; the
+A recipe too long for a small panel on battery gets several pages, which the button turns; the
 ingredients stay visible beside the steps. The large frame, panels on mains power and displays
 with a [picture address](picture-address.md) do not turn pages: they use smaller type instead,
 and say so if even that is not enough.

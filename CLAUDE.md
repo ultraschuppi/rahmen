@@ -137,7 +137,8 @@ all, for some hours) comes before everything else a device would get: `device::f
 addresses. The recipe appears when the button wakes the device, which then sleeps until `until`, not the next slot.
 The one full-screen drawing besides photo, column and board; bump `recipes::VERSION` when it
 changes. A panel on battery with our firmware turns pages by its button: the server takes a
-request for the page it already has, well before its planned wake, as a press. The rest shrink
+request for the page it already has, well before its planned wake, as a press (only once it has
+fetched the recipe since "Show"). After the last page a press takes the recipe off that panel. The rest shrink
 the type instead. Slots are not marked as served meanwhile.
 
 Recipes come from a link (`src/recipe_import.rs`, op `recipes_import`): Chefkoch and three more

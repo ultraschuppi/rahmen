@@ -320,7 +320,7 @@ pub const ALL: &[Op] = &[
     },
     Op {
         name: "recipes_show",
-        about: "Puts a recipe on a display in place of its normal picture, for some hours; then the display goes back by itself. Displays sleep: it appears when somebody presses the display's button, else at its next planned wake (a panel on mains power within a minute). One recipe at a time; a new one replaces it.",
+        about: "Puts a recipe on a display in place of its normal picture, for some hours; then the display goes back by itself. Displays sleep: it appears when somebody presses the display's button, else at its next planned wake (a panel on mains power within a minute). On a small panel on battery the button then turns its pages and after the last one brings the normal picture back. One recipe at a time; a new one replaces it.",
         needs: Needs::All,
         reads: false,
         args: schema!(r#""id": {"type": "integer"}, "hours": {"type": "integer", "description": "1 to 24, default 3"}, "panel": {"type": "string", "description": "id of the display from panels_list; every display when left out"}"#, r#"["id"]"#),

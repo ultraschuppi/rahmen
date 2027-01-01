@@ -541,8 +541,8 @@ mod small_panel {
         assert_eq!(announce("e1002_000003", "seeed_e1002").await, None);
     }
 
-    /// A recipe: the button brings it, the button turns its pages, and when its time is over
-    /// (or it is taken off) the panel has its normal picture again.
+    /// A recipe: the button brings it, turns its pages and after the last one brings the normal
+    /// picture back, as do the end of its time and taking it off.
     #[tokio::test]
     async fn a_recipe_comes_with_the_button() {
         use crate::recipes;
@@ -597,6 +597,30 @@ mod small_panel {
         assert!(recipes::showing(&st.db, on.until - 30).is_none());
         recipes::hide(&st.db).unwrap();
         assert_eq!(ask(two.clone()).await.1, photo);
+
+        // the button on the last page: the photo again, and it stays; the large frame keeps the recipe
+        recipes::show(&st.db, &r, None, 3).unwrap();
+        let mut has = ask(photo.clone()).await.1;
+        assert_eq!(has, one);
+        let mut pages = 1;
+        while has.starts_with("\"rc") {
+            has = ask(has).await.1;
+            pages += 1;
+            assert!(pages < 9);
+        }
+        assert!(pages > 2 && has == photo);
+        assert_eq!(ask(photo.clone()).await.0, 304);
+        assert!(recipes::on(&st.db, "e1002_0000aa", now()).is_none() && recipes::on(&st.db, "em32dx_0000aa", now()).is_some());
+        // a recipe of one page: one press, and nothing is on any more
+        let short = recipes::save(&st.db, None, recipes::Input { title: Some("Tee".into()), steps: Some("Ziehen lassen.".into()), ..Default::default() }).unwrap();
+        recipes::show(&st.db, &short, Some("e1002_0000aa".into()), 3).unwrap();
+        let (_, tea, _) = ask(photo.clone()).await;
+        // put on again while the panel still holds it: the press brings it, not the photo
+        recipes::hide(&st.db).unwrap();
+        recipes::show(&st.db, &short, Some("e1002_0000aa".into()), 3).unwrap();
+        assert_eq!(ask(tea.clone()).await.0, 304);
+        assert_eq!(ask(tea.clone()).await.1, photo);
+        assert!(recipes::showing(&st.db, now()).is_none());
         // only on the display it was meant for
         recipes::show(&st.db, &r, Some("em32dx_0000aa".into()), 3).unwrap();
         assert_eq!(ask(photo.clone()).await.0, 304);

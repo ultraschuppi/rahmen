@@ -171,7 +171,7 @@ pub async fn state(State(st): State<Shared>) -> R {
         let port = st2.port;
         // a recipe that is on: where, and which of these displays asked since (`recipes.rs`)
         let recipe = crate::recipes::showing(&st2.db, t).map(|(s, r)| {
-            let on: Vec<_> = approved.iter().filter(|d| s.panel.as_ref().is_none_or(|p| *p == d.device_id)).collect();
+            let on: Vec<_> = approved.iter().filter(|d| crate::recipes::on(&st2.db, &d.device_id, t).is_some()).collect();
             json!({
                 "id": r.id, "title": r.title, "since": s.since, "until": s.until,
                 "panels": on.iter().map(|d| json!({ "id": d.device_id, "name": d.name, "shown": d.last_seen.unwrap_or(0) >= s.since })).collect::<Vec<_>>(),

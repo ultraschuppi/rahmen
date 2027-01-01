@@ -7,8 +7,10 @@
 //!
 //! A recipe is drawn as large as it fits. A small panel on battery that would need too small a
 //! type gets pages instead: with a recipe on it sleeps until the end, so asking for the page it
-//! already has before then is somebody pressing the button to turn it. Displays that ask by the clock (mains
-//! power, picture addresses) or hold plenty (the large frame) get smaller type.
+//! already has before then is somebody pressing the button: it turns the page, and after the
+//! last one the normal picture is back. Displays that ask by the clock (mains power, picture
+//! addresses) or hold plenty (the large frame) get smaller type, and keep the recipe until
+//! its time is over or it is taken off in the web app.
 
 use anyhow::Result;
 use image::{GrayImage, Rgb, RgbImage};
@@ -24,7 +26,7 @@ use crate::panels::Hung;
 use crate::sched::Sched;
 
 /// Bump when drawing changes, so prepared pictures are made again.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 pub const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS recipes (
@@ -194,29 +196,56 @@ pub fn showing(db: &Db, t: i64) -> Option<(Showing, Recipe)> {
 
 /// The recipe this device shows at `t`.
 pub fn on(db: &Db, device_id: &str, t: i64) -> Option<(Showing, Recipe)> {
-    showing(db, t).filter(|(s, _)| s.panel.as_deref().is_none_or(|p| p == device_id))
+    showing(db, t).filter(|(s, _)| s.panel.as_deref().is_none_or(|p| p == device_id) && !done(db, device_id))
 }
 
+/// The page a panel with a button has of the recipe that is on, or `DONE`; nothing until it
+/// has fetched it since "Show".
 fn page_key(device_id: &str) -> String {
     format!("recipe.page.{device_id}")
 }
 
-fn page_of(db: &Db, device_id: &str) -> usize {
-    db.get_kv(&page_key(device_id)).and_then(|v| v.parse().ok()).unwrap_or(0)
+const DONE: &str = "done";
+
+/// Somebody pressed the button on the last page: this display has its normal picture again.
+fn done(db: &Db, device_id: &str) -> bool {
+    db.get_kv(&page_key(device_id)).as_deref() == Some(DONE)
+}
+
+/// The button on the last page. The recipe stays on for the other displays it was put on, and
+/// is off altogether when there is none.
+fn finish(db: &Db, s: &Showing, device_id: &str) -> Result<()> {
+    db.set_kv(&page_key(device_id), DONE)?;
+    if s.panel.is_some() || db.devices().iter().filter(|d| d.approved).all(|d| done(db, &d.device_id)) {
+        hide(db)?;
+    }
+    Ok(())
 }
 
 /// What a small panel gets while a recipe is on it, and until when. `has` is the picture it
-/// holds: asking for it again before the planned wake was the button, which turns the page.
+/// holds: asking for it again before the planned wake was the button, which turns the page and
+/// after the last one takes the recipe off this panel (None).
 pub fn small_frame(db: &Db, device_id: &str, panel: &Hung, t: i64, turns: bool, has: Option<&str>) -> Option<(Showing, Frame)> {
     let (s, r) = on(db, device_id, t)?;
-    let mut page = page_of(db, device_id);
+    let fetched = db.get_kv(&page_key(device_id)).and_then(|v| v.parse::<usize>().ok());
+    let mut page = fetched.unwrap_or(0);
     let (mut frame, count) = small(panel, &r, page, turns);
+    if !turns {
+        return Some((s, frame));
+    }
     let button = || db.device(device_id).and_then(|d| d.next_wake).is_some_and(|w| t + NEARLY_OVER < w);
-    if turns && count > 1 && has == Some(frame.key.as_str()) && button() {
-        page = (page + 1) % count;
-        let _ = db.set_kv(&page_key(device_id), &page.to_string());
+    // only once it was fetched since "Show": a panel may still hold the same recipe from before
+    if fetched.is_some() && has == Some(frame.key.as_str()) && button() {
+        page += 1;
+        if page >= count {
+            return match finish(db, &s, device_id) {
+                Ok(()) => None,
+                Err(_) => Some((s, frame)),
+            };
+        }
         frame = small(panel, &r, page, turns).0;
     }
+    let _ = db.set_kv(&page_key(device_id), &page.to_string());
     Some((s, frame))
 }
 
@@ -488,13 +517,15 @@ pub fn draw(w: u32, h: u32, lk: &Look, r: &Recipe, page: usize, turns: bool) -> 
     // where nobody can turn a page, smaller type is better than a missing step
     let least = if turns { min } else { (min * 0.7).round() };
     let body = |foot: f32| (m, top, wf - 2.0 * m, hf - top - foot);
+    // the line at the bottom that says what the button does
+    let foot = (small * 0.9).round();
+    let alone = if turns { foot * 1.7 } else { m * 0.6 };
     let mut size = max;
-    let mut p = plan(&pen, r, size, body(m * 0.6), between);
+    let mut p = plan(&pen, r, size, body(alone), between);
     while p.pages() > 1 && size > least {
         size -= 1.0;
-        p = plan(&pen, r, size, body(m * 0.6), between);
+        p = plan(&pen, r, size, body(alone), between);
     }
-    let foot = (small * 0.9).round();
     if p.pages() > 1 {
         p = plan(&pen, r, least, body(foot * 1.7), between);
     }
@@ -513,13 +544,17 @@ pub fn draw(w: u32, h: u32, lk: &Look, r: &Recipe, page: usize, turns: bool) -> 
         if ry > top {
             pen.rect(m as i32, (ry - between) as i32, (wf - 2.0 * m) as i32, thin, lk.black);
         } else {
-            pen.rect((rx - between) as i32, top as i32, thin, (hf - top - if count > 1 { foot * 1.7 } else { m * 0.6 }) as i32, lk.black);
+            pen.rect((rx - between) as i32, top as i32, thin, (hf - top - if count > 1 { foot * 1.7 } else { alone }) as i32, lk.black);
         }
     }
-    if count > 1 {
+    if count > 1 || turns {
         let n = page + 1;
-        let text = if turns {
-            trh!("Page {n} of {count} · press the button to turn", "Seite {n} von {count} · weiter mit dem Knopf")
+        let text = if turns && count == 1 {
+            trh!("Button: back to the picture", "Knopf: zurück zum Bild")
+        } else if turns && n == count {
+            trh!("Page {n} of {count} · button: back to the picture", "Seite {n} von {count} · Knopf: zurück zum Bild")
+        } else if turns {
+            trh!("Page {n} of {count} · button: next page", "Seite {n} von {count} · Knopf: weiterblättern")
         } else {
             trh!("Too long for this display: the rest is in the app", "Zu lang für dieses Display: Der Rest steht in der App")
         };

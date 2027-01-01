@@ -311,7 +311,7 @@ function recipeOn(rec) {
   const line = !rec.panels.length ? t('No display is connected yet.', 'Noch ist kein Display verbunden.')
     : waiting.length === rec.panels.length ? t('Ready. Now press the button on the display (the green one on a reTerminal).', 'Bereit. Jetzt den Knopf am Display drücken (beim reTerminal den grünen).')
     : waiting.length ? t(`On the display. Still waiting for the button: ${waiting.map(name).join(', ')}.`, `Auf dem Display. Wartet noch auf den Knopf: ${waiting.map(name).join(', ')}.`)
-    : t('On the display. If it has several pages, the button turns them.', 'Auf dem Display. Hat es mehrere Seiten, blättert der Knopf weiter.');
+    : t('On the display. On a reTerminal on battery the button turns the pages and then brings the picture back.', 'Auf dem Display. Beim reTerminal im Akkubetrieb blättert der Knopf weiter und holt danach das Bild zurück.');
   return `<section class="card tight stack"><div><b>🍳 ${esc(rec.title)}</b> <span class="small muted">· ${t('until', 'bis')} ${when(rec.until)}</span><div class="small">${line}</div></div>
     <div class="row wrap"><button id="recipeoff">${t('Take it off', 'Wegnehmen')}</button><a class="btn" href="#/rezepte">${t('Recipes', 'Rezepte')}</a></div></section>`;
 }
