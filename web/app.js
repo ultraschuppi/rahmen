@@ -430,7 +430,7 @@ async function importRecipes(files) {
     // pictures, reviews and the like of other apps stay here
     const keep = ['@type', '@graph', 'mainEntity', 'name', 'url', 'recipeYield', 'totalTime', 'prepTime', 'cookTime', 'recipeIngredient', 'ingredients', 'recipeInstructions', 'title', 'note', 'steps', 'source'];
     const slim = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).filter(([k]) => keep.includes(k))) : x);
-    all.push(...(Array.isArray(v) ? v : v && Array.isArray(v.recipes) ? v.recipes : v && Array.isArray(v['@graph']) ? v['@graph'].filter((x) => x && [].concat(x['@type']).includes('Recipe')) : [v]).map(slim));
+    all.push(...(Array.isArray(v) ? v : v && Array.isArray(v.recipes) ? v.recipes : v && Array.isArray(v['@graph']) ? v['@graph'].filter((x) => x && (x.mainEntity || [].concat(x['@type']).some((k) => String(k).split('/').pop() === 'Recipe'))) : [v]).map(slim));
   }
   // the server takes small requests: as many recipes at a time as go into one
   const sum = { added: 0, skipped: 0, errors: [] };

@@ -1493,6 +1493,15 @@ fn draw_quarter(pen: &mut Pen, ink: &Inks, d: &DayData, cols: &[(u32, u32, u32, 
         }
         *pen.img = clean.clone();
     }
+    // its name is short: what had to go for the ingredients may have room again
+    if all.iter().any(|e| e.key == RECIPE) {
+        for n in 0..=droppable.len() {
+            let shown = without(&droppable[..n]);
+            if DENSE.into_iter().any(|dn| fits(pen, &shown, dn, (NAME_ONLY, false))) {
+                return;
+            }
+        }
+    }
     quarter_at(pen, ink, d, cols, &kept, tight, (NAME_ONLY, false));
 }
 
