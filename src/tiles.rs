@@ -525,7 +525,23 @@ pub(crate) fn own(key: &str, label: String, body: Body, changed: i64) -> Tile {
 pub fn built_in(sc: &Sched, date: NaiveDate) -> Vec<Tile> {
     let mut out = of_the_day(sc, date);
     out.extend(crate::sources::registry::tiles(sc.db, &sc.s));
+    out.extend(dish(sc, date));
     out
+}
+
+/// What is cooked on the day, with its ingredients; there once the household has a recipe, so
+/// it can be put on a page on any day.
+fn dish(sc: &Sched, date: NaiveDate) -> Option<Tile> {
+    let r = crate::recipes::of_day(sc.db, date);
+    if r.is_none() && crate::recipes::list(sc.db).is_empty() {
+        return None;
+    }
+    let midnight = sc.tz.from_local_datetime(&date.and_hms_opt(0, 0, 0)?).earliest().map_or(0, |t| t.timestamp());
+    let r = r.unwrap_or_else(|| crate::recipes::Recipe { title: trh!("Nothing planned", "Nichts geplant"), ..Default::default() });
+    let lines = std::iter::once(r.title.clone()).chain(r.ingredients.lines().map(str::to_string)).map(Line::Plain).collect();
+    let mut t = own(crate::info::RECIPE, trh!("Cooking today", "Heute gibt’s"), Body::List { lines }, midnight);
+    t.summary = r.title;
+    Some(t)
 }
 
 

@@ -10,6 +10,7 @@ All of it is optional and set up in the web app under **Info**.
 
 By default the column shows weather, timetable, homework and calendar. Under **Info › Column next to the picture** you choose its tiles and their order:
 - the column's own four;
+- the recipe planned for the day ([Recipes](recipes.md#planning-what-to-cook));
 - tiles from sources such as GitHub;
 - tiles your scripts fill (see [Pages and tiles](pages.md)).
 

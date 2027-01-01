@@ -327,32 +327,128 @@ function bindRecipeOn() {
 }
 
 routes.rezepte = async (_arg, params) => {
-  const [{ recipes }, s] = await Promise.all([op('recipes_list'), api('/api/state')]);
+  const [{ recipes, plan }, s, cfg] = await Promise.all([op('recipes_list'), api('/api/state'), api('/api/settings')]);
   view.innerHTML = `<div class="spread"><a class="btn" href="#/jetzt">${t('‹ Now', '‹ Jetzt')}</a></div>
     <h1>${t('Recipes', 'Rezepte')}</h1>
     <section class="card">
-      <label class="field">${t('Link to the recipe', 'Link zum Rezept')}<input type="text" id="rlink" inputmode="url" autocapitalize="off" autocomplete="off" value="${esc((params && params.get('link')) || '')}" placeholder="https://www.chefkoch.de/rezepte/…"></label>
+      <label class="field">${t('Link to the recipe, or several', 'Link zum Rezept, auch mehrere')}<textarea id="rlink" rows="2" inputmode="url" autocapitalize="off" autocomplete="off" placeholder="https://www.chefkoch.de/rezepte/…">${esc((params && params.get('link')) || '')}</textarea></label>
       <button class="primary big" id="rget">${t('Fetch recipe', 'Rezept holen')}</button>
       <p class="small muted">${t('From Chefkoch, Emmi kocht einfach, Einfach Backen and Einfach Kochen: only ingredients and steps, no advertising. Another one: <a href="#/rezept/neu">enter it by hand</a>.', 'Von Chefkoch, Emmi kocht einfach, Einfach Backen und Einfach Kochen: nur Zutaten und Schritte, ohne Werbung. Ein anderes: <a href="#/rezept/neu">von Hand eintragen</a>.')}</p>
     </section>
     <p class="small muted">${t('Tap “Show”, then press the button on the display: the recipe takes the place of the picture for a few hours.', 'Auf „Zeigen“ tippen, dann den Knopf am Display drücken: Das Rezept steht für ein paar Stunden anstelle des Bildes.')}</p>
     ${s.recipe ? recipeOn(s.recipe) : ''}
+    ${plan.length ? `<section class="card tight stack"><b>${t('Planned', 'Geplant')}</b>${plan.map((p) => `<div class="row"><a class="grow" href="#/rezept/${p.recipe}" style="text-decoration:none;color:inherit"><span class="muted">${planDay(p.date)}</span> ${esc(p.title)}</a><button class="icon" data-unplan="${p.date}" aria-label="${t('Remove from the plan', 'Aus dem Plan nehmen')}">✕</button></div>`).join('')}
+      ${(cfg.settings.display.column || []).some((c) => c.key === 'rahmen.recipe') ? '' : `<p class="small muted">${t('To see it on the large frame, add the tile “Recipe of the day” to the <a href="#/infos/spalte">column</a>.', 'Damit es auf dem großen Rahmen steht, die Kachel „Rezept des Tages“ in die <a href="#/infos/spalte">Spalte</a> aufnehmen.')}</p>`}</section>` : ''}
     ${recipes.length ? recipes.map((r) => `<div class="slot"><a class="grow" href="#/rezept/${r.id}" style="text-decoration:none;color:inherit"><b>${esc(r.title)}</b>${r.note ? `<div class="small muted">${esc(r.note)}</div>` : ''}</a>
-      <button class="dark" data-show="${r.id}">${t('Show', 'Zeigen')}</button></div>`).join('')
-    : `<div class="hint">${t('No recipes yet.', 'Noch keine Rezepte.')}</div>`}`;
+      <button class="icon" data-plan="${r.id}" aria-label="${t('Plan for a day', 'Für einen Tag einplanen')}">📅</button><button class="dark" data-show="${r.id}">${t('Show', 'Zeigen')}</button></div>`).join('')
+    : `<div class="hint">${t('No recipes yet.', 'Noch keine Rezepte.')}</div>`}
+    <section class="card tight stack"><div class="row wrap">${recipes.length ? `<button id="rexport">${t('Export all', 'Alle exportieren')}</button>` : ''}<button id="rimport">${t('Import a file', 'Datei importieren')}</button><input type="file" id="rfile" accept=".json,application/json" multiple hidden></div>
+      <p class="small muted">${t('One JSON file with every recipe. Files of other recipe apps work when they hold schema.org recipes as JSON. What is there already is skipped.', 'Eine JSON-Datei mit allen Rezepten. Dateien anderer Rezept-Apps gehen, wenn sie schema.org-Rezepte als JSON enthalten. Was schon da ist, wird übersprungen.')}</p></section>`;
   bindRecipeOn();
+  $$('[data-plan]').forEach((b) => b.onclick = () => planRecipe(recipes.find((r) => r.id === +b.dataset.plan), plan));
+  $$('[data-unplan]').forEach((b) => b.onclick = async () => { try { await op('recipes_plan', { date: b.dataset.unplan }); route(); } catch (e) { fail(e); } });
+  if ($('#rexport')) $('#rexport').onclick = () => exportRecipes(recipes);
+  $('#rimport').onclick = () => $('#rfile').click();
+  $('#rfile').onchange = async (e) => {
+    try {
+      const r = await working($('#rimport'), () => importRecipes([...e.target.files]), t('Importing …', 'Wird importiert …'));
+      if (r.errors.length) alert(r.errors.slice(0, 10).join('\n'));
+      toast(t(`${r.added} added, ${r.skipped} there already`, `${r.added} dazu, ${r.skipped} schon da`), 5000);
+      route();
+    } catch (err) { fail(err); e.target.value = ''; }
+  };
   const get = async () => {
     const url = $('#rlink').value.trim();
     if (!url) { $('#rlink').focus(); return; }
+    // a shared text may name the site besides the link: bare www. words count only without one
+    const words = url.split(/\s+/), full = words.filter((w) => /^https?:\/\//i.test(w));
+    const links = [...new Set(full.length ? full : words.filter((w) => /^www\./i.test(w)))];
+    if (links.length > 1) {
+      // one after the other, so no site gets a rush of requests
+      const bad = [];
+      await working($('#rget'), async () => {
+        for (const link of links) { try { await op('recipes_import', { url: link }); } catch (e) { bad.push([link, e.message]); } }
+      }, t(`Fetching ${links.length} …`, `${links.length} werden geholt …`));
+      toast(t(`${links.length - bad.length} of ${links.length} fetched`, `${links.length - bad.length} von ${links.length} geholt`), 5000);
+      if (bad.length) alert(bad.map((b) => b.join('\n')).join('\n\n'));
+      if (location.hash === '#/rezepte') route(); else location.hash = '#/rezepte';
+      return;
+    }
     try {
       const r = await working($('#rget'), () => op('recipes_import', { url }), t('Fetching …', 'Wird geholt …'));
       location.hash = `#/rezept/${r.id}`;
     } catch (e) { fail(e); }
   };
   $('#rget').onclick = get;
-  $('#rlink').onkeydown = (e) => { if (e.key === 'Enter') get(); };
+  $('#rlink').onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); get(); } };
   $$('[data-show]').forEach((b) => b.onclick = () => showRecipe(recipes.find((r) => r.id === +b.dataset.show), s.panels));
 };
+
+const isoDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+/** "today", "tomorrow" or "Sat 2 Jan" for a planned day. */
+function planDay(date) {
+  const d = new Date(), next = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);
+  if (date === isoDay(d)) return t('today', 'heute');
+  if (date === isoDay(next)) return t('tomorrow', 'morgen');
+  return new Date(date + 'T12:00').toLocaleDateString(LANG, { weekday: 'short', day: 'numeric', month: 'short' });
+}
+/** Asks for the day a recipe is cooked. */
+function planRecipe(r, plan) {
+  const card = sheet(`<div class="spread"><h2>${esc(r.title)}</h2><button id="cl">${t('Cancel', 'Abbrechen')}</button></div>
+    <label class="field">${t('Cook on', 'Kochen am')}<input type="date" id="pday" min="${isoDay(new Date())}" value="${isoDay(new Date())}"></label>
+    <p class="small muted" id="pthere"></p>
+    <button class="primary big" id="pgo">${t('Plan', 'Einplanen')}</button>`);
+  const there = () => { const p = plan.find((x) => x.date === $('#pday', card).value && x.recipe !== r.id); $('#pthere', card).textContent = p ? t(`Takes the place of “${p.title}”.`, `Ersetzt „${p.title}“.`) : ''; };
+  there();
+  $('#pday', card).onchange = there;
+  $('#cl', card).onclick = closeSheet;
+  $('#pgo', card).onclick = async () => {
+    const date = $('#pday', card).value;
+    if (!date) return;
+    try {
+      await working($('#pgo', card), () => op('recipes_plan', { id: r.id, date }));
+      closeSheet();
+      toast(t(`Planned: ${planDay(date)}`, `Eingeplant: ${planDay(date)}`));
+      if (location.hash === '#/rezepte') route(); else location.hash = '#/rezepte';
+    } catch (e) { fail(e); }
+  };
+}
+/** All recipes as one file; `importRecipes` takes it back. */
+function exportRecipes(recipes) {
+  const file = { rahmen: 'recipes', version: 1, recipes: recipes.map(({ title, note, ingredients, steps, source }) => ({ title, note, ingredients, steps, source })) };
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(file, null, 2)], { type: 'application/json' }));
+  a.download = `rahmen-${t('recipes', 'rezepte')}-${isoDay(new Date())}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+async function importRecipes(files) {
+  const all = [];
+  for (const f of files) {
+    let v;
+    try { v = JSON.parse(await f.text()); } catch (_) { throw new Error(t(`${f.name} is not a JSON file.`, `${f.name} ist keine JSON-Datei.`)); }
+    // pictures, reviews and the like of other apps stay here
+    const keep = ['@type', '@graph', 'mainEntity', 'name', 'url', 'recipeYield', 'totalTime', 'prepTime', 'cookTime', 'recipeIngredient', 'ingredients', 'recipeInstructions', 'title', 'note', 'steps', 'source'];
+    const slim = (x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).filter(([k]) => keep.includes(k))) : x);
+    all.push(...(Array.isArray(v) ? v : v && Array.isArray(v.recipes) ? v.recipes : v && Array.isArray(v['@graph']) ? v['@graph'].filter((x) => x && (x.mainEntity || [].concat(x['@type']).some((k) => String(k).split('/').pop() === 'Recipe'))) : [v]).map(slim));
+  }
+  // the server takes small requests: as many recipes at a time as go into one
+  const sum = { added: 0, skipped: 0, errors: [] };
+  const size = (x) => new Blob([JSON.stringify(x)]).size;
+  const send = async (recipes) => {
+    const r = await op('recipes_add', { recipes });
+    sum.added += r.added; sum.skipped += r.skipped; sum.errors.push(...r.errors);
+  };
+  let batch = [], bytes = 0;
+  for (const r of all) {
+    const n = size(r);
+    if (n > 50000) { sum.errors.push(t(`${r.title || r.name}: too long`, `${r.title || r.name}: zu lang`)); continue; }
+    if (batch.length && (bytes + n > 50000 || batch.length >= 100)) { await send(batch); batch = []; bytes = 0; }
+    batch.push(r); bytes += n;
+  }
+  if (batch.length) await send(batch);
+  return sum;
+}
 
 /** Asks how long (and on which display, when there are several) and puts the recipe on. */
 function showRecipe(r, panels) {
@@ -376,13 +472,13 @@ function showRecipe(r, panels) {
 
 routes.rezept = async (id) => {
   const isNew = id === 'neu';
-  const [{ recipes }, s] = await Promise.all([op('recipes_list'), api('/api/state')]);
+  const [{ recipes, plan }, s] = await Promise.all([op('recipes_list'), api('/api/state')]);
   const r = isNew ? { title: '', note: '', ingredients: '', steps: '' } : recipes.find((x) => x.id === +id);
   if (!r) { location.hash = '#/rezepte'; return; }
   view.innerHTML = `<div class="spread"><a class="btn" href="#/rezepte">${t('‹ Recipes', '‹ Rezepte')}</a><button ${isNew ? 'class="primary"' : ''} id="rsave">${t('Save', 'Speichern')}</button></div>
     <h1>${isNew ? t('New recipe', 'Neues Rezept') : esc(r.title)}</h1>
     ${isNew ? '' : `${r.source ? `<p class="small muted">${t('From', 'Von')} <a href="${esc(r.source)}" target="_blank" rel="noopener noreferrer">${esc(new URL(r.source).hostname.replace(/^www\./, ''))}</a></p>` : ''}
-    <button class="primary big" id="rshow">${t('Show on the display', 'Auf dem Display zeigen')}</button><div id="rprev"></div>`}
+    <button class="primary big" id="rshow">${t('Show on the display', 'Auf dem Display zeigen')}</button><button class="btn big" id="rplan">${t('Plan for a day', 'Für einen Tag einplanen')}</button><div id="rprev"></div>`}
     <section class="card">
       <label class="field">${t('Name', 'Name')}<input type="text" id="r-title" maxlength="80" value="${esc(r.title)}" placeholder="${t('Pancakes', 'Pfannkuchen')}"></label>
       <label class="field">${t('Servings, time, oven (optional)', 'Portionen, Zeit, Ofen (optional)')}<input type="text" id="r-note" maxlength="120" value="${esc(r.note)}" placeholder="${t('4 servings · 30 minutes', '4 Portionen · 30 Minuten')}"></label>
@@ -403,6 +499,7 @@ routes.rezept = async (id) => {
   };
   if (isNew) return;
   $('#rshow').onclick = async () => { try { showRecipe(changed() ? await working($('#rshow'), save) : r, s.panels); } catch (e) { fail(e); } };
+  $('#rplan').onclick = () => planRecipe(r, plan);
   $('#rdel').onclick = async () => {
     if (!confirm(t(`Delete “${r.title}”?`, `„${r.title}“ löschen?`))) return;
     try { await op('recipes_delete', { id: r.id }); toast(t('Deleted', 'Gelöscht')); location.hash = '#/rezepte'; } catch (e) { fail(e); }
@@ -1690,6 +1787,8 @@ const COLUMN_OWN = () => [
   ['rahmen.homework', t('Homework', 'Hausaufgaben'), t('afternoons and evenings', 'nachmittags und abends')],
   ['rahmen.calendar', t('Calendar', 'Kalender'), t('today, tomorrow and the next days; takes the room that is left', 'heute, morgen und die nächsten Tage; nimmt den Platz, der bleibt')],
 ];
+// of the server's own, but only there when the household adds it
+const COLUMN_MORE = () => [['rahmen.recipe', t('Recipe of the day', 'Rezept des Tages'), t('what is planned for today: in the morning with its ingredients, later the whole recipe if it fits. A long one needs the room of tiles below it that are not kept', 'was für heute geplant ist: morgens mit Zutaten, später das ganze Rezept, wenn es passt. Ein langes braucht den Platz von Kacheln darunter, die nicht festgehalten sind')]];
 infoPages.spalte = async () => {
   const [{ tiles }, first] = await Promise.all([op('tiles_list'), api('/api/settings')]);
   const upright = (first.frame_mount || '').startsWith('portrait');
@@ -1698,8 +1797,9 @@ infoPages.spalte = async () => {
   const sources = (first.source_defs || []).map((d) => 'rahmen.' + d.id);
   const ours = (k) => !k.startsWith('rahmen.') || sources.some((s) => k === s || k.startsWith(s + '.'));
   const outside = tiles.filter((x) => !COLUMN_OWN().some(([k]) => k === x.key) && ours(x.key));
-  const name = (key) => { const o = COLUMN_OWN().find(([k]) => k === key); if (o) return o[1]; const x = tiles.find((y) => y.key === key); return x ? x.label : key; };
-  const note = (key) => { const o = COLUMN_OWN().find(([k]) => k === key); return o ? o[2] : (tiles.some((y) => y.key === key) ? key : t(`${key} · not delivered yet, left out until then`, `${key} · noch nicht geliefert, bis dahin weggelassen`)); };
+  const own = COLUMN_OWN().concat(COLUMN_MORE());
+  const name = (key) => { const o = own.find(([k]) => k === key); if (o) return o[1]; const x = tiles.find((y) => y.key === key); return x ? x.label : key; };
+  const note = (key) => { const o = own.find(([k]) => k === key); return o ? o[2] : (tiles.some((y) => y.key === key) ? key : t(`${key} · not delivered yet, left out until then`, `${key} · noch nicht geliefert, bis dahin weggelassen`)); };
   return infoPage({
     title: upright ? t('Tiles below the picture', 'Kacheln unter dem Bild') : t('Column next to the picture', 'Spalte neben dem Bild'),
     intro: t('What the large frame shows beside the photo (upright: below it), from top to bottom. When space runs out, everything moves closer first; then tiles go from the bottom up, except the ones you keep.', 'Was der große Rahmen neben dem Foto zeigt (hochkant: darunter), von oben nach unten. Wird es eng, rückt erst alles zusammen; dann fallen Kacheln von unten weg, außer denen, die du festhältst.'),
@@ -1713,7 +1813,7 @@ infoPages.spalte = async () => {
             <button class="icon" data-cdrop="${i}" ${col.length === 1 ? 'disabled' : ''} aria-label="${t('Remove', 'Entfernen')}">✕</button></div>
           <div class="small muted">${esc(note(c.key))}</div>
           <label class="switch small"><span>${t('Keep when space runs out', 'Festhalten, wenn es eng wird')}</span><input type="checkbox" data-keep="${i}" ${c.keep ? 'checked' : ''}></label></div>`).join('<hr>');
-      const missing = COLUMN_OWN().filter(([k]) => !col.some((c) => c.key === k)).map(([k, l]) => [k, l]).concat(outside.filter((x) => !col.some((c) => c.key === x.key)).map((x) => [x.key, `${x.label} (${x.key})`]));
+      const missing = own.filter(([k]) => !col.some((c) => c.key === k)).map(([k, l]) => [k, l]).concat(outside.filter((x) => !col.some((c) => c.key === x.key)).map((x) => [x.key, `${x.label} (${x.key})`]));
       return `<section class="card stack">${rows}
         ${col.length < 12 && missing.length ? `<select id="cadd"><option value="">${t('Add a tile …', 'Kachel hinzufügen …')}</option>${missing.map(([k, l]) => `<option value="${esc(k)}">${esc(l)}</option>`).join('')}</select>` : ''}
         <button id="creset">${t('Back to weather, timetable, homework, calendar', 'Zurück zu Wetter, Stundenplan, Hausaufgaben, Kalender')}</button></section>
@@ -1728,7 +1828,7 @@ infoPages.spalte = async () => {
       $$('[data-down]').forEach((b) => b.onclick = change((l) => { const i = +b.dataset.down; [l[i + 1], l[i]] = [l[i], l[i + 1]]; }));
       $$('[data-cdrop]').forEach((b) => b.onclick = change((l) => l.splice(+b.dataset.cdrop, 1)));
       $$('[data-keep]').forEach((b) => b.onchange = change((l) => { l[+b.dataset.keep].keep = b.checked; }));
-      if ($('#cadd')) $('#cadd').onchange = (e) => { if (!e.target.value) return; list().push({ key: e.target.value, keep: false }); ctx.redraw(); };
+      if ($('#cadd')) $('#cadd').onchange = (e) => { if (!e.target.value) return; /* a planned dish should not vanish unnoticed: short of room it keeps its ingredients */ list().push({ key: e.target.value, keep: e.target.value === 'rahmen.recipe' }); ctx.redraw(); };
       // no list is the column's own four; the photo alone is "Never" on the Info page
       $('#creset').onclick = () => { d.column = []; ctx.redraw(); };
     },

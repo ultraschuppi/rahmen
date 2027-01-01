@@ -116,6 +116,24 @@ pub fn parse(page: &str) -> Result<Input> {
     let Some(r) = blocks(page).iter().find_map(|v| recipe_in(v, 0)) else {
         bail!(tr!("There is no recipe on this page.", "Auf dieser Seite steht kein Rezept."));
     };
+    of_schema(&r)
+}
+
+/// A recipe from a file: one of our export, or a schema.org recipe. Its source is kept only
+/// when it is a recipe's address on one of the sites: it becomes a link in the web app.
+pub fn from_json(v: &Value) -> Result<Input> {
+    let text = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+    let source = |k: &str| text(k).and_then(|s| address(&s).ok());
+    if let Some(r) = recipe_in(v, 0) {
+        return Ok(Input { source: source("url"), ..of_schema(&r)? });
+    }
+    if text("title").is_none() {
+        bail!(tr!("not a recipe", "kein Rezept"));
+    }
+    Ok(Input { title: text("title"), note: text("note"), ingredients: text("ingredients"), steps: text("steps"), source: source("source") })
+}
+
+fn of_schema(r: &serde_json::Map<String, Value>) -> Result<Input> {
     let text = |k: &str| r.get(k).map(texts).unwrap_or_default();
     let title: String = text("name").first().cloned().unwrap_or_default().chars().take(80).collect();
     let ingredients = match r.get("recipeIngredient").or_else(|| r.get("ingredients")) {
@@ -136,7 +154,7 @@ pub fn parse(page: &str) -> Result<Input> {
     if steps.is_empty() && ingredients.is_empty() {
         bail!(tr!("There is no recipe on this page.", "Auf dieser Seite steht kein Rezept."));
     }
-    let note = [servings(&r), time(&r)].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    let note = [servings(r), time(r)].into_iter().flatten().collect::<Vec<_>>().join(" · ");
     Ok(Input {
         title: Some(title),
         note: Some(note.chars().take(120).collect()),
