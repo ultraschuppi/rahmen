@@ -529,6 +529,8 @@ pub struct PhotoPatch {
     crop_landscape: Option<Option<Crop>>,
     fit_portrait: Option<String>,
     fit_landscape: Option<String>,
+    /// Degrees clockwise; crops given along with it are in the turned picture.
+    tilt: Option<f32>,
 }
 
 mod double_option {
@@ -540,6 +542,12 @@ mod double_option {
 
 pub async fn photo_patch(State(st): State<Shared>, Path(id): Path<i64>, Json(b): Json<PhotoPatch>) -> R {
     let p = st.db.photo(id).ok_or_else(not_found)?;
+    if let Some(t) = b.tilt.map(|t| (t * 100.0).round() / 100.0).filter(|t| *t != p.tilt) {
+        if p.webcam.is_some() || !(-crate::straighten::MAX..=crate::straighten::MAX).contains(&t) {
+            return Err(bad("tilt"));
+        }
+        crate::straighten::set(&st.db, &st.paths, &p, t)?;
+    }
     {
         let c = st.db.conn();
         if let Some(v) = b.enabled {
@@ -651,7 +659,7 @@ pub async fn thumb(State(st): State<Shared>, Path(id): Path<i64>) -> Response {
     if !path.exists() {
         if let Some(p) = st.db.photo(id) {
             let st2 = st.clone();
-            let _ = blocking(move || render::thumbnail(&st2.paths.original(&p), 480).map(|b| std::fs::write(st2.paths.thumb(p.id), b))).await;
+            let _ = blocking(move || render::thumbnail(&st2.paths.picture(&p), 480).map(|b| std::fs::write(st2.paths.thumb(p.id), b))).await;
         }
     }
     match std::fs::read(&path) {
@@ -660,19 +668,38 @@ pub async fn thumb(State(st): State<Shared>, Path(id): Path<i64>) -> Response {
     }
 }
 
+#[derive(Deserialize)]
+pub struct ImageQ {
+    /// Not straightened: the editor turns it itself.
+    #[serde(default)]
+    raw: u8,
+}
+
 /// The photo for the crop editor: upright, at most 1600 px.
-pub async fn photo_image(State(st): State<Shared>, Path(id): Path<i64>) -> Response {
-    let Some(p) = st.db.photo(id) else { return StatusCode::NOT_FOUND.into_response() };
-    let path = st.paths.thumbs.join(format!("{id}.edit.jpg"));
+pub async fn photo_image(State(st): State<Shared>, Path(id): Path<i64>, Query(q): Query<ImageQ>) -> Response {
+    let Some(mut p) = st.db.photo(id) else { return StatusCode::NOT_FOUND.into_response() };
+    let raw = q.raw == 1 && p.tilt != 0.0;
+    if raw {
+        p.tilt = 0.0;
+    }
+    let path = st.paths.thumbs.join(format!("{id}.{}.jpg", if raw { "raw" } else { "edit" }));
     if !path.exists() {
         let st2 = st.clone();
         let path2 = path.clone();
-        let _ = blocking(move || render::thumbnail(&st2.paths.original(&p), 1600).map(|b| std::fs::write(path2, b))).await;
+        let _ = blocking(move || render::thumbnail(&st2.paths.picture(&p), 1600).map(|b| std::fs::write(path2, b))).await;
     }
     match std::fs::read(&path) {
         Ok(b) => ([("content-type", "image/jpeg"), ("cache-control", "max-age=86400")], b).into_response(),
         Err(_) => StatusCode::NOT_FOUND.into_response(),
     }
+}
+
+/// The angle that would level the photo's horizon, if one is found.
+pub async fn photo_tilt(State(st): State<Shared>, Path(id): Path<i64>) -> R {
+    let p = st.db.photo(id).ok_or_else(not_found)?;
+    let st2 = st.clone();
+    let tilt = if p.webcam.is_some() { None } else { blocking(move || render::open_photo(&st2.paths.original(&p)).map(|i| crate::straighten::suggest(&i))).await?? };
+    Ok(Json(json!({ "suggestion": tilt.map(|t| (t as f64 * 10.0).round() / 10.0) })).into_response())
 }
 
 #[derive(Deserialize)]
@@ -697,7 +724,7 @@ pub async fn photo_preview(State(st): State<Shared>, Path(id): Path<i64>, Query(
         }
         let mut d = sc.s.display.clone();
         d.mount = if want_portrait { "portrait_ccw".into() } else { "landscape".into() };
-        Ok(render::render_photo(&st2.paths.original(&p), p.crop_for(want_portrait), p.fit_for(want_portrait), &d, &sc.s.tone)?.sim_jpeg)
+        Ok(render::render_photo(&st2.paths.picture(&p), p.crop_for(want_portrait), p.fit_for(want_portrait), &d, &sc.s.tone)?.sim_jpeg)
     })
     .await;
     match res {
@@ -1432,7 +1459,7 @@ pub async fn info_preview(State(st): State<Shared>, Query(q): Query<InfoPreviewQ
             None => {
                 let date = chrono::NaiveDate::parse_from_str(&slot.date, "%Y-%m-%d")?;
                 let data = sc2.slot_data(&slot, date, false);
-                let r = info::render_overlay(&data.weather, &st2.paths.original(&photo), photo.crop_for(false), photo.fit_for(false), sc2.caption(&photo).as_deref(), &sc2.s.display, &sc2.s.tone)?;
+                let r = info::render_overlay(&data.weather, &st2.paths.picture(&photo), photo.crop_for(false), photo.fit_for(false), sc2.caption(&photo).as_deref(), &sc2.s.display, &sc2.s.tone)?;
                 Ok(r.sim_jpeg)
             }
         }

@@ -424,7 +424,7 @@ impl<'a> Sched<'a> {
             (None, Some(w)) => {
                 let portrait = self.s.display.portrait();
                 let caption = self.caption(p);
-                (info::render_overlay(&w, &paths.original(p), p.crop_for(portrait), p.fit_for(portrait), caption.as_deref(), &self.s.display, &self.s.tone)?, false)
+                (info::render_overlay(&w, &paths.picture(p), p.crop_for(portrait), p.fit_for(portrait), caption.as_deref(), &self.s.display, &self.s.tone)?, false)
             }
             (None, None) => unreachable!(),
         };
@@ -457,7 +457,7 @@ impl<'a> Sched<'a> {
         let date = NaiveDate::parse_from_str(&slot.date, "%Y-%m-%d")?;
         let forced = self.s.display.info_layout == "quarter";
         let data = self.slot_data(slot, date, forced);
-        let path = paths.original(p);
+        let path = paths.picture(p);
         let photo = info::PhotoIn { path: &path, crop: self.crop_in_format(p, layout.format()), caption: self.caption(p) };
         info::render(layout, &data, &photo, &self.s.display, &self.s.tone)
     }
@@ -476,8 +476,8 @@ impl<'a> Sched<'a> {
         let t0 = std::time::Instant::now();
         let portrait = self.s.display.portrait();
         let r = match self.caption(p) {
-            Some(c) => info::render_captioned(&paths.original(p), p.crop_for(portrait), p.fit_for(portrait), &c, &self.s.display, &self.s.tone)?,
-            None => render::render_photo(&paths.original(p), p.crop_for(portrait), p.fit_for(portrait), &self.s.display, &self.s.tone)?,
+            Some(c) => info::render_captioned(&paths.picture(p), p.crop_for(portrait), p.fit_for(portrait), &c, &self.s.display, &self.s.tone)?,
+            None => render::render_photo(&paths.picture(p), p.crop_for(portrait), p.fit_for(portrait), &self.s.display, &self.s.tone)?,
         };
         write_render(paths, &key, &r)?;
         let (id, secs) = (p.id, format!("{:.1}", t0.elapsed().as_secs_f32()));
@@ -498,7 +498,7 @@ impl<'a> Sched<'a> {
             return Ok(key);
         }
         let upright = panel.portrait();
-        let (frame, sim) = panel.render(&paths.original(p), p.crop_for(upright), p.fit_for(upright), &self.s.display, &self.s.tone)?;
+        let (frame, sim) = panel.render(&paths.picture(p), p.crop_for(upright), p.fit_for(upright), &self.s.display, &self.s.tone)?;
         let tmp = paths.renders.join(format!("{key}.part"));
         std::fs::write(paths.renders.join(format!("{key}.sim.jpg")), sim)?;
         std::fs::write(&tmp, frame)?;

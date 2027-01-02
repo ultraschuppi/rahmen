@@ -78,6 +78,9 @@ Photos on colour panels: `apply_tone`, then `into_ink_range` (tones between the 
 ink), then `quantize`, which takes colours the inks cannot mix to the closest they can (`Gamut`).
 Bump `settings::PHOTO_VERSION` when this changes.
 
+Straightening (`src/straighten.rs`): `photos.tilt`; read a photo through `Paths::picture` (the turned
+copy), `Paths::original` only for the file itself. Crops are shares of the turned picture.
+
 ## Frame and network
 
 - Every device hangs its own way (`devices.mount`, set under Settings › Frame; `Device::hangs`):

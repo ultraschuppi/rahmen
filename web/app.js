@@ -737,6 +737,7 @@ routes.bild = async (id, params) => {
   const auto = () => p['auto_' + key()];
   let fit = p['fit_' + key()];
   let crop = { ...auto().crop };
+  let tilt = p.tilt, level = null; // degrees clockwise; the angle the server suggests
   let dirty = false;
 
   const render = () => {
@@ -751,7 +752,7 @@ routes.bild = async (id, params) => {
         <button class="chip ${portrait ? '' : 'on'}" data-o="landscape">${t('Landscape', 'Quer')}</button>
         <span class="small muted" style="align-self:center">${portrait === st.frame_mount.startsWith('portrait') ? t('how your frame hangs', 'so hängt dein Rahmen') : t('in case you turn it', 'falls du ihn mal drehst')}</span>
       </div>
-      <div class="editor ${effective === 'whole' ? 'whole' : ''}" id="ed"><img id="edimg" src="/photos/${p.id}/image?v=${p.rev}" alt=""><div class="box" id="box"></div></div>
+      <div class="editor ${effective === 'whole' ? 'whole' : ''}" id="ed"><img id="edimg" src="/photos/${p.id}/image?raw=1&v=${p.rev}" alt=""><div class="box" id="box"></div></div>
       <div class="chips">
         <button class="chip ${fit === 'auto' ? 'on' : ''}" data-fit="auto">${t('Automatic', 'Automatisch')}</button>
         <button class="chip ${fit === 'crop' ? 'on' : ''}" data-fit="crop">${t('Crop', 'Ausschnitt')}</button>
@@ -761,6 +762,8 @@ routes.bild = async (id, params) => {
         ? (auto().fit === 'crop' ? t('Automatic: fills the frame with this crop.', 'Automatisch: füllt den Rahmen mit diesem Ausschnitt.') : t('Automatic: shows the whole picture with a border, because too much would be cut off otherwise.', 'Automatisch: zeigt das ganze Bild mit Rand, weil sonst zu viel fehlen würde.'))
         : fit === 'crop' ? t('Move the box, make it bigger or smaller with the slider.', 'Rahmen verschieben, mit dem Regler größer oder kleiner.') : t('The whole picture, with a white border. That is where the info will go later.', 'Das ganze Bild, mit weißem Rand. Dort kommen später die Infos hin.')}</p>
       ${effective === 'crop' ? `<label class="field">${t('Size of the crop', 'Größe des Ausschnitts')}<input type="range" id="zoom" min="20" max="100" value="${Math.round(Math.max(crop.w, crop.h) * 100)}"></label>` : ''}
+      ${p.webcam ? '' : `<label class="field"><span>${t('Straighten', 'Gerade richten')} <b id="tiltv"></b></span><input type="range" id="tilt" min="-10" max="10" step="0.1" value="${tilt}"></label>
+      <div class="chips" id="tilts"></div>`}
       <div class="row"><button class="grow" id="preview">${t('Preview on the frame', 'Vorschau auf dem Rahmen')}</button><button class="primary grow" id="save" ${dirty ? '' : 'disabled'}>${t('Save', 'Speichern')}</button></div>
       <div id="pv"></div>
       ${p.webcam ? `<section class="card tight stack" id="cam">
@@ -810,10 +813,25 @@ routes.bild = async (id, params) => {
     if (h > 1) { w /= h; h = 1; }
     crop = { w, h, x: Math.min(Math.max(cx - w / 2, 0), 1 - w), y: Math.min(Math.max(cy - h / 2, 0), 1 - h) };
   };
+  // what the server makes of it: turned, and enlarged until no corner is empty
+  const turn = () => {
+    const img = $('#edimg'), a = Math.abs(tilt) * Math.PI / 180, W = p.width, H = p.height;
+    const left = Math.min(W / (W * Math.cos(a) + H * Math.sin(a)), H / (W * Math.sin(a) + H * Math.cos(a)));
+    if (img) img.style.transform = tilt ? `rotate(${tilt}deg) scale(${1 / left})` : '';
+    if (!$('#tilt')) return;
+    const deg = (v) => Math.abs(v).toLocaleString(LOCALE, { maximumFractionDigits: 1 }) + '°' + (v > 0 ? ' ↻' : v < 0 ? ' ↺' : '');
+    $('#tiltv').textContent = deg(tilt);
+    $('#tilt').value = tilt;
+    $('#tilts').innerHTML = (level !== null && Math.abs(level - tilt) > 0.3 ? `<button class="chip" data-tilt="${level}">${t(`Level the horizon: ${deg(level)}`, `Horizont ausrichten: ${deg(level)}`)}</button>` : '')
+      + (tilt ? `<button class="chip" data-tilt="0">${t('Not turned', 'Nicht gedreht')}</button>` : '');
+    $$('#tilts [data-tilt]').forEach((b) => b.onclick = () => { tilt = +b.dataset.tilt; turn(); markDirty(); });
+  };
   const markDirty = () => { dirty = true; const s = $('#save'); if (s) s.disabled = false; };
 
   function wire() {
     const img = $('#edimg');
+    turn();
+    if ($('#tilt')) $('#tilt').oninput = (e) => { tilt = +e.target.value; turn(); markDirty(); };
     img.complete ? place() : img.addEventListener('load', place);
     const ed = $('#ed');
     let drag = null;
@@ -838,11 +856,12 @@ routes.bild = async (id, params) => {
     $$('[data-fit]').forEach((b) => b.onclick = () => { fit = b.dataset.fit; markDirty(); render(); });
     $$('[data-o]').forEach((b) => b.onclick = () => {
       if (dirty && !confirm(t('Discard changes?', 'Änderungen verwerfen?'))) return;
-      portrait = b.dataset.o === 'portrait'; fit = p['fit_' + key()]; crop = { ...auto().crop }; dirty = false; render();
+      portrait = b.dataset.o === 'portrait'; fit = p['fit_' + key()]; crop = { ...auto().crop }; tilt = p.tilt; dirty = false; render();
     });
     $('#save').onclick = async () => {
       const body = { ['fit_' + key()]: fit, ['crop_' + key()]: fit === 'crop' ? crop : null };
-      try { Object.assign(p, await api('/api/photos/' + p.id, { method: 'PATCH', json: body })); dirty = false; toast(t('Saved', 'Gespeichert')); render(); } catch (e) { fail(e); }
+      if (!p.webcam) body.tilt = tilt;
+      try { Object.assign(p, await api('/api/photos/' + p.id, { method: 'PATCH', json: body })); tilt = p.tilt; crop = { ...auto().crop }; dirty = false; toast(t('Saved', 'Gespeichert')); render(); } catch (e) { fail(e); }
     };
     $('#preview').onclick = async () => {
       if (dirty) await $('#save').onclick();
@@ -881,6 +900,8 @@ routes.bild = async (id, params) => {
   }
   window.onresize = place;
   render();
+  // looking for a horizon takes a moment on a Pi: the page does not wait for it
+  if (!p.webcam) api(`/api/photos/${p.id}/tilt`).then((r) => { level = r.suggestion; if ($(`#edimg[src^="/photos/${p.id}/"]`)) turn(); }).catch(() => {});
 };
 
 // -- settings pages: shared frame ---------------------------------------------------

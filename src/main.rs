@@ -32,6 +32,7 @@ mod sched;
 mod settings;
 mod source_check;
 mod sources;
+mod straighten;
 mod samsung;
 mod tailscale;
 mod tiles;
@@ -159,6 +160,7 @@ pub fn app(state: Shared) -> Router {
         .route("/api/photos/{id}", get(api::photo).patch(api::photo_patch).delete(api::photo_delete))
         .route("/api/photos/{id}/restore", post(api::photo_restore))
         .route("/api/photos/{id}/next", post(api::photo_next))
+        .route("/api/photos/{id}/tilt", get(api::photo_tilt))
         .route("/api/photos/{id}/cutouts", get(api::cutouts).post(api::cutout_add))
         .route("/api/photos/{id}/cutouts/suggest", post(api::cutouts_suggest))
         .route("/api/photos/{id}/reviewed", post(api::photo_reviewed))

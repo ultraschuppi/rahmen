@@ -279,7 +279,7 @@ fn suitable(m: &Maps, c: &Cand) -> bool {
 /// were not chosen. Blocking (about half a second per photo on a PC, a few on a Pi).
 pub fn suggest(db: &Db, paths: &Paths, photo_id: i64) -> Result<Vec<Cutout>> {
     let p = db.photo(photo_id).ok_or_else(|| anyhow::anyhow!("photo {photo_id} not found"))?;
-    let img = render::open_photo(&paths.original(&p))?;
+    let img = render::open_photo(&paths.picture(&p))?;
     let (w, h) = (img.width(), img.height());
     let f = ANALYSE as f32 / w.max(h) as f32;
     let small = imageops::resize(&img, ((w as f32 * f) as u32).max(1), ((h as f32 * f) as u32).max(1), FilterType::Triangle);

@@ -452,7 +452,7 @@ fn render_page(sc: &Sched, paths: &Paths, device_id: &str, panel: &Hung, page: &
         return Ok(Some(Frame { key, bytes, bits }));
     }
     let (photo_h, upright) = (h - strip_h, panel.portrait());
-    let top = panel.panel.canvas(&paths.original(&photo), photo.crop_for(upright), photo.fit_for(upright), w, photo_h, &sc.s.display, &sc.s.tone)?;
+    let top = panel.panel.canvas(&paths.picture(&photo), photo.crop_for(upright), photo.fit_for(upright), w, photo_h, &sc.s.display, &sc.s.tone)?;
     let top = inks.quantize(&top, sc.s.tone.measured_for(inks), sc.s.tone.dither != "none");
     let idx = GrayImage::from_fn(w, h, |x, y| if y < photo_h { *top.get_pixel(x, y) } else { *band.get_pixel(x, y) });
     let bytes = panel.pack(&idx);
