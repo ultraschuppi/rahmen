@@ -73,7 +73,8 @@ Several frames can run next to each other. Each one has its own setting for how 
 All of it in the web app, from your phone:
 
 - **Pictures:** upload several at once, or drop them on any page. After an upload rahmen suggests
-  crops (faces, subject, sharpness); it does that on the Pi, without a cloud service.
+  crops (faces, subject, sharpness); it does that on the Pi, without a cloud service. A photo
+  taken with a tilted camera can be straightened on its page; where rahmen finds a horizon it suggests the angle.
 - **Info:** the weather, calendars, rubbish collection, timetables, holidays. See
   [Information beside the picture](information.md).
 - **Schedule:** when the frame wakes and gets a new picture, weekdays and weekends apart

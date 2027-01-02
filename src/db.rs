@@ -138,9 +138,11 @@ pub struct Photo {
     pub reviewed: bool,
     /// Set for a webcam: its address and when it comes up (`webcam.rs`).
     pub webcam: Option<crate::webcam::Webcam>,
+    /// Degrees the photo is turned clockwise to stand straight (`straighten.rs`).
+    pub tilt: f32,
 }
 
-/// A crop in the photo's upright coordinates, as shares of its width and height.
+/// A crop in the coordinates of the photo upright and straightened, as shares of its width and height.
 #[derive(Clone, Copy, Debug, Serialize, serde::Deserialize, PartialEq)]
 pub struct Crop {
     pub x: f32,
@@ -175,6 +177,7 @@ impl Photo {
             deleted_at: r.get("deleted_at")?,
             reviewed: r.get::<_, i64>("reviewed").unwrap_or(1) != 0,
             webcam: r.get::<_, Option<String>>("webcam").ok().flatten().and_then(|s| serde_json::from_str(&s).ok()),
+            tilt: r.get("tilt")?,
         })
     }
     pub fn crop_for(&self, portrait: bool) -> Option<Crop> {
@@ -340,6 +343,9 @@ impl Db {
         }
         if !c.prepare("SELECT 1 FROM pragma_table_info('photos') WHERE name='webcam'")?.exists([])? {
             c.execute_batch("ALTER TABLE photos ADD COLUMN webcam TEXT;")?;
+        }
+        if !c.prepare("SELECT 1 FROM pragma_table_info('photos') WHERE name='tilt'")?.exists([])? {
+            c.execute_batch("ALTER TABLE photos ADD COLUMN tilt REAL NOT NULL DEFAULT 0;")?;
         }
         if !c.prepare("SELECT 1 FROM pragma_table_info('devices') WHERE name='token_given'")?.exists([])? {
             // small panels that are connected have their token already

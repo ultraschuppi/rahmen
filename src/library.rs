@@ -33,6 +33,17 @@ impl Paths {
     pub fn original(&self, p: &Photo) -> PathBuf {
         self.originals.join(&p.stored)
     }
+    /// The photo as it is shown: the original, or its straightened copy. A webcam's picture
+    /// changes under the same name and is never turned. Blocking the first time.
+    pub fn picture(&self, p: &Photo) -> PathBuf {
+        if p.tilt == 0.0 || p.webcam.is_some() {
+            return self.original(p);
+        }
+        crate::straighten::copy(self, p).unwrap_or_else(|e| {
+            tracing::warn!("photo {} cannot be straightened: {e}", p.id);
+            self.original(p)
+        })
+    }
     pub fn thumb(&self, id: i64) -> PathBuf {
         self.thumbs.join(format!("{id}.jpg"))
     }
@@ -231,8 +242,7 @@ pub fn purge_trash(db: &Db, paths: &Paths) {
     let old = db.photos(&format!("deleted_at IS NOT NULL AND deleted_at < {}", now() - 30 * 86400));
     for p in old {
         let _ = std::fs::remove_file(paths.original(&p));
-        let _ = std::fs::remove_file(paths.thumb(p.id));
-        let _ = std::fs::remove_file(paths.thumbs.join(format!("{}.edit.jpg", p.id)));
+        crate::straighten::forget(paths, p.id);
         let _ = db.conn().execute("DELETE FROM photos WHERE id=?", [p.id]);
         let _ = db.conn().execute("UPDATE slots SET photo_id=NULL WHERE photo_id=? AND served_at IS NULL", [p.id]);
         let _ = db.conn().execute("UPDATE occasions SET photo_id=NULL WHERE photo_id=?", [p.id]);
