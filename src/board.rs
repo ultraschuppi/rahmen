@@ -924,7 +924,7 @@ mod same_as_before {
         h.update(crate::render::simulate(&q, &crate::settings::MEASURED, 150).as_raw());
         let d: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
         println!("DIGEST {d}");
-        assert_eq!(d, "0278ca01eda5557a5996febe6b3704c27f8f337349f01c05062c345f2c7931dd");
+        assert_eq!(d, "014c04dc4644629bf36cdba8d632a55e27a9031a8fedd5fa81bf817e55864e68");
     }
 }
 

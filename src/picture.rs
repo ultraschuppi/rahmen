@@ -330,7 +330,7 @@ mod tests {
             [photos, boards].map(|h| h.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect::<String>())
         };
         let (colour, bw) = (pin(&[&panels::E1002, &panels::PIC_S6, &panels::PIC_S6_LARGE]), pin(&[&panels::PIC_BW]));
-        assert_eq!(colour, ["2634f4fc9f9a5b8b", "0e5ea24726554c59"]);
+        assert_eq!(colour, ["8a5d8e62e2bd2062", "0e5ea24726554c59"]);
         assert_eq!(bw, ["c236e04e9c172a82", "522294f106d24e95"]);
     }
 

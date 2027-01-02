@@ -4,6 +4,9 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
+/// Bump when photos are prepared or dithered differently: part of every picture's key.
+const PHOTO_VERSION: u32 = 2;
+
 /// The six Spectra 6 inks in palette order: black, white, yellow, red, blue, green.
 /// What the panel is sent: pure colours in an indexed PNG.
 pub const PURE: [[u8; 3]; 6] = [
@@ -288,7 +291,7 @@ impl Settings {
     /// (not the test-pattern switch: the test pattern has its own render key).
     pub fn render_hash(&self) -> String {
         let d = &self.display;
-        let key = serde_json::to_string(&(&d.mount, d.auto_crop_limit, &d.background, &self.tone, 1, &self.language)).unwrap_or_default();
+        let key = serde_json::to_string(&(&d.mount, d.auto_crop_limit, &d.background, &self.tone, PHOTO_VERSION, &self.language)).unwrap_or_default();
         sha1_smol::Sha1::from(key).digest().to_string()[..10].to_string()
     }
 }
