@@ -525,6 +525,11 @@ impl Gamut {
         if self.holds(Self::to_space(c)) {
             return c;
         }
+        // the solid comes to a point at white and at black: the grid would cut it off and put
+        // dots on snow and on clean paper
+        if c.iter().all(|v| *v > 205.0) || c.iter().all(|v| *v < 50.0) {
+            return self.closest(c);
+        }
         let at = c.map(|v| ((v / Self::STEP as f32) as usize).min(Self::N - 2));
         let f: V3 = std::array::from_fn(|i| c[i] / Self::STEP as f32 - at[i] as f32);
         let mut out = [0f32; 3];
@@ -868,6 +873,35 @@ mod tests {
         let mut border = RgbImage::from_pixel(300, 300, Rgb([255; 3]));
         into_ink_range(&mut border, &tinted);
         assert!(quantize(&border, &tinted, true).pixels().all(|p| p[0] == 1));
+    }
+
+    /// Nearly white (snow, noise on a white background) and nearly black stay clean.
+    #[test]
+    fn nearly_white_and_nearly_black_have_hardly_a_dot() {
+        let m = &crate::settings::MEASURED;
+        let others = |c: [u8; 3], ink: u8| {
+            let mut img = RgbImage::from_pixel(300, 300, Rgb(c));
+            into_ink_range(&mut img, m);
+            quantize(&img, m, true).pixels().filter(|p| p[0] != ink).count() as f32 / 90_000.0
+        };
+        for c in [[255, 254, 255], [254, 255, 255], [250, 252, 255]] {
+            assert!(others(c, 1) < 0.03, "{c:?}: {} of the dots are not white", others(c, 1));
+        }
+        for c in [[1, 0, 0], [0, 0, 1], [0, 1, 0]] {
+            assert!(others(c, 0) < 0.03, "{c:?}: {} of the dots are not black", others(c, 0));
+        }
+    }
+
+    /// A photo shown without the column is laid into the inks' range too, its border as well.
+    #[test]
+    fn a_photo_alone_keeps_to_the_inks_range() {
+        let file = std::env::temp_dir().join(format!("rahmen-range-{}.png", rand::random::<u64>()));
+        RgbImage::from_fn(300, 400, |x, _| Rgb([(x * 255 / 299) as u8; 3])).save(&file).unwrap();
+        let d = Display { mount: "landscape".into(), ..Display::default() };
+        let img = photo_canvas(&file, None, "whole", &d, &Tone::default()).unwrap();
+        std::fs::remove_file(&file).ok();
+        assert_eq!(img.get_pixel(0, 0).0, crate::settings::MEASURED[1]);
+        assert!(img.pixels().all(|p| (25..=232).contains(&p[0])));
     }
 
     /// Inks that span no solid are dithered as they are.
