@@ -934,6 +934,7 @@ pub fn render(layout: Layout, d: &DayData, photo: &PhotoIn, disp: &Display, t: &
     let crop = if layout == Layout::Strip { Some(upper_trim(photo.crop, img.width(), img.height(), rect.2, rect.3)) } else { photo.crop };
     let mut part = render::compose(&img, rect.2, rect.3, "crop", crop, bg);
     render::apply_tone(&mut part, t);
+    render::into_ink_range(&mut part, &t.measured);
     imageops::replace(&mut canvas, &part, rect.0 as i64, rect.1 as i64);
     let info = layout.info_rect();
     {
@@ -2385,7 +2386,7 @@ mod same_as_before {
         }
         let d: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
         println!("DIGEST {d}");
-        assert_eq!(d, "8c31d05f22627eb7aa1a88af78337c35f25559c832ca6362e0078aba350e6bde");
+        assert_eq!(d, "892e5f5b3ff2cb32a7698e4cc123af758fca1c9f066ed3116ce216f3c69ee2d5");
     }
 }
 

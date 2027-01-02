@@ -390,7 +390,161 @@ fn nearest(pal: &[[f32; 3]], r: f32, g: f32, b: f32) -> usize {
     best
 }
 
-/// RGB → ink indices (0..palette length), dithered against the measured ink colours.
+/// Lays a photo's tones into what colour inks can show: black becomes the black ink, white the
+/// white one, the rest evenly between. Paper white is no brighter than a light grey on a screen;
+/// without this everything above it (sky, sand, a white shirt) came out as one empty area.
+pub fn into_ink_range(img: &mut RgbImage, measured: &[[u8; 3]]) {
+    let (black, white) = (measured[0], measured[1]);
+    let lut: [[u8; 256]; 3] = std::array::from_fn(|c| {
+        let (lo, hi) = (black[c] as f32, white[c] as f32);
+        std::array::from_fn(|v| (lo + v as f32 * (hi - lo) / 255.0).round() as u8)
+    });
+    for p in img.pixels_mut() {
+        for c in 0..3 {
+            p[c] = lut[c][p[c] as usize];
+        }
+    }
+}
+
+type V3 = [f32; 3];
+
+fn sub(a: V3, b: V3) -> V3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn dot(a: V3, b: V3) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn along(a: V3, d: V3, t: f32) -> V3 {
+    [a[0] + t * d[0], a[1] + t * d[1], a[2] + t * d[2]]
+}
+
+fn cross(a: V3, b: V3) -> V3 {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+/// The colours a set of inks can mix by dithering: the solid between the measured inks. A colour
+/// outside it (a bright sky blue) has no mix; dithered as it is, its error piles up in one channel
+/// until it is cut off and the area turns white. `printable` gives the closest mix instead, where
+/// a difference in brightness counts less than one in colour.
+struct Gamut {
+    /// Faces as plane (outward normal, offset) and corners, in the space of `to_space`.
+    faces: Vec<(V3, f32, [V3; 3])>,
+    /// `closest` at every `STEP`th value of each channel; colours outside are read between them.
+    grid: Vec<V3>,
+}
+
+impl Gamut {
+    const STEP: usize = 15;
+    const N: usize = 255 / Self::STEP + 1;
+    /// How much brightness counts against colour.
+    const BRIGHTNESS: f32 = 0.7;
+
+    /// Brightness and two colour differences, as in YCbCr.
+    fn to_space(c: V3) -> V3 {
+        let y = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+        [y * Self::BRIGHTNESS, (c[2] - y) * 0.564, (c[0] - y) * 0.713]
+    }
+
+    fn from_space(s: V3) -> V3 {
+        let y = s[0] / Self::BRIGHTNESS;
+        let (b, r) = (y + s[1] / 0.564, y + s[2] / 0.713);
+        [r, (y - 0.299 * r - 0.114 * b) / 0.587, b]
+    }
+
+    /// None when the inks span no solid (fewer than four, or all in one plane).
+    fn new(measured: &[[u8; 3]]) -> Option<Gamut> {
+        let p: Vec<V3> = measured.iter().map(|c| Self::to_space(c.map(|v| v as f32))).collect();
+        let mut faces = Vec::new();
+        let mut solid = false;
+        for i in 0..p.len() {
+            for j in i + 1..p.len() {
+                for k in j + 1..p.len() {
+                    let n = cross(sub(p[j], p[i]), sub(p[k], p[i]));
+                    let len = dot(n, n).sqrt();
+                    if len < 1e-3 {
+                        continue;
+                    }
+                    let n = n.map(|v| v / len);
+                    let side: Vec<f32> = p.iter().map(|q| dot(n, sub(*q, p[i]))).collect();
+                    let (above, below) = (side.iter().any(|d| *d > 0.01), side.iter().any(|d| *d < -0.01));
+                    solid |= above || below;
+                    if above && below {
+                        continue;
+                    }
+                    let n = if above { n.map(|v| -v) } else { n };
+                    faces.push((n, dot(n, p[i]), [p[i], p[j], p[k]]));
+                }
+            }
+        }
+        if !solid {
+            return None;
+        }
+        let mut g = Gamut { faces, grid: Vec::with_capacity(Self::N.pow(3)) };
+        for i in 0..Self::N.pow(3) {
+            let c = [i / (Self::N * Self::N), i / Self::N % Self::N, i % Self::N].map(|v| (v * Self::STEP) as f32);
+            g.grid.push(g.closest(c));
+        }
+        Some(g)
+    }
+
+    fn holds(&self, s: V3) -> bool {
+        self.faces.iter().all(|(n, d, _)| dot(*n, s) <= d + 0.3)
+    }
+
+    /// The closest colour inside, exactly.
+    fn closest(&self, c: V3) -> V3 {
+        let s = Self::to_space(c);
+        if self.holds(s) {
+            return c;
+        }
+        let mut best = (f32::MAX, s);
+        let mut offer = |q: V3| {
+            let d = sub(s, q);
+            if dot(d, d) < best.0 {
+                best = (dot(d, d), q);
+            }
+        };
+        for (n, d, t) in &self.faces {
+            let q = along(s, *n, d - dot(*n, s));
+            let sides = [0, 1, 2].map(|i| dot(cross(sub(t[(i + 1) % 3], t[i]), sub(q, t[i])), *n));
+            if sides.iter().all(|v| *v >= 0.0) || sides.iter().all(|v| *v <= 0.0) {
+                offer(q);
+            }
+            for i in 0..3 {
+                let e = sub(t[(i + 1) % 3], t[i]);
+                offer(along(t[i], e, (dot(sub(s, t[i]), e) / dot(e, e)).clamp(0.0, 1.0)));
+            }
+        }
+        Self::from_space(best.1)
+    }
+
+    /// What is printed for a colour: itself when the inks can mix it.
+    fn printable(&self, c: V3) -> V3 {
+        if self.holds(Self::to_space(c)) {
+            return c;
+        }
+        // the solid comes to a point at white and at black: the grid would cut it off and put
+        // dots on snow and on clean paper
+        if c.iter().all(|v| *v > 205.0) || c.iter().all(|v| *v < 50.0) {
+            return self.closest(c);
+        }
+        let at = c.map(|v| ((v / Self::STEP as f32) as usize).min(Self::N - 2));
+        let f: V3 = std::array::from_fn(|i| c[i] / Self::STEP as f32 - at[i] as f32);
+        let mut out = [0f32; 3];
+        for corner in 0..8 {
+            let bit = [corner >> 2 & 1, corner >> 1 & 1, corner & 1];
+            let w: f32 = (0..3).map(|i| if bit[i] == 1 { f[i] } else { 1.0 - f[i] }).product();
+            let g = self.grid[((at[0] + bit[0]) * Self::N + at[1] + bit[1]) * Self::N + at[2] + bit[2]];
+            out = along(out, g, w);
+        }
+        out
+    }
+}
+
+/// RGB → ink indices (0..palette length), dithered against the measured ink colours. Colours the
+/// inks cannot mix are first taken to the closest they can.
 pub fn quantize(img: &RgbImage, measured: &[[u8; 3]], dither: bool) -> GrayImage {
     let (w, h) = img.dimensions();
     let pal: Vec<[f32; 3]> = measured.iter().map(|c| c.map(|v| v as f32)).collect();
@@ -398,13 +552,24 @@ pub fn quantize(img: &RgbImage, measured: &[[u8; 3]], dither: bool) -> GrayImage
     let wu = w as usize;
     let mut cur = vec![[0f32; 3]; wu + 2];
     let mut next = vec![[0f32; 3]; wu + 2];
+    let gamut = if dither { Gamut::new(measured) } else { None };
+    // neighbours are often the same colour (tiles, a border)
+    let mut last = (Rgb([0u8; 3]), None);
     for y in 0..h {
         for x in 0..w {
-            let p = img.get_pixel(x, y);
+            let px = *img.get_pixel(x, y);
+            let p = match last {
+                (l, Some(p)) if l == px => p,
+                _ => {
+                    let c = px.0.map(|v| v as f32);
+                    gamut.as_ref().map_or(c, |g| g.printable(c))
+                }
+            };
+            last = (px, Some(p));
             let e = cur[x as usize + 1];
-            let r = (p[0] as f32 + e[0]).clamp(0.0, 255.0);
-            let g = (p[1] as f32 + e[1]).clamp(0.0, 255.0);
-            let b = (p[2] as f32 + e[2]).clamp(0.0, 255.0);
+            let r = (p[0] + e[0]).clamp(0.0, 255.0);
+            let g = (p[1] + e[1]).clamp(0.0, 255.0);
+            let b = (p[2] + e[2]).clamp(0.0, 255.0);
             let i = nearest(&pal, r, g, b);
             out.put_pixel(x, y, Luma([i as u8]));
             if dither {
@@ -528,6 +693,7 @@ pub fn photo_canvas(path: &Path, crop: Option<Crop>, fit: &str, d: &Display, t: 
     let bg = if d.background == "black" { [0, 0, 0] } else { [255, 255, 255] };
     let mut frame = compose(&img, tw, th, fit, crop, bg);
     apply_tone(&mut frame, t);
+    into_ink_range(&mut frame, &t.measured);
     Ok(frame)
 }
 
@@ -665,6 +831,85 @@ mod tests {
                 });
             }
         });
+    }
+
+    /// What a colour area looks like from afar once dithered.
+    fn seen(c: [u8; 3]) -> [f32; 3] {
+        let m = &crate::settings::MEASURED;
+        let q = quantize(&RgbImage::from_pixel(200, 200, Rgb(c)), m, true);
+        let mut sum = [0f32; 3];
+        for p in q.pixels() {
+            for i in 0..3 {
+                sum[i] += m[p[0] as usize][i] as f32 / q.len() as f32;
+            }
+        }
+        sum
+    }
+
+    /// A bright blue sky has no mix of inks: it comes out as a blue one, not as white paper.
+    #[test]
+    fn a_bright_sky_stays_blue() {
+        for sky in [[163, 213, 254], [185, 245, 255], [140, 190, 230]] {
+            let s = seen(sky);
+            assert!(s[2] - s[0] > 15.0, "{sky:?} came out as {s:?}");
+        }
+    }
+
+    /// What the inks can mix is not changed, and white, black and the inks themselves come out
+    /// without a single dot of another ink.
+    #[test]
+    fn printable_colours_are_kept_and_inks_stay_pure() {
+        let m = &crate::settings::MEASURED;
+        for c in [[128, 128, 128], [150, 110, 90], [110, 140, 190], [60, 70, 60]] {
+            let s = seen(c);
+            assert!((0..3).all(|i| (s[i] - c[i] as f32).abs() < 4.0), "{c:?} came out as {s:?}");
+        }
+        for (c, ink) in m.iter().copied().zip(0u8..).chain([([255; 3], 1), ([0; 3], 0)]) {
+            let q = quantize(&RgbImage::from_pixel(300, 300, Rgb(c)), m, true);
+            assert!(q.pixels().all(|p| p[0] == ink), "{c:?} is speckled");
+        }
+        // a border, tones laid into the range: still pure white paper, also with a tinted white
+        let tinted = [[30, 28, 35], [236, 233, 224], [239, 222, 68], [178, 19, 24], [33, 87, 186], [18, 95, 32]];
+        let mut border = RgbImage::from_pixel(300, 300, Rgb([255; 3]));
+        into_ink_range(&mut border, &tinted);
+        assert!(quantize(&border, &tinted, true).pixels().all(|p| p[0] == 1));
+    }
+
+    /// Nearly white (snow, noise on a white background) and nearly black stay clean.
+    #[test]
+    fn nearly_white_and_nearly_black_have_hardly_a_dot() {
+        let m = &crate::settings::MEASURED;
+        let others = |c: [u8; 3], ink: u8| {
+            let mut img = RgbImage::from_pixel(300, 300, Rgb(c));
+            into_ink_range(&mut img, m);
+            quantize(&img, m, true).pixels().filter(|p| p[0] != ink).count() as f32 / 90_000.0
+        };
+        for c in [[255, 254, 255], [254, 255, 255], [250, 252, 255]] {
+            assert!(others(c, 1) < 0.03, "{c:?}: {} of the dots are not white", others(c, 1));
+        }
+        for c in [[1, 0, 0], [0, 0, 1], [0, 1, 0]] {
+            assert!(others(c, 0) < 0.03, "{c:?}: {} of the dots are not black", others(c, 0));
+        }
+    }
+
+    /// A photo shown without the column is laid into the inks' range too, its border as well.
+    #[test]
+    fn a_photo_alone_keeps_to_the_inks_range() {
+        let file = std::env::temp_dir().join(format!("rahmen-range-{}.png", rand::random::<u64>()));
+        RgbImage::from_fn(300, 400, |x, _| Rgb([(x * 255 / 299) as u8; 3])).save(&file).unwrap();
+        let d = Display { mount: "landscape".into(), ..Display::default() };
+        let img = photo_canvas(&file, None, "whole", &d, &Tone::default()).unwrap();
+        std::fs::remove_file(&file).ok();
+        assert_eq!(img.get_pixel(0, 0).0, crate::settings::MEASURED[1]);
+        assert!(img.pixels().all(|p| (25..=232).contains(&p[0])));
+    }
+
+    /// Inks that span no solid are dithered as they are.
+    #[test]
+    fn flat_ink_sets_have_no_gamut() {
+        assert!(Gamut::new(&[[0; 3], [255; 3]]).is_none());
+        assert!(Gamut::new(&[[0; 3], [255; 3], [200, 0, 0]]).is_none());
+        assert!(Gamut::new(&[[0; 3], [255; 3], [85; 3], [170; 3]]).is_none());
     }
 
     #[test]

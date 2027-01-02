@@ -254,6 +254,10 @@ impl Small {
         let bg = if d.background == "black" { [0, 0, 0] } else { [255, 255, 255] };
         let mut frame = render::compose(&img, w, h, fit, crop, bg);
         render::apply_tone(&mut frame, t);
+        // greys keep the full range: one or two bits live from contrast
+        if !self.inks.grey {
+            render::into_ink_range(&mut frame, t.measured_for(self.inks));
+        }
         Ok(frame)
     }
 }
